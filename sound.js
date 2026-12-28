@@ -1,0 +1,40 @@
+// Звук: пузыри фильтра, мотор и короткие отклики. Всё синтезируется на месте, без файлов.
+export function createSound() {
+  let ac = null, out = null, noise = null, nextB = 0, fizz = null, hum = null, motor = null, gurT = 0, on = false;
+  const R = Math.random;
+  function start() {
+    if (ac) return ac.resume();
+    const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+    ac = new A(); const c = ac.createDynamicsCompressor(); out = ac.createGain(); out.gain.value = 0.9; out.connect(c).connect(ac.destination);
+    noise = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = R() * 2 - 1; ac.resume();
+  }
+  const ready = () => on && ac && ac.state === 'running';
+  function tone(f0, f1, dur, vol, t = ac.currentTime, type = 'sine', att = 0.005) { const o = ac.createOscillator(), g = ac.createGain(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + att); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); o.connect(g).connect(out); o.start(t); o.stop(t + dur + 0.03); }
+  function hiss(f0, f1, q, dur, vol, t = ac.currentTime, att = 0.05) { const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(); s.buffer = noise; s.loop = true; f.type = 'bandpass'; f.Q.value = q; f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + dur); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + att); g.gain.setValueAtTime(vol, t + dur * 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); s.connect(f).connect(g).connect(out); s.start(t, R()); s.stop(t + dur + 0.05); }
+  const blob = (t, v = 1, lo = 240) => { const f = lo + 640 * R() ** 1.7, d = 0.03 + R() * 0.06; tone(f, f * (1.35 + R() * 0.9), d, (0.01 + 0.022 * R()) * v, t, 'sine', 0.006); };
+  function loop(make) { const g = ac.createGain(); g.gain.value = 0; g.connect(out); const n = make(g); return { set: (v) => g.gain.setTargetAtTime(v, ac.currentTime, 0.4), n }; }
+  const FX = {
+    tap() { tone(520, 380, 0.045, 0.03); },
+    drop() { const t = ac.currentTime + 0.24; tone(620, 1500, 0.07, 0.1, t); tone(1250, 900, 0.16, 0.025, t + 0.05); },
+    pour(s = 2.3) { hiss(500, 1300, 0.8, s, 0.07, undefined, 0.25); const t = ac.currentTime; for (let i = 0; i < s * 20; i++) blob(t + 0.1 + R() * (s - 0.2), 1.7, 180 + (i / s) * 11); },
+    siphon() { const t = ac.currentTime; if (t < gurT) return; gurT = t + 0.16; hiss(260 + R() * 160, 420 + R() * 200, 3, 0.24, 0.06, t, 0.04); for (let i = 0; i < 3; i++) blob(t + R() * 0.16, 1.5, 130); },
+    feed() { const t = ac.currentTime; for (let i = 0; i < 9; i++) tone(1500 + R() * 900, 900, 0.022, 0.022, t + 0.12 + R() * 0.4, 'triangle', 0.002); },
+    good() { const t = ac.currentTime; [[523, 0], [784, 0.12], [1047, 0.26]].forEach(([f, d]) => { tone(f, f * 0.998, 0.7, 0.045, t + d); tone(f * 3.98, f * 3.9, 0.12, 0.007, t + d); }); },
+    bad() { const t = ac.currentTime; tone(233, 226, 0.7, 0.07, t, 'sine', 0.03); tone(277, 262, 0.9, 0.045, t + 0.16, 'sine', 0.04); },
+    note() { const t = ac.currentTime; tone(659, 657, 0.5, 0.035, t); tone(880, 878, 0.6, 0.025, t + 0.1); },
+    purr() { const t = ac.currentTime, s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(), am = ac.createOscillator(), ag = ac.createGain(); s.buffer = noise; s.loop = true; f.type = 'lowpass'; f.frequency.value = 190; am.frequency.value = 24; ag.gain.value = 0.11; g.gain.value = 0.12; am.connect(ag).connect(g.gain); const e = ac.createGain(); e.gain.setValueAtTime(0.0001, t); for (let i = 0; i < 3; i++) { e.gain.linearRampToValueAtTime(1, t + i * 1.3 + 0.4); e.gain.linearRampToValueAtTime(0.35, t + i * 1.3 + 1.25); } e.gain.linearRampToValueAtTime(0.0001, t + 4.2); s.connect(f).connect(g).connect(e).connect(out); s.start(); am.start(); s.stop(t + 4.3); am.stop(t + 4.3); },
+  };
+  return {
+    toggle(v, quiet) { on = v; if (quiet) return; try { if (v) start(); else ac?.suspend(); } catch { /* звука не будет */ } },
+    wake() { if (on) try { start(); } catch { /* нет */ } },
+    play(n, x) { if (ready()) try { FX[n]?.(x); } catch { /* нет */ } },
+    /* s: {filter, run, clog} — забитую губку и молчащий компрессор слышно */
+    tick(s) {
+      if (!ready()) return; const t = ac.currentTime, bub = s.run && s.filter === 'sponge', mot = s.run && s.filter === 'internal', k = 1 - 0.75 * Math.min(1, s.clog || 0);
+      if (bub) { if (nextB < t) nextB = t; while (nextB < t + 0.15) { blob(nextB, 0.85); if (R() < 0.12) blob(nextB + 0.01, 1.4, 160); nextB += (0.022 + R() * 0.085) / k; } }
+      fizz ||= loop((g) => { const s2 = ac.createBufferSource(), f = ac.createBiquadFilter(); s2.buffer = noise; s2.loop = true; f.type = 'bandpass'; f.frequency.value = 2600; f.Q.value = 0.7; s2.connect(f).connect(g); s2.start(); }); fizz.set(bub ? 0.0045 * k : mot ? 0.003 : 0);
+      hum ||= loop((g) => { const o = ac.createOscillator(), f = ac.createBiquadFilter(); o.type = 'triangle'; o.frequency.value = 100; f.type = 'lowpass'; f.frequency.value = 260; o.connect(f).connect(g); o.start(); }); hum.set(bub ? 0.011 : 0);
+      motor ||= loop((g) => { const o = ac.createOscillator(), f = ac.createBiquadFilter(); o.type = 'sawtooth'; o.frequency.value = 50; f.type = 'lowpass'; f.frequency.value = 180; o.connect(f).connect(g); o.start(); }); motor.set(mot ? 0.02 : 0);
+    },
+  };
+}
