@@ -3108,7 +3108,7 @@ class Cat {
       lid: [-L / 2 + 20.9, H + 0.6, -10.6, Math.PI / 2],
       sleep: [left * (L / 2 + 13.4), floor, 0.5, left > 0 ? -0.52 : 0.52],
     }[mode], spot = o[mode];
-    this.group.position.set(spot?.x ?? at[0], spot?.y ?? at[1], spot?.z ?? at[2]); this.group.rotation.y = spot?.yaw ?? at[3]; this.group.updateMatrixWorld(true);
+    this.group.position.set(spot?.x ?? at[0], spot?.y ?? at[1], spot?.z ?? at[2]); this.group.rotation.y = spot?.yaw ?? at[3]; this.group.scale.setScalar(mode === 'near' ? 1.2 : 1); this.group.updateMatrixWorld(true);   // sitting: 34 cm to the tips of the ears, like a real small cat
     this.u.uGlowFrom.value.set(0, H * 0.45, 0); this.u.uGlow.value.set(0.62, 0.72, 0.66).multiplyScalar(glow * 0.36); this.u.uDim.value = o.dim ?? 0.72;
     this.u.uPupil.value = 0.45 + 0.40 * (1 - daylight); this.u.uTailRef.value.set(mode === 'lid' ? 1 : 0, mode === 'lid' ? 0 : 1, 0.001); this.u.uBreath.value = mode === 'sleep' ? 0.20 : 0.10; this.mirror = mode === 'near' && left < 0 ? -1 : 1; // the tail lies on the side away from the tank
     this.pose(0);

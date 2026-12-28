@@ -1397,6 +1397,21 @@ function chestGeometry(x0, x1, z0, z1, fy) {
   return G.build();
 }
 
+// a plain phone leaning on the front glass while the size is being chosen: everyone knows how big it is
+function buildPhone(scene) {
+  let grp = null; const W0 = 7.2, H0 = 14.8, D0 = 0.8;
+  const make = () => {
+    grp = new THREE.Group(); const rr = (w, h, r) => { const s = new THREE.Shape(), x = w / 2, y = h / 2; s.moveTo(-x + r, -y); s.lineTo(x - r, -y); s.quadraticCurveTo(x, -y, x, -y + r); s.lineTo(x, y - r); s.quadraticCurveTo(x, y, x - r, y); s.lineTo(-x + r, y); s.quadraticCurveTo(-x, y, -x, y - r); s.lineTo(-x, -y + r); s.quadraticCurveTo(-x, -y, -x + r, -y); return s; };
+    const body = new THREE.Mesh(new THREE.ExtrudeGeometry(rr(W0 - 0.16, H0 - 0.16, 1.15), { depth: D0 - 0.16, bevelEnabled: true, bevelSize: 0.08, bevelThickness: 0.08, bevelSegments: 2, curveSegments: 10 }), new THREE.MeshStandardMaterial({ color: 0x34383c, roughness: 0.45, metalness: 0.5 })); body.position.z = -D0 + 0.08;
+    const c = document.createElement('canvas'); c.width = 360; c.height = 740; const g = c.getContext('2d'), gr = g.createLinearGradient(0, 0, 0, 740); gr.addColorStop(0, '#173a44'); gr.addColorStop(0.6, '#1f5b5c'); gr.addColorStop(1, '#2d7a68'); g.fillStyle = gr; g.fillRect(0, 0, 360, 740);
+    g.strokeStyle = g.fillStyle = '#f4f1e8'; g.lineWidth = 7; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath(); g.moveTo(84, 60); g.lineTo(84, 680); g.moveTo(60, 88); g.lineTo(84, 58); g.lineTo(108, 88); g.moveTo(60, 652); g.lineTo(84, 682); g.lineTo(108, 652); g.stroke(); g.textAlign = 'center'; g.font = '800 176px "Sofia Sans Condensed", "Arial Narrow", sans-serif'; g.fillText('15', 226, 390); g.font = '700 104px "Sofia Sans Condensed", "Arial Narrow", sans-serif'; g.fillText('см', 226, 488);
+    const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4; const sg = new THREE.ShapeGeometry(rr(W0 - 0.5, H0 - 0.5, 0.95), 10), P = sg.attributes.position, uv = []; for (let i = 0; i < P.count; i++) uv.push(P.getX(i) / (W0 - 0.5) + 0.5, P.getY(i) / (H0 - 0.5) + 0.5); sg.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    const scr = new THREE.Mesh(sg, new THREE.MeshBasicMaterial({ map, color: 0x9a9a9a })); scr.position.z = 0.17;
+    const s = document.createElement('canvas'); s.width = s.height = 64; const q = s.getContext('2d'), rg = q.createRadialGradient(32, 32, 2, 32, 32, 31); rg.addColorStop(0, 'rgba(0,0,0,.75)'); rg.addColorStop(1, 'rgba(0,0,0,0)'); q.fillStyle = rg; q.fillRect(0, 0, 64, 64); const sh = new THREE.Mesh(new THREE.PlaneGeometry(11, 5.4).rotateX(-PI / 2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(s), transparent: true, depthWrite: false })); sh.position.set(0, 0.03, -0.4); sh.renderOrder = 2;
+    const lean = new THREE.Group(); lean.add(body, scr); for (const o of [body, scr]) o.position.y = H0 / 2; lean.rotation.x = -0.17; grp.add(lean, sh); for (const o of [body, scr, sh]) o.raycast = () => {}; scene.add(grp);
+  };
+  return { show(on, ctx) { if (!on) { if (grp) grp.visible = false; return; } if (!grp) make(); grp.visible = true; grp.position.set(-ctx.hL + 6.2, -1.1, ctx.hW + 3.5); grp.rotation.y = 0.05; } };
+}
 function buildRoom(roomScene, shared) {
   const S = roomScene, all = new THREE.Group(), place = new THREE.Group(); S.add(all, place);
   const wallMat = roomShader(/* glsl */`void main(){
@@ -1416,7 +1431,7 @@ function buildRoom(roomScene, shared) {
   const chestMat = chestMaterial(false), trim = shared.kitRoom;
   const setPlace = (name, ctx) => {
     for (const o of [...all.children, ...place.children]) { o.geometry.dispose(); o.parent.remove(o); } outMat && outMat.dispose(); outMat = null;
-    const zw = -ctx.hW - 5.5, fy = name === 'radiator' ? -48 : -72, x0 = name === 'printer' ? -ctx.hL - 26 : -48, x1 = name === 'printer' ? ctx.hL + 50 : name === 'radiator' ? ctx.hL + 7 : 48, zf = ctx.hW + 7.5;
+    const zw = -ctx.hW - 5.5, fy = name === 'radiator' ? -48 : -72, x0 = name === 'printer' ? -ctx.hL - 26 : -48, x1 = name === 'printer' ? ctx.hL + 50 : name === 'radiator' ? ctx.hL + 7 : Math.max(48, ctx.hL + 33), zf = ctx.hW + 7.5;
     ROOM.zw = zw; ROOM.fy = fy; uRoom.value.set(zw, fy, name === 'window' ? 1 : 0, 0); uChest.value.set(x0, x1, zf, zw + 1);
     const shape = new THREE.Shape([[-260, fy], [260, fy], [260, 200], [-260, 200]].map((q) => new THREE.Vector2(...q)));
     if (name === 'window') shape.holes.push(new THREE.Path([[-64, 5], [-64, 98], [14, 98], [14, 5]].map((q) => new THREE.Vector2(...q))));
@@ -1855,7 +1870,7 @@ const noCreatures = () => ({ update() {}, tick() {}, pickables: () => [], focusP
 const DEFAULT_STATE = {
   tank: { L: 41, H: 34, W: 25, water: 0, lid: true, soil: 'none', soilDepth: 4 }, hard: { wood: false, stone: 'none', cave: false, leaves: 0, items: [], slope: 'back', bush: 'sides', leafEat: 0, bg: 'none' }, finds: {},
   gear: { filter: 'none', filterOn: false, clog: 0, heater: false, heaterOn: false, lamp: true, lampOn: true, thermometer: false }, plants: { moss: 0, stems: 0, floats: 0, anubias: 0, health: 1 },
-  water: { milky: 0, green: 0, tannin: 0, dust: 0, film: 0, temp: 23 }, growth: { algae: 0, biofilm: 0, mulm: 0, snailEggs: 0 }, place: 'chest', time: { hour: 13, daylight: 1, winter: true },
+  water: { milky: 0, green: 0, tannin: 0, dust: 0, film: 0, temp: 23 }, growth: { algae: 0, biofilm: 0, mulm: 0, snailEggs: 0 }, scale: false, place: 'chest', time: { hour: 13, daylight: 1, winter: true },
   shrimp: [], snails: [], fish: [], exuvia: 0, food: 0, stress: 0, cat: 'none', mating: { on: false, female: null }, hunted: [], siphon: { on: false }, vial: { on: false, fill: 0, colour: '#dfe8e6', drops: 0, shake: false }, bucket: { visible: false, litres: 0, cloudy: 0, steam: false }, bag: { visible: false, stage: null, level: 0.7, shrimp: 9, rate: 3, floating: true, dripping: false },
 };
 
@@ -1886,7 +1901,7 @@ export function createScene(canvas, opts = {}) {
   const shared = { kit: keep(kitMaterial()), rubber: keep(kitMaterial({ side: THREE.DoubleSide })), kitRoom: keep(kitMaterial()), clear: keep(clearMaterial()), hose: keep(clearMaterial('vec3(.70,.86,.84)', 0.16)), dot: makeDotTex(), tRoom: { value: null }, uPx: { value: 1000 }, scrData, scrTex, mirL: new Mirror(high ? 448 : 192), mirR: new Mirror(high ? 448 : 192), mirT: new Mirror(high ? 384 : 224) };
   shared.drop = keep(aqShader({ transparent: true, vs: 'varying vec3 vN; void main(){ vUv = uv; vec4 q = vec4(position, 1.); vec3 n = normal;\n#ifdef USE_INSTANCING\n q = instanceMatrix * q;\n#endif\n vec4 w = modelMatrix * q; vW = w.xyz; vN = n; gl_Position = projectionMatrix * viewMatrix * w; }', fs: `varying vec3 vN; void main(){ vec3 N = normalize(vN), V = normalize(uAq[8].xyz - vW); float c = max(dot(N, V), 0.); vec3 L = uAq[10].rgb * uAq[1].x * .8 + uAq[17].rgb * .9; vec3 col = L * (vec3(.7, .86, .86) * (.10 + .9 * pow(1. - c, 2.)) + pow(max(dot(N, normalize(vec3(-.3, .8, .5))), 0.), 40.) * 1.6 + smoothstep(.3, 1., -N.y) * .35); gl_FragColor = vec4(col, .35 + .6 * pow(1. - c, 1.5) + .3 * smoothstep(.9, 1., c)); ${OUT} }` }));
   const dblur = new DepthBlur(), blur = new RoomLayer(shared, dblur); scene.add(blur.back); let lens = null, probe = null, pr = 0, lensMode = high ? 4 : 0, lensOk = false;   // lensMode: MSAA samples of the macro lens, −1 = lens off
-  const room = buildRoom(roomScene, shared), chestM = chestMaterial(true); let chest = null, roomInfo = null;
+  const phone = buildPhone(scene); const room = buildRoom(roomScene, shared), chestM = chestMaterial(true); let chest = null, roomInfo = null;
   const bucket = buildBucket(shared); scene.add(bucket.grp);
   const tankG = new THREE.Group(), fxG = new THREE.Group(), creatureG = new THREE.Group(); scene.add(tankG, fxG, creatureG);
   const soilCache = {}, soilTex = (k) => soilCache[k] || (soilCache[k] = makeSoilTex(k, high ? 768 : 384));
@@ -1895,7 +1910,7 @@ export function createScene(canvas, opts = {}) {
 
   // ---- live values that ease towards the state
   const W = { level: 0, levelTarget: 0, levelTo: null, levelHold: false, pouring: false, lamp: 0, dark: 0, flick: 1, stir: 0, plume: null, mulm: 0, mulmMul: 1, heater: 0, bub: 0, scraped: false, lidLift: 0, work: 0, lidO: 0, catLeft: -1, catBack: -1, autoSiphon: false, lampZ: 0, vialShow: false, cur: { sigma: [0.0052, 0.0030, 0.0040], scat: 0.0024, col: [0.62, 0.70, 0.64], dust: 0, film: 0, algae: 0, milky: 0, health: 1, moss: 0, stems: 0, floats: 0, anubias: 0, bio: 0, leaves: 0 }, first: true };
-  const CAT_W = { near: 24, sleep: 32 }, catOpt = {};                            // free width that Vasya takes beside the tank, cm; his places can be changed here
+  const CAT_W = { near: 28, sleep: 32 }, catOpt = {};                            // free width that Vasya takes beside the tank, cm; his places can be changed here
   let S = structuredClone(DEFAULT_STATE), catWas = 'none', buildKey = '', placeKey = '', ctx = null, T = null, creatures = null, roomDirty = true, shadeKey = '', time = 0, frame = 0, rippleI = 0, viewW = 390, viewH = 520;
 
   // ============ build everything that depends on the size of the tank, soil and hardscape
@@ -1994,7 +2009,7 @@ export function createScene(canvas, opts = {}) {
     for (let i = waiting.length - 1; i >= 0; i--) if (waiting[i].ok() || time > waiting[i].until) waiting.splice(i, 1)[0].res();
   }
   const until = (ok, limit) => (ok() ? Promise.resolve() : new Promise((res) => { waiting.push({ ok, res, until: time + limit }); }));
-  const seatCat = () => { const sd = S.place === 'radiator' || S.place === 'printer' ? -1 : 1; catOpt.near = { x: sd * (ctx.hL + 15) }; };        // far enough not to stick his nose into the frame of the 'tank' view
+  const seatCat = () => { const sd = S.place === 'radiator' || S.place === 'printer' ? -1 : 1; catOpt.near = { x: sd * (ctx.hL + 17) }; };        // far enough not to stick his nose into the frame of the 'tank' view
   const tellCat = () => { creatures.update(cat === S.cat ? S : { ...S, cat }); if (view === 'room') goView('room', false); };
   const isObj = (o) => o && typeof o === 'object' && !Array.isArray(o);
   const merge = (a, b) => { for (const k in b) if (isObj(b[k]) && isObj(a[k])) merge(a[k], b[k]); else a[k] = b[k]; return a; };
@@ -2004,14 +2019,14 @@ export function createScene(canvas, opts = {}) {
     S = merge(structuredClone(DEFAULT_STATE), state); const t = S.tank;
     const key = [t.L, t.H, t.W, t.soil, t.soilDepth, S.hard.wood, S.hard.stone, S.hard.cave, S.hard.slope, S.hard.bush].join(), ik = JSON.stringify(S.hard.items || []); if (arr.on && ctx && key + arr.key0 === buildKey) { if (ik !== (arr.keyA || arr.key0)) { arr.keyA = ik; rebuildDecor(); } } else if (key + ik !== buildKey) { buildKey = key + ik; arr.key0 = ik; arr.keyA = ''; build(); if (view) goView(view, true); }
     BG.value.fromArray(BGS[S.hard.bg] || BGS.none); LEAF.uEat.value = S.hard.leafEat || 0;
-    const pk = [S.place, S.time.winter, ctx.id].join(); if (pk !== placeKey) { placeKey = pk; roomInfo = room.setPlace(S.place, ctx); uRoom.value.w = S.time.winter ? 1 : 0; if (chest) { chest.geometry.dispose(); scene.remove(chest); } chest = new THREE.Mesh(chestGeometry(roomInfo.x0, roomInfo.x1, roomInfo.zw + 1, roomInfo.zf, roomInfo.fy), chestM); chest.renderOrder = -950; scene.add(chest); bucket.grp.position.set(roomInfo.x1 > 52 ? 8 : 10, roomInfo.fy, roomInfo.zf + 30); roomDirty = true; if (view === 'bucket') goView(view, true); }
+    const pk = [S.place, S.time.winter, ctx.id].join(); if (pk !== placeKey) { placeKey = pk; roomInfo = room.setPlace(S.place, ctx); uRoom.value.w = S.time.winter ? 1 : 0; if (chest) { chest.geometry.dispose(); scene.remove(chest); } chest = new THREE.Mesh(chestGeometry(roomInfo.x0, roomInfo.x1, roomInfo.zw + 1, roomInfo.zf, roomInfo.fy), chestM); chest.renderOrder = -950; scene.add(chest); bucket.grp.position.set(S.place === 'printer' ? 8 : 10, roomInfo.fy, roomInfo.zf + 30); roomDirty = true; if (view === 'bucket') goView(view, true); }
     const lv = clamp(t.water) * (t.H - 2); if (W.pouring) W.levelTo = lv; else if (!W.levelHold || Math.abs(lv - W.lastLv) > 0.01) { W.levelTarget = lv; W.levelHold = false; } W.lastLv = lv; if (W.first) W.level = lv;
     gearSolids(); softPlants(); const g = S.gear, f = g.filter; T.filter.sponge.grp.visible = f === 'sponge'; T.filter.internal.grp.visible = f === 'internal'; T.heater.grp.visible = g.heater; T.thermo.mesh.visible = g.thermometer; T.thermo.u.value = S.water.temp; lidCat(); if (instant) { W.catLeft = -1; W.lidO = lidWanted() && cat !== 'lid' ? 1 : 0; lidMove(0); } T.bag.set(S.bag, cat, S.place); siphon.mulmChanged(S.growth.mulm); if (instant && !S.siphon.on) siphon.hide(); vial.set(S.vial, instant || !W.vialSeen); W.vialSeen = true; T.top.lamp.visible = g.lamp; foamMaterial.u.uClog.value = g.clog;
     const bub = f === 'sponge' ? T.filter.sponge.bub : T.filter.internal.bub; ctx.bub = { x: bub[0], z: bub[1], y: bub[2] };
     T.leaves.mesh.visible = S.hard.leaves > 0.02; T.moss.mesh.visible = S.plants.moss > 0.005; T.stems.meshes.forEach((m) => { m.visible = S.plants.stems > 0.005; }); T.anubias.mesh.visible = S.plants.anubias > 0.005; T.floats.leaves.visible = T.floats.roots.visible = S.plants.floats > 0.005 && t.water > 0.05; T.debris.mulm.visible = S.growth.mulm > 0.02; T.debris.eggs.visible = S.growth.snailEggs > 0.01; buildDebris.u.uE.value = S.growth.snailEggs;
     if (W.scraped && S.growth.algae < (W.algaeBefore ?? 9) - 0.02) { W.scraped = false; scrData.fill(0); scrTex.needsUpdate = true; } if (!W.scraped) W.algaeBefore = S.growth.algae;
     bucket.grp.visible = S.bucket.visible; bucket.set(S.bucket.litres, S.bucket.cloudy, S.bucket.steam); { const st = T.bag.stage + S.bag.visible; T.bag.grp.visible = S.bag.visible; if (st !== W.bagStage) { W.bagStage = st; T.bag.tick(time, W.first ? lv : W.levelTarget, 0, camera); if (view === 'bag') goView('bag', instant); } }
-    seatCat(); if (cat !== catWas) { catWas = cat; if (view === 'room') goView('room', instant); }
+    phone.show(!!S.scale, ctx); seatCat(); if (!!S.scale !== W.scaleWas) { W.scaleWas = !!S.scale; if (view === 'room') goView('room', instant); } if (cat !== catWas) { catWas = cat; if (view === 'room') goView('room', instant); }
     creatures.update(cat === S.cat ? S : { ...S, cat }); creatureG.traverse((o) => { if (o.isMesh || o.isPoints) { if (!probe && o.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender) probe = o; if (o.material && o.material.isShaderMaterial && !o.material.uniforms.uAq) Object.assign(o.material.uniforms, { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope } }); } });
     if (W.first) { settle(1e3); W.first = false; }
   }
@@ -2049,7 +2064,8 @@ export function createScene(canvas, opts = {}) {
   function viewSpec(name) {
     const { L, H, W: Wd, hL, hW } = ctx, wide = viewW / viewH > 1.05;
     switch (name) {
-      case 'room': { const side = roomInfo && (roomInfo.x1 > 52 || roomInfo.x1 < 40) ? 1 : 0; return wide ? { t: V3(side * 13, H * 0.36, 0), yaw: -0.10, pitch: 0.12, w: 132, h: 88, d: hW, fov: 34 } : (() => { const beside = cat === 'near' || cat === 'sleep', cs = S.place === 'radiator' || S.place === 'printer' ? -1 : 1, cw = CAT_W[cat] || 0; return { t: V3(beside ? cs * cw / 2 : side * 5, H * 0.5 - 2.5 + (cat === 'lid' ? 6 : 0), 0), yaw: beside ? 0.04 * cs : -0.10, pitch: 0.11, w: Math.max(L / 0.63, beside ? L + cw + 5 : 0), h: H + 17 + (cat === 'lid' ? 14 : 0), d: hW, fov: 34 }; })(); }
+      case 'room': if (S.scale) return wide ? { t: V3(16, 13, 0), yaw: -0.06, pitch: 0.10, w: 112, h: 62, d: hW, fov: 34 } : { t: V3(15.5, 14, 0), yaw: 0.03, pitch: 0.10, w: 99, h: 51, d: 15, fov: 34 };   // choosing the size: the camera stands still, only the tank grows
+        { const side = S.place === 'printer' || S.place === 'radiator' ? 1 : 0; return wide ? { t: V3(side * 13, H * 0.36, 0), yaw: -0.10, pitch: 0.12, w: 132, h: 88, d: hW, fov: 34 } : (() => { const beside = cat === 'near' || cat === 'sleep', cs = S.place === 'radiator' || S.place === 'printer' ? -1 : 1, cw = CAT_W[cat] || 0; return { t: V3(beside ? cs * cw / 2 : side * 5, H * 0.5 - 2.5 + (cat === 'lid' ? 6 : 0), 0), yaw: beside ? 0.04 * cs : -0.10, pitch: 0.11, w: Math.max(L / 0.63, beside ? L + cw + 5 : 0), h: H + 17 + (cat === 'lid' ? 14 : 0), d: hW, fov: 34 }; })(); }
       case 'close': { if (foc.ok) return { t: foc.at.set(foc.p.x, foc.p.y + foc.len * 0.13, foc.p.z), yaw: foc.yaw, pitch: foc.pitch, w: clamp(foc.len / 0.53, 1.7, 30) / foc.z, h: clamp(foc.len / 0.53, 1.7, 30) / foc.z * (foc.type === 'cat' ? 0.9 : 0.55), d: 0, fov: 12 };
         const x = 0.08 * hL, z = 0.30 * hW; return { t: V3(x, ctx.groundAt(x, z) + 4.6, z), yaw: 0.10, pitch: 0.08, w: 15.5, h: 13, d: 0, fov: 26 }; }
       case 'surface': return { t: V3(0, (W.level > 5 ? W.level : H * 0.85) - 1.5, 0.12 * hW), yaw: -0.07, pitch: 0.80, w: wide ? L * 0.86 : L * 0.62, h: wide ? Wd * 0.88 : Wd * 0.80, d: 0, fov: 32 };             // from above, at a slant; the lamp is pushed to the back for it

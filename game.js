@@ -59,6 +59,7 @@ function view() {
   for (const s of alive) { const near = s.th - s.H < 0.02 && s.L > 8 && strain > 0.2; st.shrimp.push({ id: s.i, mm: s.L, sex: s.x, berried: s.eg || 0, saddle: s.ov > 0.7 && !s.eg && s.x === 'f', state: near ? 'dying' : s.mt && G.h - s.mt < 4 && s.L > 9 ? 'moulting' : strain > 0.55 || s.sh > 2.4 ? 'stressed' : 'ok', red: s.blue ? 0.88 * Math.min(1, (s.L - 3) / 13) + 0.1 : s.wild ? 0.6 * Math.min(1, (s.L - 3) / 13) + 0.1 : Math.max(0.12, Math.min(1, s.red * (c.bg === 'black' ? 1.1 : 1)) * Math.min(1, (s.L - 3) / 13) * (0.65 + 0.35 * s.e)), hue: s.hue, tint: s.blue ? 'blue' : s.wild ? 'wild' : null, kind: s.k === 'a' ? 'amano' : undefined }); }
   for (const d of G.dead) if (G.h - d.h < 26) { if (E.FISH[d.k]) st.fish.push({ id: d.i, kind: d.k, mm: d.L, hungry: 0.5, state: 'dead' }); else st.shrimp.push({ id: d.i, mm: d.L, sex: d.x, berried: 0, saddle: false, state: 'dead', red: 0.5, hue: 0, kind: d.k === 'a' ? 'amano' : undefined }); }
   const dn = E.dayNo(G), r = E.hash(G.seed, dn, 501); if (!planned && wetNow) st.cat = catNow ?? (r < 0.22 ? 'near' : r < 0.3 && c.lid ? 'lid' : r < 0.42 ? 'sleep' : 'none');
+  st.scale = G.phase === 'shop' && G.ui?.i === 0 && $('#logo').hidden; if (st.scale) st.cat = 'near'; // выбор объёма: кот и телефон рядом для масштаба
   if (st.cat === 'lid' && (worksOn || viewName === 'surface')) st.cat = 'near'; if (bagUI) st.cat = 'none'; catShown = st.cat; // пока с водой работают, на крышке лежать нельзя
   return st;
 }
