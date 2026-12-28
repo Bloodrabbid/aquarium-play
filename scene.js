@@ -2009,7 +2009,7 @@ export function createScene(canvas, opts = {}) {
     for (let i = waiting.length - 1; i >= 0; i--) if (waiting[i].ok() || time > waiting[i].until) waiting.splice(i, 1)[0].res();
   }
   const until = (ok, limit) => (ok() ? Promise.resolve() : new Promise((res) => { waiting.push({ ok, res, until: time + limit }); }));
-  const seatCat = () => { const sd = S.place === 'radiator' || S.place === 'printer' ? -1 : 1; catOpt.near = { x: sd * (ctx.hL + 17) }; };        // far enough not to stick his nose into the frame of the 'tank' view
+  const seatCat = () => { const sd = S.place === 'radiator' || S.place === 'printer' ? -1 : 1; catOpt.near = { x: sd * (ctx.hL + 15.5) }; };        // far enough not to stick his nose into the frame of the 'tank' view
   const tellCat = () => { creatures.update(cat === S.cat ? S : { ...S, cat }); if (view === 'room') goView('room', false); };
   const isObj = (o) => o && typeof o === 'object' && !Array.isArray(o);
   const merge = (a, b) => { for (const k in b) if (isObj(b[k]) && isObj(a[k])) merge(a[k], b[k]); else a[k] = b[k]; return a; };

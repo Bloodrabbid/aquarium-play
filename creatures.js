@@ -2712,47 +2712,47 @@ const EYE_AT = [1.93, 0.26, 3.36], EYE_R = 1.42;
 
 const TAIL_R = (t) => lerp(1.55, 0.85, Math.pow(t, 0.8)) * (1 - 0.65 * smooth(0.93, 1, t));
 
-// The loaf: paws tucked under the chest, no neck to be seen. Shared by the lid and by sleep.
-const LOAF = () => [
-  ell([0, 7.3, -7.6], [7.3, 7.3, 7.9], 0.46, 2.4),
-  ell([0, 7.6, -0.5], [7.0, 7.4, 9.0], 0.31, 2.6),
-  ...both((s) => ell([s * 5.3, 5.4, -6.2], [3.2, 5.3, 6.4], 0.40, 1.5, [0.12, 0, 0])),
-  ...both((s) => ell([s * 4.5, 12.3, -5.6], [1.3, 2.1, 1.7], 0.42, 0.9, [-0.35, 0, s * -0.25])),    // tufts on the hips
-  ...both((s) => ell([s * 4.5, 7.0, 4.8], [3.3, 6.2, 5.2], 0.17, 1.8)),
-  ...both((s) => ell([s * 5.3, 2.5, 5.6], [2.2, 2.4, 4.6], 0.34, 1.4)),                 // folded forearms
-  ell([0, 5.3, 8.8], [5.8, 5.0, 4.9], 0.0, 2.0),                                        // white bib
-  ell([0, 9.0, 6.6], [6.4, 4.0, 4.6], 0.02, 1.8),                                       // ruff: the head rests on it
-  cap([0, 9.6, 1.0], [0, 11.0, 5.6], 5.6, 4.0, 0.24, 2.4, 0.20),                        // nape
-  ...both((s) => cap([s * 4.6, 1.0, 9.6], [s * 0.7, 0.95, 13.4], 1.15, 1.10, 1.0, 0.45, 1)), // a dark edge of the tucked paws
+// The loaf: paws tucked under the chest, a long level back from the croup to the withers, the neck rising from the shoulders to the head.
+const LOAF = (nape) => [
+  ell([0, 6.5, -10.2], [6.1, 6.4, 6.4], 0.46, 2.4),                                      // croup
+  cap([0, 7.7, -8.0], [0, 7.6, 1.4], 6.5, 5.5, 0.38, 3.0, 0.26),                        // loins, ribs, withers
+  ell([0, 5.0, -3.6], [7.0, 5.1, 9.6], 0.34, 2.6),                                      // belly spread on the floor
+  ...both((s) => ell([s * 4.9, 5.0, -7.6], [2.9, 4.9, 6.0], 0.42, 1.8, [0.14, 0, 0])),  // thighs
+  ...both((s) => ell([s * 3.9, 6.4, 3.0], [2.7, 5.2, 4.3], 0.20, 2.0)),                 // shoulders
+  ...both((s) => ell([s * 4.3, 2.2, 5.4], [2.0, 2.1, 4.4], 0.34, 1.4)),                 // folded forearms
+  ell([0, 5.6, 6.4], [4.7, 5.0, 4.3], 0.0, 2.2),                                        // white chest
+  cap([0, 8.2, 2.2], nape, 5.0, 3.85, 0.25, 2.8, 0.22),                                 // neck
+  ...both((s) => cap([s * 3.8, 1.0, 8.0], [s * 0.7, 0.95, 11.2], 1.10, 1.05, 1.0, 0.45, 1)), // a dark edge of the tucked paws
 ];
 const POSES = {
-  // sitting next to the glass: a pear with sloping shoulders, the head set low on a wide white ruff, short front legs below it
+  // sitting next to the glass, upright: one long line from the root of the tail over the loins and the withers up to the back of the
+  // head, a free neck, a narrow chest and straight front legs. Lengths of a small 3.3 kg cat, 35 cm to the tips of the ears.
   near: {
-    head: { p: [0, 24.6, 7.0], yaw: 0, pitch: 0.10 },
+    head: { p: [0, 29.2, 4.0], yaw: 0, pitch: 0.10 },
     body: [
-      ell([0, 6.9, -5.0], [7.5, 7.1, 7.5], 0.44, 2.2),
-      ...both((s) => ell([s * 5.7, 5.7, -1.8], [3.4, 5.5, 5.9], 0.38, 1.6, [0.15, 0, s * 0.10])),
-      ...both((s) => cap([s * 5.7, 1.3, -1.2], [s * 5.2, 1.1, 4.6], 1.45, 1.30, 0.6, 1.0, 1.0)),
-      cap([0, 9.4, -4.4], [0, 17.4, 0.6], 6.9, 5.9, 0.40, 2.6, 0.27),
-      ...both((s) => ell([s * 4.0, 14.6, 1.6], [3.0, 5.6, 4.2], 0.18, 2.0, [-0.12, 0, s * 0.10])), // shoulders
-      ell([0, 13.4, 4.4], [5.0, 6.4, 4.5], 0.06, 2.6),                                    // chest
-      ...both((s) => cap([s * 3.0, 11.0, 3.6], [s * 2.5, 2.6, 5.6], 1.95, 1.30, 0.12, 1.2, 0.95)),
-      ...both((s) => ell([s * 2.5, 1.2, 6.7], [1.55, 1.20, 2.1], 1.0, 0.7)),
-      cap([0, 16.5, -0.6], [0, 22.8, 3.5], 5.7, 4.1, 0.26, 3.0, 0.22),                       // nape: skull to withers in one line
-      ell([0, 18.8, 5.6], [6.0, 4.8, 5.0], 0.0, 3.0),                                     // ruff
-      ...both((s) => ell([s * 3.8, 20.6, 4.7], [2.7, 3.4, 3.7], 0.03, 1.8)),
+      ell([0, 6.3, -8.8], [6.3, 6.3, 6.0], 0.46, 2.2),                                       // croup
+      ...both((s) => ell([s * 4.7, 5.9, -4.6], [2.7, 5.5, 6.2], 0.40, 1.5, [0.20, 0, s * 0.10])), // thighs
+      ...both((s) => cap([s * 5.0, 1.3, -3.6], [s * 4.8, 1.05, 3.0], 1.35, 1.20, 0.6, 1.0, 1.0)), // hind feet
+      cap([0, 8.4, -8.4], [0, 14.6, -5.5], 6.0, 5.2, 0.42, 3.0, 0.33),                       // loins
+      cap([0, 13.6, -5.0], [0, 18.6, -2.0], 5.2, 4.5, 0.33, 3.0, 0.27),                      // ribs up to the withers
+      ell([0, 13.4, -0.4], [4.3, 6.2, 4.4], 0.10, 2.2, [-0.18, 0, 0]),                       // keel of the chest
+      ...both((s) => ell([s * 3.2, 13.6, -0.2], [2.0, 5.0, 3.1], 0.20, 2.0, [-0.24, 0, s * 0.12])), // shoulder blades
+      ...both((s) => cap([s * 2.7, 10.6, 1.0], [s * 2.2, 2.4, 3.9], 1.75, 1.20, 0.14, 1.3, 0.95)), // front legs
+      ...both((s) => ell([s * 2.2, 1.15, 5.0], [1.45, 1.15, 2.0], 1.0, 0.7)),
+      cap([0, 18.0, -1.5], [0, 28.5, 1.75], 4.6, 3.8, 0.26, 3.2, 0.22),                      // neck
+      ell([0, 19.4, 2.4], [4.3, 5.4, 3.5], 0.0, 2.6),                                        // plush white front, below the chin
     ],
-    box: [[-11.6, -0.6, -15.6], [11.6, 28.6, 13]],
-    root: [1.8, 3.6, -11.8], tail: [[-1.5, 5.0, -8.8], [4.2, 2.7, -13.2], [10.0, 2.2, -9.8], [11.6, 2.15, -3.8], [10.6, 2.15, 2.0], [7.8, 2.2, 6.6], [5.0, 2.6, 9.0]],
+    box: [[-9.6, -0.6, -17], [9.6, 32.4, 10]],
+    root: [1.0, 3.6, -14.2], tail: [[-0.6, 4.4, -12.4], [3.6, 2.5, -16.2], [9.2, 2.1, -13.6], [10.8, 2.0, -7.2], [10.0, 2.0, -0.6], [7.4, 2.05, 4.6], [4.6, 2.3, 7.8]],
   },
   // a loaf on the lid behind the lamp, face to the room, tail hanging over the side pane
   lid: {
-    head: { p: [-2.4, 13.0, 9.2], yaw: -1.12, pitch: 0.18, roll: 0.05 }, body: LOAF(), box: [[-11.2, -0.6, -17.6], [11.2, 17.6, 15.2]],
+    head: { p: [-1.6, 16.0, 8.8], yaw: -1.12, pitch: 0.16, roll: 0.05 }, body: LOAF([0.2, 15.2, 7.8]), box: [[-11.2, -0.6, -18.4], [11.2, 21.4, 14]],
     root: [0, 3.8, -14.4], tail: [[0, 3.8, -14.0], [-0.8, 3.0, -17.4], [-1.6, 1.4, -20.6], [-2.1, -2.8, -22.6], [-2.2, -8.0, -23.0], [-2.0, -12.6, -22.6], [-1.2, -15.8, -21.2]],
   },
   // the same loaf dozing beside the tank, chin on the ruff, tail along the flank
   sleep: {
-    head: { p: [0, 12.6, 10.2], yaw: 0.10, pitch: 0.24, roll: -0.05 }, body: LOAF(), box: [[-11.2, -0.6, -17.6], [11.2, 17.6, 15.2]],
+    head: { p: [0, 11.6, 11.0], yaw: 0.10, pitch: 0.26, roll: -0.05 }, body: LOAF([0, 11.2, 8.6]), box: [[-11.2, -0.6, -18.4], [11.2, 17.6, 15.2]],
     root: [2.4, 3.0, -14.4], tail: [[1.5, 3.0, -14.2], [6.4, 2.0, -15.2], [10.4, 1.9, -11.0], [11.4, 1.9, -4.6], [11.2, 1.9, 2.0], [9.8, 2.0, 7.6], [7.2, 2.6, 11.0]],
   },
 };
@@ -2830,11 +2830,12 @@ const FACE_LOOK = (x, y, z) => {
 function buildCat(poseName, layers, fine) {
   const pose = POSES[poseName], m = new FurMesh(); prepare(pose.body);
   const sit = poseName === 'near';
+  const axis = (y) => lerp(-6.4, 1.6, clamp((y - 8.5) / 18, 0, 1));   // middle line of the sitting body: white in front of it, brown behind
   const loaf = !sit, lump = (x, y, z) => Math.sin(x * 1.9 + z * 0.8) * Math.sin(y * 1.6 - z * 1.1) * Math.sin(z * 1.5 + x * 0.6);
   m.field(pose.body, pose.box[0], pose.box[1], fine ? 1.20 : 1.55, 0, 0, (x, y, z, nx, ny, nz, tint) => {
-    const front = loaf ? smooth(-2.5, 11.0, z + 3.0 * nz + 2.4 * lump(x * 0.6, y * 0.7, z * 0.4)) * smooth(-1.1, 0.45, nz) * smooth(0.85, 0.15, ny - 0.5 * nz) : smooth(-1.05, 0.55, nz + 0.10 * (z - 2) + 0.35 * lump(x * 0.7, y * 0.8, z * 0.7)) * smooth(10.6, 14.6, y + 0.9 * lump(x * 0.8, y * 0.3, z)) * smooth(-4.5, 4.0, z + 1.4 * lump(z * 0.5, y * 0.9, x * 0.5)), paw = smooth(0.42, 0.85, tint), thigh = (loaf ? smooth(1, -6, z) : smooth(3, -4, z) * smooth(15, 9, y)) * (1 - paw);
+    const front = loaf ? smooth(-0.5, 10.5, z + 3.0 * nz + 2.4 * lump(x * 0.6, y * 0.7, z * 0.4)) * smooth(-1.1, 0.45, nz) * smooth(0.85, 0.15, ny - 0.5 * nz) : smooth(-0.75, 0.60, nz + 0.12 * (z - axis(y)) + 0.35 * lump(x * 0.7, y * 0.8, z * 0.7)) * smooth(9.4, 12.8, y + 0.9 * lump(x * 0.8, y * 0.3, z)) * smooth(-2.2, 3.4, z - axis(y) + 1.0 * lump(z * 0.5, y * 0.9, x * 0.5)), paw = smooth(0.42, 0.85, tint), thigh = (loaf ? smooth(1, -6, z) : smooth(3, -4, z) * smooth(15, 9, y)) * (1 - paw);
     const back = smooth(0.1, 0.9, ny) * (loaf ? smooth(8, -4, z) : 1), t = clamp(lerp(tint + 0.08 * back - (loaf ? 0.12 * smooth(0.1, -0.8, ny) : 0) - (loaf ? 0.10 * smooth(-3, 5, z) : 0), tint * 0.2, front * (1 - paw)), 0, 1);
-    const root = Math.hypot(x - pose.root[0], y - pose.root[1], z - pose.root[2]), rump = 0.34 * smooth(6.8, 0.8, root + 0.8 * lump(x, y, z)), scruff = sit ? smooth(20, 24, y) * smooth(4, 0, z) : smooth(12, 15, y);
+    const root = Math.hypot(x - pose.root[0], y - pose.root[1], z - pose.root[2]), rump = 0.34 * smooth(6.8, 0.8, root + 0.8 * lump(x, y, z)), scruff = sit ? smooth(17, 23, y) : smooth(11, 15, y);
     const len = lerp(1.05 + 0.75 * front + 0.55 * thigh + 1.3 * thigh * Math.max(0, lump(x, y, z)), 0.25, paw) * (1 - 0.55 * scruff);
     return [Math.min(1, t + rump * (1 - paw)), len, nx * 0.25, sit ? -1 : -0.40 - 0.5 * front, sit ? -0.25 : lerp(-1, 0.25, front)];
   }, prepare([ell(pose.head.p, [3.7, 3.3, 4.0], 0)]), (x, y, z, tint) => (tint > 0.6 ? 0 : 0.26 * lump(x * 0.9, y, z * 0.9) + 0.12 * lump(z * 1.7, x * 1.6, y * 1.5)));
@@ -2842,8 +2843,8 @@ function buildCat(poseName, layers, fine) {
   const tuftAt = (x, y, z, n, tint) => {
     if (tint > 0.72 || n.y < -0.75) return null;
     if (sit) {
-      const front = smooth(-0.6, 0.4, n.z + 0.10 * (z - 2)) * smooth(-2, 3, z); if (front > 0.25 && y > 12.4 && y < 16.0) return { p: smooth(0.35, 0.75, front) * 1.3, len: 4.6, lift: 0.40, white: true }; // the ragged hem of the ruff
-      if (front > 0.25 && y >= 16.6) return { p: 0.34, len: 2.1, lift: 0.30 }; if (y > 17 && z < 3) return { p: 0.20, len: 1.5, lift: 0.25 }; if (y < 13 && z < 2 && Math.abs(x) > 4) return { p: 0.22, len: 1.9, lift: 0.35 }; return { p: 0.07, len: 1.5, lift: 0.25 };
+      const front = smooth(-0.6, 0.4, n.z + 0.12 * (z - axis(y))) * smooth(-1.5, 2.5, z - axis(y)); if (front > 0.25 && y > 11.0 && y < 14.0) return { p: smooth(0.35, 0.75, front) * 1.2, len: 2.7, lift: 0.34, white: true }; // the ragged hem of the white front
+      if (front > 0.25 && y >= 14.0) return { p: 0.26, len: 1.5, lift: 0.26 }; if (y > 17) return { p: 0.16, len: 1.1, lift: 0.22 }; if (y < 13 && z < 2 && Math.abs(x) > 4) return { p: 0.22, len: 1.9, lift: 0.35 }; return { p: 0.07, len: 1.5, lift: 0.25 };
     }
     if (z > 3 && y < 4.6 && n.z > -0.2) return { p: 0.75, len: 2.0, lift: 0.22 }; if (z > 3) return { p: 0.30, len: 2.2, lift: 0.28 }; if (z < -1 && y > 5) return { p: 0.24, len: 2.0, lift: 0.40 }; return { p: 0.10, len: 1.6, lift: 0.25 };
   };
@@ -3108,7 +3109,7 @@ class Cat {
       lid: [-L / 2 + 20.9, H + 0.6, -10.6, Math.PI / 2],
       sleep: [left * (L / 2 + 13.4), floor, 0.5, left > 0 ? -0.52 : 0.52],
     }[mode], spot = o[mode];
-    this.group.position.set(spot?.x ?? at[0], spot?.y ?? at[1], spot?.z ?? at[2]); this.group.rotation.y = spot?.yaw ?? at[3]; this.group.scale.setScalar(mode === 'near' ? 1.2 : 1); this.group.updateMatrixWorld(true);   // sitting: 34 cm to the tips of the ears, like a real small cat
+    this.group.position.set(spot?.x ?? at[0], spot?.y ?? at[1], spot?.z ?? at[2]); this.group.rotation.y = spot?.yaw ?? at[3]; this.group.scale.setScalar(1); this.group.updateMatrixWorld(true);
     this.u.uGlowFrom.value.set(0, H * 0.45, 0); this.u.uGlow.value.set(0.62, 0.72, 0.66).multiplyScalar(glow * 0.36); this.u.uDim.value = o.dim ?? 0.72;
     this.u.uPupil.value = 0.45 + 0.40 * (1 - daylight); this.u.uTailRef.value.set(mode === 'lid' ? 1 : 0, mode === 'lid' ? 0 : 1, 0.001); this.u.uBreath.value = mode === 'sleep' ? 0.20 : 0.10; this.mirror = mode === 'near' && left < 0 ? -1 : 1; // the tail lies on the side away from the tank
     this.pose(0);
@@ -3135,7 +3136,7 @@ class Cat {
   // Rough volumes for picking: body and head.
   proxies(put) {
     if (this.mode === 'none') return; const g = this.group, a = g.rotation.y; this.f ||= new THREE.Vector3(); this.f.set(Math.sin(a), 0, Math.cos(a));
-    const [y, l, h, w, z] = { near: [12, 9, 13, 8, -2], lid: [7, 16, 8, 8, -2], sleep: [7, 16, 8, 8, -2] }[this.mode];
+    const [y, l, h, w, z] = { near: [14, 10, 16, 8, -4], lid: [7, 16, 8, 8, -2], sleep: [7, 16, 8, 8, -2] }[this.mode];
     put(this.v.copy(g.position).addScaledVector(UP, y).addScaledVector(this.f, z), this.f, UP, l, h, w);
     put(this.v.set(0, 0, 0).applyMatrix4(this.u.uHead.value).applyMatrix4(g.matrixWorld), this.f, UP, 6, 6, 6);
   }
@@ -3143,7 +3144,7 @@ class Cat {
   shade(shadows) {
     if (this.mode === 'none' || this.mode === 'lid') return;
     const near = this.mode === 'near'; this.f ||= new THREE.Vector3(); const a = this.group.rotation.y; this.f.set(Math.sin(a), 0, Math.cos(a));
-    this.v.copy(this.group.position).addScaledVector(this.f, near ? -2 : 0); shadows.add(this.v, this.f, UP, near ? 33 : 42, near ? 0.85 : 0.66, 0.85); shadows.add(this.v, this.f, UP, near ? 24 : 34, near ? 0.8 : 0.62, 0.75);
+    this.v.copy(this.group.position).addScaledVector(this.f, near ? -4 : 0); shadows.add(this.v, this.f, UP, near ? 33 : 42, near ? 0.85 : 0.66, 0.85); shadows.add(this.v, this.f, UP, near ? 24 : 34, near ? 0.8 : 0.62, 0.75);
   }
   tick(dt) { if (this.mode === 'none') return; this.time += dt; this.pose(dt); }
   dispose() { for (const k in this.cache) { this.cache[k].geometry.dispose(); this.cache[k].locks.geometry.dispose(); this.cache[k].locks.dispose(); this.cache[k].dispose(); } if (this.face) this.face.geometry.dispose(); this.fur.dispose(); this.lockMat.dispose(); this.faceMat.dispose(); this.group.removeFromParent(); }
