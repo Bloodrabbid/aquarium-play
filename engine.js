@@ -400,7 +400,7 @@ function live(G, dt, ph, flow, out, S) {
   }
   // рыбы
   if (G.f.length) { const nK = {}; for (const f of G.f) nK[f.k] = (nK[f.k] || 0) + 1; const gone = [];
-    for (const f of G.f) { const z = f.z, hz = (i, v) => { if (v > 0) { f.H += v; z[i] += v; } }, d = (G.h - f.t0) / 24; for (let i = 0; i < 5; i++) { const p = TOX[TK[i]], m = [2.2, 3, 2.5, 1.2, 0.03][i]; f.D[i] += p.kd * (C[i] - f.D[i]) * dt; if (f.D[i] * m > p.z) hz(i, p.b * (f.D[i] * m - p.z) * dt); }
+    for (const f of G.f) { const z = f.z, hz = (i, v) => { if (v > 0) { f.H += v; z[i] += v; } }, d = (G.h - f.t0) / 24; for (let i = 0; i < 5; i++) { const p = TOX[TK[i]], m = [2.2, 3, 2.5, 1.2, 0.12][i]; f.D[i] += p.kd * (C[i] - f.D[i]) * dt; if (f.D[i] * m > p.z) hz(i, p.b * (f.D[i] * m - p.z) * dt); }
       hz(CI.o2, o2h * 1.6 * dt); hz(CI.temp, (T > 29 ? 0.004 * pow(T - 29, 2) : T < 18 ? 0.004 * pow(18 - T, 1.5) : 0) * dt); hz(CI.base, (0.0004 + (f.k === 'oto' ? 0.014 * exp(-d / 9) : 0.003 * exp(-d / 9)) + max(0, w.no3 - 9) * 0.0006 + (nK[f.k] < FISH[f.k].group ? 0.0025 : 0)) * dt); if (f.e < 0.2) hz(CI.starve, (0.2 - f.e) * 1.3 * dt); hz(CI.shock, 0.01 * (f.sh || 0) * dt); f.sh = (f.sh || 0) * exp(-dt / 2);
       if (f.H >= f.th) { f.die = CAUSES[z.indexOf(max(...z))]; gone.push(f); ((G.stat.fish ||= {})[f.k] ||= {})[f.die] = (G.stat.fish[f.k][f.die] || 0) + 1; } }
     for (const f of gone) { G.b.foodN += fwet(f.L) * 25; G.dead.push({ i: f.i, h: G.h, L: +f.L.toFixed(0), k: f.k, c: f.die }); out.push({ k: 'fishDead', kind: f.k, c: f.die }); } if (gone.length) G.f = G.f.filter((f) => !gone.includes(f)); }

@@ -309,12 +309,21 @@ const MAKE = {
 export const ITEMS = Object.fromEntries(Object.entries(META).map(([k, m]) => [k, { ...m, ...MAKE[k] }]));
 const hashOf = (s) => { let h = 7; for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0; return Math.abs(h); };
 
+// nearest place where the whole thing is between the panes; a thing longer than the tank stands in the middle
+const keep = (v, lo, hi) => (lo > hi ? (lo + hi) / 2 : clamp(v, lo, hi)), GAP = 0.35;
+export const inside = (x, z, e, hL, hW) => [keep(x, GAP - hL - e[0], hL - GAP - e[1]), keep(z, GAP - hW - e[2], hW - GAP - e[3])];
 export function buildDecor(ctx, items, tools) {
   const { hL, hW, soilAt, seed } = ctx, k = sizeK(ctx), parts = [], S = [], flats = [], rooms = [];
   for (const it of items) {
-    const D = ITEMS[it.id]; if (!D) continue; const b = new Build(tools, seed * 31 + hashOf(it.id) + (it.n || 0) * 13), x = clamp(it.u, -0.97, 0.97) * hL, z = clamp(it.w, -0.97, 0.97) * hW, s = k * D.s, y = D.free ? 0 : soilAt(x, z);
+    const D = ITEMS[it.id]; if (!D) continue; let b, x = clamp(it.u, -0.97, 0.97) * hL, z = clamp(it.w, -0.97, 0.97) * hW, y, ext, ry = it.r || 0; const s = k * D.s;
+    for (let go = 0; go < 16; go++) { // built where it was put; if a wall or a bowsprit sticks out through the glass, built again a little further in, or turned along the tank
+    b = new Build(tools, seed * 31 + hashOf(it.id) + (it.n || 0) * 13); y = D.free ? 0 : soilAt(x, z);
     b.soil = (a, c) => { const p = V3(a, 0, c).applyMatrix4(b.M); return Math.abs(p.x) > hL - 0.5 || Math.abs(p.z) > hW - 0.5 ? null : soilAt(p.x, p.z) / s; };
-    b.item(x, y, z, it.r || 0, s); D.make(b); b.M = mat(x, y, z, 0, it.r || 0, 0, s); parts.push({ it, D, b, x, y, z, s }); S.push(...b.solids); flats.push(...b.flats); rooms.push(...b.rooms); }
+    b.item(x, y, z, ry, s); D.make(b); b.M = mat(x, y, z, 0, ry, 0, s);
+    ext = [9, -9, 9, -9]; for (let i = 0; i < b.p.length; i += 3) { const a = b.p[i] - x, c = b.p[i + 2] - z; if (a < ext[0]) ext[0] = a; if (a > ext[1]) ext[1] = a; if (c < ext[2]) ext[2] = c; if (c > ext[3]) ext[3] = c; }
+    if (ext[3] - ext[2] > 2 * (hW - GAP) && Math.abs(Math.sin(ry)) > 0.02) { const q = Math.round(ry / Math.PI) * Math.PI - ry; ry += Math.sign(q || 1) * Math.min(0.14, Math.abs(q) || 0.14); continue; }
+    const [nx, nz] = inside(x, z, ext, hL, hW); if (Math.abs(nx - x) + Math.abs(nz - z) < 0.05) break; x = nx; z = nz; }
+    parts.push({ it, D, b, x, y, z, s, ext }); S.push(...b.solids); flats.push(...b.flats); rooms.push(...b.rooms); }
   // contact shade: how close the nearest wall is along the normal
   const dist = (x, y, z) => { let d = 9; for (const s of S) { const q = Math.hypot(x - s.x, y - s.y, z - s.z) - s.r; if (q < d) { const e = s.f(x, y, z, null); if (e < d) d = e; } } return d; };
   const grp = new THREE.Group(), all = [], moss = [], more = []; let tris = 0, sum = 0; mt ||= material(tools);

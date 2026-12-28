@@ -13,7 +13,7 @@
 //     three small planar mirrors, refreshed in turn.
 import * as THREE from 'three';
 import { createCreatures } from './creatures.js';
-import { buildDecor, ITEMS, sizeK } from './decor.js';
+import { buildDecor, ITEMS, inside, sizeK } from './decor.js';
 import { createCritters } from './critters.js';
 
 // ============================================================ 1. small helpers
@@ -961,7 +961,7 @@ function buildGlass(ctx, shared) {
       vec3 lampL = uAq[10].rgb * lamp * aqLampAt(p); vec3 col; float e; vec2 ac;
       if (uKind < .5) {                                    // back pane with a smoky film on the outside
                 col = room * vec3(.40, .41, .405) + aqFilm(p);
-        if (uBg.w > .01) { float gy = clamp(p.y / uAq[0].w, 0., 1.); vec3 film = uBg.rgb * mix(1., uBg.w > 1.5 ? 2.6 : 1.25, gy * gy) * (lampL * (.30 + .55 * gy) + uAq[9].rgb + uAq[17].rgb * .10) + aqFilm(p) * .5; col = mix(col, film, .97); }
+        if (uBg.w > .01) { float gy = clamp(p.y / uAq[0].w, 0., 1.); vec3 film = uBg.rgb * mix(1., uBg.w > 1.5 ? 2.6 : 1.25, gy * gy) * (lampL * (.30 + .55 * gy) + uAq[9].rgb + uAq[17].rgb * .10) + aqFilm(p) * mix(.08, .5, smoothstep(.02, .2, uBg.r + uBg.g + uBg.b)); col = mix(col, film, .995); }
         e = min(uAq[0].x - abs(p.x), min(p.y, uAq[0].w - p.y)); ac = p.xy;
       } else {
         vec4 q = uMir * vec4(p, 1.); vec2 uv = q.xy / q.w; vec2 mp = vec2(1.1 / float(textureSize(tMir, 0).x), 0.); vec3 mir = uAq[11].w > .5 ? (texture2D(tMir, uv + mp.xy + mp.yx * .4).rgb + texture2D(tMir, uv - mp.xy - mp.yx * .4).rgb + texture2D(tMir, uv + mp.yx - mp.xy * .4).rgb + texture2D(tMir, uv - mp.yx + mp.xy * .4).rgb) * .25 : uAq[3].rgb * lampL * .3;
@@ -1965,7 +1965,7 @@ export function createScene(canvas, opts = {}) {
     grab(clientX, clientY) { if (!ctx?.decor) return null; aimRay(clientX, clientY); const h = ray.intersectObjects(ctx.decor.grp.children, false)[0]; if (h) return h.object.userData.n; const q = soilPoint(clientX, clientY); let best = null, bd = 1e9; for (const p of ctx.decor.parts) { const d = Math.hypot(p.x - q.x, p.z - q.z) - p.D.r * p.s; if (d < 0.8 && d < bd) { bd = d; best = p.it.n; } } return best; },
     select(n) { arr.sel = n; const p = partOf(n); ringAt(p, p?.x, p?.z, p && fits(p.it.id, n, p.x, p.z)); },
     from(clientX, clientY) { return soilPoint(clientX, clientY); },
-    move(n, x, z) { const p = partOf(n); if (!p) return null; x = clamp(x, -0.97 * ctx.hL, 0.97 * ctx.hL); z = clamp(z, -0.97 * ctx.hW, 0.97 * ctx.hW); const ok = fits(p.it.id, n, x, z); p.mesh.position.set(x - p.x, p.D.free ? 0 : ctx.soilAt(x, z) - p.y, z - p.z); T.moss.mesh.visible = T.anubias.mesh.visible = false; ringAt(p, x, z, ok); return { u: x / ctx.hL, w: z / ctx.hW, ok }; },
+    move(n, x, z) { const p = partOf(n); if (!p) return null; [x, z] = inside(x, z, p.ext, ctx.hL, ctx.hW); const ok = fits(p.it.id, n, x, z); p.mesh.position.set(x - p.x, p.D.free ? 0 : ctx.soilAt(x, z) - p.y, z - p.z); T.moss.mesh.visible = T.anubias.mesh.visible = false; ringAt(p, x, z, ok); return { u: x / ctx.hL, w: z / ctx.hW, ok }; },
     place(id) { let best = null; const r = makeRng((ctx.decor?.parts.length || 0) * 97 + 5); for (let i = 0; i < 300; i++) { const x = r.range(-0.85, 0.85) * ctx.hL, z = r.range(-0.6, 0.75) * ctx.hW; if (!fits(id, -1, x, z)) continue; const free = ctx.decor ? ctx.decor.dist(x, ctx.soilAt(x, z) + 1, z) : 5, c = free - Math.abs(x) * 0.08 + (z > 0 ? 0.6 : 0); if (!best || c > best.c) best = { c, u: x / ctx.hL, w: z / ctx.hW }; } return best; },
     back(n) { const p = partOf(n); if (p) p.mesh.position.set(0, 0, 0); T.moss.mesh.visible = S.plants.moss > 0.005; T.anubias.mesh.visible = S.plants.anubias > 0.005; },
     where(n) { const p = partOf(n); return p ? { x: p.x, z: p.z } : null; }, fits: (id, n, u, w) => fits(id, n, u * ctx.hL, w * ctx.hW), scale: () => (ctx ? sizeK(ctx) : 1),

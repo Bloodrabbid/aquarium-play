@@ -23,16 +23,16 @@ const I = {
 const ico = (n) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.900" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[n]}</svg>`;
 
 /* ───────── состояние ───────── */
-export let G = null; let scene = null, busy = false, stride = 1, notes = [], sheetOn = null, cloud = null, opts = { exact: false, sound: true }, viewName = 'room', bagUI = null, worksOn = false, showV = null, hourLock = null, resumeFn = null;
+export let G = null; let scene = null, busy = false, stride = 1, notes = [], sheetOn = null, cloud = null, opts = { exact: false, sound: true }, viewName = 'room', bagUI = null, worksOn = false, showV = null, pend = null, hourLock = null, resumeFn = null;
 const LS = 'akvarepet:'; const store = { get(k) { try { return JSON.parse(localStorage.getItem(LS + k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(LS + k, JSON.stringify(v)); } catch { /* хранилище недоступно */ } }, del(k) { try { localStorage.removeItem(LS + k); } catch { /* нет */ } } };
 Object.assign(opts, store.get('opts') || {});
 export const setOpt = (k, v) => { opts[k] = v; store.set('opts', opts); hud(); }; export const getOpt = (k) => opts[k];
 let cps = store.get('cps') || [];
 export const checkpoints = () => cps;
 function checkpoint(label) { if (!G) return; cps = cps.filter((c) => c.label !== label); cps.push({ label, h: G.h, seed: G.seed, G: JSON.stringify(G) }); if (cps.length > 9) cps.splice(1, 1); store.set('cps', cps); cloud?.put('cps', { json: JSON.stringify(cps.map((c) => ({ ...c, G: c === cps.at(-1) || cps.length < 5 ? c.G : c.G }))).slice(0, 900000) }); }
-export function loadCheckpoint(i) { const c = cps[i]; if (!c) return; extras.leave(); G = E.migrate(JSON.parse(c.G)); goalsSeen(); notes = []; closeSheet(); save(); go(G.ui || { s: 'tank' }); say(`Вернулись: ${c.label.toLowerCase()}, ${dstr(G)}. Всё, что было потом, можно прожить иначе.`); }
+export function loadCheckpoint(i) { const c = cps[i]; if (!c) return; extras.leave(); G = E.migrate(JSON.parse(c.G)); goalsSeen(); notes = []; pend = null; closeSheet(); save(); go(G.ui || { s: 'tank' }); say(`Вернулись: ${c.label.toLowerCase()}, ${dstr(G)}. Всё, что было потом, можно прожить иначе.`); }
 let saveT = 0;
-export function save(force) { if (!G) return; G.savedAt = Date.now(); store.set('save', G); const now = Date.now(); if (cloud && (force || now - saveT > 25000)) { saveT = now; cloud.put('save', { at: G.savedAt, json: JSON.stringify(G) }); } }
+export function save(force) { if (!G) return; const nt = pend ? [pend, ...notes] : notes; if (nt.length) G.nt = nt; else delete G.nt; G.savedAt = Date.now(); store.set('save', G); const now = Date.now(); if (cloud && (force || now - saveT > 25000)) { saveT = now; cloud.put('save', { at: G.savedAt, json: JSON.stringify(G) }); } }
 async function initCloud() { // тот же аккаунт на телефоне и компьютере видит одну попытку
   try { const u = window.claude?.use; if (!u) return; const [db, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]); if (!db || !user) return; const id = await user.id(); if (!id) return; const col = 'data/users/' + id, q = {};
     cloud = { put(k, v) { q[k] = v; if (q['_' + k]) return; q['_' + k] = 1; (async () => { while (q[k]) { const x = q[k]; q[k] = null; try { await db.doc(col + '/' + k).set(x); } catch { break; } } q['_' + k] = 0; })(); } };
@@ -107,17 +107,19 @@ const mark = (o) => { G.ui = o; save(); };
 export function go(u) { const m = { shop: () => shop(u.i || 0), build: () => build(u.i || 0), fill: () => bucket('fill'), tank: () => tank(), stock: () => tank() }; paint(); (m[u.s] || tank)(); }
 
 function title() {
-  hands?.cancel(); extras.leave(); let s = store.get('save'); try { if (s) { E.migrate(s); } } catch { s = null; } $('#logo').hidden = false; G = s || preview(); if (s) goalsSeen(); worksOn = false; angle = 'tank'; hourLock = 18; cam('room', true); paint();
+  hands?.cancel(); extras.leave(); let s = store.get('save'); try { if (s) { E.migrate(s); } } catch { s = null; } $('#logo').hidden = false; G = s || preview(); notes = s?.nt ? [...s.nt] : []; pend = null; if (s) goalsSeen(); worksOn = false; angle = 'tank'; hourLock = 18; cam('room', true); paint();
   const has = !!s; dock({ id: 'title', line: has ? `Попытка № ${s.seed}: ${s.phase === 'shop' || s.phase === 'build' ? 'идёт сборка' : 'день ' + (E.dayNo(s) - (s.fillDay || 0)) + ', ' + dstr(s)}. Можно продолжить или начать заново.` : 'Купить, собрать, приготовить воду, дождаться бактерий и заселить вишен. Всё по дням и с настоящей химией.',
-    prim: [has ? 'Продолжить' : 'Начать с покупки', () => { $('#logo').hidden = true; hourLock = null; if (has) go(G.ui || { s: 'tank' }); else fresh(); }], sec: [has ? ['Заново', () => { $('#logo').hidden = true; hourLock = null; fresh(); }, '', ' w'] : ['Набор из плана', () => { $('#logo').hidden = true; hourLock = null; fresh(true); }, '', ' w']] });
+    prim: [has ? 'Продолжить' : 'Начать с покупки', () => { $('#logo').hidden = true; hourLock = null; if (has) go(G.ui || { s: 'tank' }); else fresh(); }], sec: [has ? ['Заново', () => (s.phase === 'shop' ? startNew() : sureNew(s)), '', ' w'] : ['Набор из плана', () => { $('#logo').hidden = true; hourLock = null; fresh(true); }, '', ' w']] });
 }
+const startNew = () => { $('#logo').hidden = true; hourLock = null; fresh(); };
+function sureNew(s) { dock({ id: 'title', title: 'Начать заново?', line: `Попытка № ${s.seed} сотрётся вместе с точками возврата: ${s.phase === 'build' ? 'сборка' : N(E.dayNo(s) - (s.fillDay || 0), 'день', 'дня', 'дней')}${s.s.length ? ', ' + N(s.s.length, 'креветка', 'креветки', 'креветок') : ''}. Вернуть её будет нельзя.`, prim: ['Оставить', title], sec: [['Стереть', startNew, '', ' w']] }); }
 function preview() { // живой аквариум за меню: полгода жизни по плану, посчитанные моделью упрощённо
   const g = E.newGame({ seed: 7, start: today() }); g.phase = 'life'; E.setup(g); E.pour(g, E.mixWater(g, { litres: E.geo(g).full, ml: 0.66, g: 4, warm: true })); g.b.dust = 0; Object.assign(g.p, { moss: 5, stems: 6, floats: 1.6, anub: 3.6, health: 1, melt: 0 }); g.b.alg = 0.25; g.b.bio = 1.2; g.cfg.stone = 'dragon'; g.h = 8;
   for (let i = 0; i < 26; i++) { const s = E.addShrimp(g, { L: i < 14 ? 17 + (i * 37 % 10) : 4 + (i * 13 % 8) }); if (i % 5 === 0 && s.x === 'f') s.eg = 0.4; s.e = 1; s.red = 0.9; } for (let i = 0; i < 5; i++) E.addSnail(g, i < 4 ? 'r' : 'n'); for (let i = 0; i < 4; i++) E.addFish(g, 'oto', { e: 1 }); g.stat.stocked = null; return g; }
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 export function fresh(plan, seed) {
   extras.leave();
-  closeSheet(); G = E.newGame({ seed: seed || 1000 + Math.floor(Math.random() * 9000), start: today() }); G.buy = {}; notes = []; cps = []; store.del('cps'); bagUI = null; stride = 1; angle = 'tank'; worksOn = false; $('#logo').hidden = true; hourLock = null;
+  closeSheet(); G = E.newGame({ seed: seed || 1000 + Math.floor(Math.random() * 9000), start: today() }); G.buy = {}; notes = []; pend = null; cps = []; store.del('cps'); bagUI = null; stride = 1; angle = 'tank'; worksOn = false; $('#logo').hidden = true; hourLock = null;
   if (plan) for (const s of C.SHOP) G.buy[s.key] = s.plan; G.cfg.plan = !!plan; applyBuy(); G.phase = 'shop'; if (plan) { check(); } else shop(0);
 }
 function applyBuy() { const b = Object.fromEntries(C.SHOP.map((s) => [s.key, G.buy[s.key] ?? s.plan])), c = G.cfg; c.tank = b.tank; c.place = b.place; c.lid = b.lid; c.filter = b.filter === 'internalS' ? 'internal' : b.filter; c.sponge = b.filter !== 'internal'; c.soil = b.soil; c.soilDepth = b.soil === 'none' ? 0 : c.soilDepth || 3; c.wood = b.decor === 'leaves' || b.decor === 'dragon'; c.stone = b.decor === 'dragon' ? 'dragon' : b.decor === 'lime' ? 'lime' : 'none'; c.cave = b.decor === 'cave'; const wd = String(b.decor).startsWith('set:'); c.items = wd ? setItems(b.decor.slice(4)) : []; c.leaves = b.decor === 'leaves' || wd ? 1 : 0; c.plants = b.plants === 'vitro' || b.plants === 'store' ? 'many' : b.plants; c.plantSrc = b.plants === 'store' ? 'store' : 'vitro'; c.heater = b.heater; c.cond = b.cond; c.mineral = b.mineral; const t = (a) => (b.tests === 'full' || (b.tests === 'mini' && (a === 'no2' || a === 'gh')) ? 1 : 0); c.tests = { nh4: t('nh4'), no2: t('no2'), no3: t('no3'), gh: t('gh'), kh: t('kh'), ph: t('ph') }; }
@@ -176,7 +178,7 @@ function guide() { // подсказка строится только на то
     if (d >= 3 && !G.care.on && !G.ready) return ['Запуск займёт недели четыре-пять. Корм и тесты можно поручить распорядку, чтобы не нажимать каждый раз.', 'care'];
     const fed = G.lastFeed != null ? (G.h - G.lastFeed) / 24 : 99, t = c.tests.no2;
     if (G.last.kh && lastV('kh') <= 1 && ago('kh') < 8) return ['KH почти кончилась. Бактерии её тратят, и pH может упасть. Нужна подмена воды с минералами.', 'water'];
-    if (fed > 2.9 && !G.ready && !(G.care.on && G.care.ghost)) return [d < 2 ? 'Вода залита, живых бактерий почти нет. Им нужна еда: щепотка корма раз в 2–3 дня.' : `Бактериям пора подсыпать корма: последний раз ${N(Math.round(Math.min(fed, d)), 'день', 'дня', 'дней')} назад.`, 'food'];
+    if (fed > 2.9 && !G.ready && !(G.care.on && G.care.ghost)) return [d < 2 || G.lastFeed == null ? 'Вода залита, живых бактерий почти нет. Им нужна еда: щепотка корма раз в 2–3 дня.' : `Бактериям пора подсыпать корма: последний раз ${N(Math.round(Math.min(fed, d)), 'день', 'дня', 'дней')} назад.`, 'food'];
     if (t && ago('no2') > 4 && d > 3 && !(G.care.on && G.care.testEvery)) return ['Пора проверить воду: аммоний и нитриты покажут, на каком этапе запуск.', 'test'];
     if (b.het > 0.55) return ['Вода побелела: размножаются бактерии, которые едят остатки. Это пройдёт само, менять воду не нужно.', null];
     if (G.ready) return ['Аммоний и нитриты держатся на нуле. Вода созрела: подменить 30 % и можно везти креветок.', 'life'];
@@ -207,11 +209,11 @@ function guide() { // подсказка строится только на то
   if (c.tests.gh && ago('gh') > 16) return ['Давно не проверяли жёсткость. Вода из крана меняется по сезонам.', 'test'];
   const eg = G.s.filter((s) => s.eg > 0).length, j = G.s.length - big; if (eg) return [`${eg === 1 ? 'Самка носит' : N(eg, 'самка носит', 'самки носят', 'самок носят')} икру. До мальков примерно ${N(Math.max(1, Math.round((1 - Math.max(...G.s.map((s) => s.eg || 0))) * E.incubation(T))), 'день', 'дня', 'дней')}.`, null];
   const gl = E.goals(G).find((x) => !x.done && x.m > 1), left = gl ? ` Дальше по списку «${gl.n}»: ${nf(gl.v)} из ${nf(gl.m)}${gl.u ? ' ' + gl.u : ''}`.replace(/\.?$/, '.') : '';
-  if (j) return [`Мальки щиплют мох, их видно уже ${nf(j)}.${left}`, null]; return [`Креветки ползают и щиплют мох. Значит, всё в порядке.${left}`, null];
+  const eat = G.p.moss > 0.05 ? 'щиплют мох' : 'собирают налёт'; if (j) return [`Мальки ${eat}, их видно уже ${nf(j)}.${left}`, null]; return [`Креветки ползают и ${eat}. Значит, всё в порядке.${left}`, null];
 }
 let sayText = null; const say = (t) => { if (current === 'tank') setLine(t); else sayText = t; };
 export function tank() {
-  hands.cancel(); extras.leave(); extras.done(); mark({ s: 'tank' }); photoSoon(); bagUI = null; bucketUI = null; worksOn = false; cam(angle); paint(); if (notes.length) return showNote();
+  hands.cancel(); extras.leave(); extras.done(); mark({ s: 'tank' }); photoSoon(); bagUI = null; bucketUI = null; worksOn = false; cam(angle); paint(); if (pend) { notes.unshift(pend); pend = null; } if (notes.length) return showNote();
   if (G.away && G.h < G.away.till) return dock({ id: 'leave', title: 'Чемоданы собраны', line: 'Вода долита доверху, фильтр работает. Дома никого не будет.', prim: ['Уехать', () => wait(Math.max(1, Math.round((G.away.till - G.h) / 24)))] });
   const [t, hot] = guide(), tip = G.stat.stocked != null && !opts.tz && scene && !sayText, box = document.createElement('div'); box.className = 'tools';
   box.innerHTML = [['food', 'Корм'], ['water', 'Вода'], ['test', 'Тесты'], ['care', 'Уход'], ['decor', 'Декор'], ['life', 'Жители']].map(([k, n]) => `<button class="tool${hot === k ? ' hot' : ''}" data-t="${k}">${ico(k)}${n}</button>`).join('');
@@ -240,7 +242,7 @@ async function wait(days) {
   if (busy) return;
   busy = true; $('#dock').querySelectorAll('button').forEach((b) => (b.disabled = true)); setLine(days === 1 ? 'Проходит день' : days === 3 ? 'Проходит три дня' : days === 30 ? 'Дни идут, пока что-нибудь не случится' : days > 7 ? 'Дома никого, проходят две недели' : 'Проходит неделя'); const total = days * 24, ms = days === 1 ? 1500 : days === 3 ? 2200 : days === 30 ? 6500 : 3000; let i = 0, stop = false, dayDead = [], daySmall = 0; const gl0 = E.goals(G).filter((x) => x.done).length; hourLock = days === 1 ? null : 18; const T0 = performance.now(); let lastPaint = 0;
   await new Promise((ok) => { const tick = (t) => {
-    const want = Math.min(total, Math.floor(((t - T0) / ms) * total)), t1 = performance.now(); while (i < want && !stop) { const ev = hour(); i++; for (const e of ev) if (e.k === 'dead') { dayDead.push(...e.list); daySmall += e.small; } if (E.hod(G.h) === 18 && !G.away) { if (dayDead.length || daySmall) deaths(dayDead, daySmall); dayDead = []; daySmall = 0; if (days === 30 && E.goals(G).filter((x) => x.done).length > gl0) stop = true; if (notes.length) stop = true; } else if (notes.some((n) => n.now)) stop = true; if (performance.now() - t1 > 24) break; }
+    const want = Math.min(total, Math.floor(((t - T0) / ms) * total)), t1 = performance.now(); while (i < want && !stop) { const ev = hour(); i++; for (const e of ev) if (e.k === 'dead') { dayDead.push(...e.list); daySmall += e.small; } if (E.hod(G.h) === 18 && !G.away) { milestones(); if (dayDead.length || daySmall) deaths(dayDead, daySmall); dayDead = []; daySmall = 0; if (days === 30 && E.goals(G).filter((x) => x.done).length > gl0) stop = true; if (notes.length) stop = true; } else if (notes.some((n) => n.now)) stop = true; if (performance.now() - t1 > 24) break; }
     if (t - lastPaint > 110) { lastPaint = t; paint(); hud(); } if (i >= total || stop) ok(); else requestAnimationFrame(tick); }; requestAnimationFrame(tick); });
   if (dayDead.length || daySmall) deaths(dayDead, daySmall); hourLock = null; busy = false; milestones(); view(); if (!notes.length && !G.flags.vs && G.stat.stocked != null && scene && ['near', 'sleep', 'lid'].includes(catShown)) { G.flags.vs = 1; note({ t: 'У аквариума зритель', x: `${{ near: 'Вася сел рядом и следит за креветками.', sleep: 'Вася уснул у аквариума.', lid: 'Вася улёгся на крышку, ему тепло от лампы.' }[catShown]} Всю комнату показывает кнопка с камерой.`, room: 1 }); } save(); tank();
 }
@@ -282,7 +284,7 @@ function milestones() {
 }
 function goalsSeen() { const F = G.flags; if (!F.gs) { F.gs = {}; for (const g of E.goals(G)) if (g.done) F.gs[g.id] = 1; } } // старая попытка: не поздравлять задним числом
 function showNote() {
-  const n = notes.shift(); sfx(n.ask ? 'note' : n.why ? 'bad' : n.good || n.id || n.rep ? 'good' : 'note'); if (n.ask) return ask(n.ask, n.d, n.r); if (n.id && scene && G.s.some((s) => s.i === n.id)) { focusId = n.id; focusType = 'shrimp'; cam('close'); } if (n.room) cam('room'); const more = () => { save(); tank(); };
+  const n = notes.shift(); pend = n; save(); sfx(n.ask ? 'note' : n.why ? 'bad' : n.good || n.id || n.rep ? 'good' : 'note'); if (n.ask) return ask(n.ask, n.d, n.r); if (n.id && scene && G.s.some((s) => s.i === n.id)) { focusId = n.id; focusType = 'shrimp'; cam('close'); } if (n.room) cam('room'); const more = () => { pend = null; save(); tank(); };
   dock({ id: 'note', title: n.t, line: n.x, sec: [n.why ? ['Почему?', () => why(n.why, more, n.end)] : n.rep ? ['Итоги', () => sheet('report')] : n.goal ? ['Все цели', () => sheet('goals')] : null], prim: [n.end ? 'Итоги' : 'Понятно', () => { if (n.end) { sheet('report'); } more(); }] });
 }
 function root(c) { // не симптом, а причина: перекорм прячется за аммиаком, кислой водой и нехваткой кислорода
@@ -291,12 +293,12 @@ function root(c) { // не симптом, а причина: перекорм �
 function why(c, more, end) { const [t, a, b] = root(c); let k = 0; const show = () => dock({ id: 'why', title: k ? 'Что делать' : t, line: k ? b : a, sec: k ? [] : [['Что делать', () => { k = 1; show(); }]], prim: [end ? 'Итоги' : 'Понятно', () => { if (end) sheet('report'); more(); }] }); show(); }
 function ask(id, d, left) {
   extras.mark(id);
-  const A = C.ASK[id]; let v = null; paint(); dock({ id: 'ask', title: A.t, line: A.line.replace('{d}', N(d || 16, 'час', 'часа', 'часов')).replace('{r}', N(left || 9, 'час', 'часа', 'часов')), body: choices(A.opts.map((o) => ({ v: o.v, n: o.n })), null, (o) => { v = o.v; setLine(A.opts.find((x) => x.v === v).d); setPrim('Так и сделать'); enter = act; }), prim: ['Выбрать', () => act(), true] });
+  const A = C.ASK[id], mix = A.opts.map((o, i) => [E.hash(G.seed, id.length * 31 + id.charCodeAt(0) + id.charCodeAt(1) * 7, i, 77), o]).sort((a, b) => a[0] - b[0]).map((x) => x[1]); let v = null; paint(); dock({ id: 'ask', title: A.t, line: A.line.replace('{d}', N(d || 16, 'час', 'часа', 'часов')).replace('{r}', N(left || 9, 'час', 'часа', 'часов')), body: choices(mix.map((o) => ({ v: o.v, n: o.n })), null, (o) => { v = o.v; setLine(A.opts.find((x) => x.v === v).d); setPrim('Так и сделать'); enter = act; }), prim: ['Выбрать', () => act(), true] });
   function act() {
     if (!v) return; const o = A.opts.find((x) => x.v === v), ins = G.w.ins; log(`${A.t}: ${o.n.toLowerCase()}`); (G.dec ||= {})[id] = v;
     if (id === 'trip' && v !== 'home') { E.topOff(G, 'soft'); if (!G.care.on) { G.care.on = true; G.flags.careAuto = 1; } }
     const q = E.decide(G, id, v); if (G.w.ins > ins + 1e-9) G.insBy = id.startsWith('fleas') ? 'fleas' : id; if (id === 'ferti' && v !== 'none') G.last = {};
-    while (E.hod(G.h) !== 18) hour(); if (id === 'trip' && v !== 'home') return tank();
+    const gone = []; let small = 0; while (E.hod(G.h) !== 18) for (const e of hour()) if (e.k === 'dead') { gone.push(...e.list); small += e.small; } pend = null; if (gone.length || small) deaths(gone, small); milestones(); if (id === 'trip' && v !== 'home') return tank();
     let t = o.r || ''; if (id === 'surplus' && v === 'sell') t += ` Выручка ${nf(q)} ₽.`; if (id === 'pale' && v === 'cull') t = `Отдано ${N(q, 'самая прозрачная', 'самые прозрачные', 'самых прозрачных')}. Остальные передадут цвет детям.`; if (id === 'plan' && v === 'med' && !q) t = 'Червей нет, вода после лекарства чуть помутнела.'; if (id === 'ferti' && v === 'hydro') fx('drop', { colour: '#7fd06a' });
     save(); if (t) say(t); tank();
   }
@@ -345,7 +347,7 @@ function lifeP() {
 function look(id, type = 'shrimp') {
   if (type !== 'shrimp') return lookAt(id, type); const list = G.s.filter((s) => s.L > 10); if (!list.length) { tank(); return say('Рассматривать пока некого.'); } const s = (id != null && G.s.find((x) => x.i === id)) || list[Math.floor(Math.random() * list.length)]; focusId = s.i; focusType = 'shrimp'; cam('close'); const age = Math.max(1, Math.round((G.h - s.b) / 24)), hunger = s.e > 0.85 ? 'сытая' : s.e > 0.5 ? 'голодноватая' : 'голодная', baby = s.L < 9;
   const nm = extras.nameOf(s.i), who = s.k === 'a' ? 'Амано' : baby ? 'Малёк' : s.x === 'f' ? 'Самка' : 'Самец', kn = extras.kin(s);
-  dock({ id: 'look', title: nm || who, aux: (nm ? who.toLowerCase() + ', ' : '') + nf(s.L) + ' мм', line: `Возраст ${N(age, 'день', 'дня', 'дней')}${s.g ? ', ' + (s.g > 1 ? 'внучка первых' : 'родилась здесь') : ''}, ${s.x === 'f' && !baby ? hunger : hunger.replace('ая', 'ый')}.${s.eg ? ` Носит ${N(s.n, 'икринку', 'икринки', 'икринок')}, готово на ${Math.round(s.eg * 100)} %.` : s.ov > 0.7 && s.x === 'f' ? ' За головой видно седло: зреет новая икра.' : ''} ${s.eg ? '' : ' До линьки ' + N(Math.max(1, Math.round((1 - s.m) * E.moltEvery(s.L, G.w.T))), 'день', 'дня', 'дней') + '.'}${kn ? ' ' + kn : ''}`, back: tank, sec: [['Имя', () => extras.nameP(s.i), 'Дать имя']], prim: ['Наблюдать', () => extras.watchP(s.i, 'shrimp')] });
+  dock({ id: 'look', title: nm || who, aux: (nm ? who.toLowerCase() + ', ' : '') + nf(s.L) + ' мм', line: `Возраст ${N(age, 'день', 'дня', 'дней')}${s.g ? ', ' + (s.x === 'f' && !baby ? (s.g > 1 ? 'внучка первых' : 'родилась здесь') : s.g > 1 ? 'внук первых' : 'родился здесь') : ''}, ${s.x === 'f' && !baby ? hunger : hunger.replace('ая', 'ый')}.${s.eg ? ` Носит ${N(s.n, 'икринку', 'икринки', 'икринок')}, готово на ${Math.round(s.eg * 100)} %.` : s.ov > 0.7 && s.x === 'f' ? ' За головой видно седло: зреет новая икра.' : ''} ${s.eg ? '' : ' До линьки ' + N(Math.max(1, Math.round((1 - s.m) * E.moltEvery(s.L, G.w.T))), 'день', 'дня', 'дней') + '.'}${kn ? ' ' + kn : ''}`, back: tank, sec: [['Имя', () => extras.nameP(s.i), 'Дать имя']], prim: ['Наблюдать', () => extras.watchP(s.i, 'shrimp')] });
 }
 function lookAt(id, type) {
   focusId = id; focusType = type;
@@ -425,5 +427,5 @@ async function boot() {
       if (!window.__stop) requestAnimationFrame(loop); }; scene.tick(0.016); requestAnimationFrame(loop); $('#boot').classList.add('off');
   } catch (e) { console.error(e); bar(0, 'Трёхмерная сцена не запустилась на этом устройстве. Сам симулятор работает: управление внизу.'); }
 }
-window.__GAME__ = { get G() { return G; }, set(o) { if (o.G) { G = E.migrate(typeof o.G === 'string' ? JSON.parse(o.G) : o.G); goalsSeen(); } notes = []; $('#logo').hidden = true; hourLock = null; if (o.go) o.go(this.ui); }, ui: { title, shop, check, build, bucket, tank, feedP, waterP, testP, careP, lifeP, sellers, pack, arrive, drip, ask, look, sheet, fresh, why, careDo, others, wait, changeP, hands, lookAt, fixCat: (v) => { catNow = v; paint(); } }, get current() { return current; }, get notes() { return notes; }, E, note: (n) => { notes.push(n); tank(); } };
+window.__GAME__ = { get G() { return G; }, set(o) { if (o.G) { G = E.migrate(typeof o.G === 'string' ? JSON.parse(o.G) : o.G); goalsSeen(); } notes = []; pend = null; $('#logo').hidden = true; hourLock = null; if (o.go) o.go(this.ui); }, ui: { title, shop, check, build, bucket, tank, feedP, waterP, testP, careP, lifeP, sellers, pack, arrive, drip, ask, look, sheet, fresh, why, careDo, others, wait, changeP, hands, lookAt, fixCat: (v) => { catNow = v; paint(); } }, get current() { return current; }, get notes() { return notes; }, E, note: (n) => { notes.push(n); tank(); } };
 boot();
