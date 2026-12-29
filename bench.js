@@ -141,7 +141,7 @@ export function createBench(K) { // K: helpers of scene.js and live access to it
   return { grp, land, get tool() { return tool; },
     use(kind, arg, handlers = {}) { this.stop(); on = handlers; tool = MAKE[kind](arg); return tool; },
     stop() { if (tool) { tool.release?.(); tool = null; } on = {}; hideAll(); K.ring(0, 0, 1, true, false); },
-    start(x, y) { if (!tool) return; tool.move(x, y); tool.x = x; tool.y = y; tool.down = true; tool.start?.(); }, move(x, y) { tool?.move(x, y); }, end() { if (!tool) return; tool.down = false; tool.end?.(); },
+    start(x, y) { if (!tool) return; tool.move(x, y); tool.x = x; tool.y = y; tool.down = true; tool.start?.(); }, move(x, y) { tool?.move(x, y); }, pause() { if (tool) { tool.down = false; tool.last = null; tool.grab = tool.kind === 'hang' ? null : false; } }, end() { if (!tool) return; tool.down = false; tool.end?.(); },
     tick(dt) { time += dt; for (let i = lands.length - 1; i >= 0; i--) { const l = lands[i]; l.v -= 260 * dt; l.y += l.v * dt; if (l.y <= 0) { l.y = 0; const hit = -l.v; if (l.n++ === 0) K.landed(l.w, hit); l.v = hit > 14 ? hit * 0.24 : 0; if (!l.v) { l.o.position.y = l.y0; lands.splice(i, 1); continue; } } l.o.position.y = l.y0 + l.y; } if (tool) for (let n = max(1, Math.ceil(dt / 0.034)), k = 0; k < n && tool; k++) tool.tick(dt / n); },
     busy: () => !!tool || lands.length > 0, dispose() { this.stop(); for (const k in props) { props[k].traverse?.((o) => o.geometry?.dispose()); } } };
 }

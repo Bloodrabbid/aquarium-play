@@ -85,7 +85,7 @@ const fx = (n, p) => { try { return scene?.effect(n, p) || Promise.resolve(); } 
 
 /* ───────── шапка ───────── */
 function hud() {
-  const vb = $('#viewBtn'), sb = $('#sndBtn'); vb.hidden = current !== 'tank' || !scene; sb.innerHTML = ico(opts.sound ? 'son' : 'soff'); sb.setAttribute('aria-pressed', !!opts.sound);
+  const vb = $('#viewBtn'), sb = $('#sndBtn'), hnd = !!(dk.hold && scene?.bench?.tool()); if (!hnd) camOne = false; vb.hidden = !scene || !(current === 'tank' || hnd); vb.classList.toggle('on', camOne); vb.setAttribute('aria-label', hnd ? (camOne ? 'Вернуть палец к работе' : 'Крутить камеру одним пальцем') : 'Другой ракурс'); sb.innerHTML = ico(opts.sound ? 'son' : 'soff'); sb.setAttribute('aria-pressed', !!opts.sound);
   const el = $('#hud'), xr = $('#xray'); if (!G || current === 'title') { el.innerHTML = ''; xr.innerHTML = ''; return; }
   if (G.phase === 'shop' || G.phase === 'build') { el.innerHTML = `<b>${G.phase === 'shop' ? 'Покупка' : 'Сборка'}</b><span>${dstr(G)}</span>`; xr.innerHTML = ''; return; }
   const n = G.s.filter((s) => s.L >= 9).length, j = G.s.length - n, d = E.dayNo(G) - (G.fillDay || 0);
@@ -94,7 +94,7 @@ function hud() {
 }
 
 /* ───────── док ───────── */
-let current = 'title', enter = null, esc_ = null, dk = {};
+let camOne = false, current = 'title', enter = null, esc_ = null, dk = {};
 function dock(o) { // {id, title, aux, line, body, prim:[text, fn, disabled], sec:[[html, fn, aria]], back, hint}
   current = o.id; dk = o; const d = $('#dock'); const sec = (o.sec || []).filter(Boolean);
   d.innerHTML = `<div class="in">${o.title ? `<div class="ttl"><h2>${esc(o.title)}</h2>${o.aux ? `<span class="aux">${esc(o.aux)}</span>` : ''}</div>` : ''}${o.line != null ? `<p class="line${o.short ? ' s' : ''}" id="line" data-ui="line">${esc(o.line)}</p>` : ''}<div id="bd"></div>
@@ -408,20 +408,22 @@ const API = { get extras() { return extras; }, sound: (v) => sound(v), get G() {
 
 /* ───────── ввод ───────── */
 $('#menuBtn').onclick = () => { if (!busy) sheet('menu'); }; $('#shX').onclick = closeSheet; $('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') closeSheet(); }); for (const x of ['pointerup', 'click', 'keydown']) addEventListener(x, () => snd.wake(), true); $('#sndBtn').onclick = () => { sound(!opts.sound); if (opts.sound) sfx('note'); };
-$('#viewBtn').onclick = () => { if (busy || !scene) return; if ((scene.zoom?.() || 1) > 1.05) return scene.zoomReset(); angle = { tank: 'surface', surface: 'room', room: 'tank' }[angle] || 'tank'; cam(angle); paint(); };
+$('#viewBtn').onclick = () => { if (busy || !scene) return; if (dk.hold && scene.bench?.tool()) { camOne = !camOne; hud(); setLine(camOne ? 'Один палец теперь крутит камеру, два приближают. Нажми ещё раз, чтобы вернуться к работе.' : dk.line || ''); return; } if ((scene.zoom?.() || 1) > 1.05) return scene.zoomReset(); angle = { tank: 'surface', surface: 'room', room: 'tank' }[angle] || 'tank'; cam(angle); paint(); };
 document.addEventListener('pointerdown', (e) => { const b = e.target.closest('button'); if (b) { b.classList.add('pressed'); sfx('tap'); } }); for (const x of ['pointerup', 'pointercancel', 'pointerleave']) document.addEventListener(x, () => document.querySelectorAll('.pressed').forEach((b) => b.classList.remove('pressed')), true);
 document.addEventListener('gesturestart', (e) => e.preventDefault()); document.addEventListener('contextmenu', (e) => { if (e.target.closest('.stage')) e.preventDefault(); });
 addEventListener('keydown', (e) => { if (sheetOn) { if (e.key === 'Escape') closeSheet(); return; } if (busy) return; if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest?.('button,input')) { e.preventDefault(); enter?.(); } else if (e.key === 'Escape') { if (esc_) esc_(); else sheet('menu'); } else if (/^[1-6]$/.test(e.key)) document.querySelectorAll('#dock .ch, #dock .tool')[+e.key - 1]?.click(); });
 { // сцена: один палец крутит или ведёт сифон, два приближают, нажатие выбирает
   const st = $('#c'), pt = new Map(); let mv = 0, pin = null, held = false; const free = () => ['tank', 'look', 'title', 'watch', 'night'].includes(current) && !busy, zoomOn = () => (['tank', 'arrange', 'night'].includes(current) || viewName === 'close') && !busy && scene?.zoomBy;
   const two = () => { const [a, b] = [...pt.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
-  st.addEventListener('pointerdown', (e) => { if (!pt.size) mv = 0; pt.set(e.pointerId, { x: e.clientX, y: e.clientY }); try { st.setPointerCapture(e.pointerId); } catch { /* нет */ } if (dk.hold && pt.size === 1 && !busy) { held = true; dk.hold.start(e.clientX, e.clientY); } else if (pt.size === 2) { if (held && current === 'arrange') { held = false; dk.hold.end(); } mv = 99; pin = two(); } });
+  st.addEventListener('pointerdown', (e) => { if (!pt.size) mv = 0; pt.set(e.pointerId, { x: e.clientX, y: e.clientY }); try { st.setPointerCapture(e.pointerId); } catch { /* нет */ } if (dk.hold && pt.size === 1 && !busy && !camOne && e.button !== 2) { held = true; dk.hold.start(e.clientX, e.clientY); } else if (pt.size === 2) { if (held && scene?.bench?.tool()) { held = false; scene.bench.pause(); } else if (held && current === 'arrange') { held = false; dk.hold.end(); } mv = 99; pin = two(); } });
+  const turning = () => scene?.handOrbit && !busy && ((dk.hold && scene.bench?.tool()) || (['shop', 'build', 'fill'].includes(G?.phase) && current !== 'title'));   // вся покупка и сборка: свободные пальцы крутят камеру на любом шаге
   st.addEventListener('pointermove', (e) => { const p = pt.get(e.pointerId); if (!p) return; const dx = e.clientX - p.x, dy = e.clientY - p.y; mv += Math.abs(dx) + Math.abs(dy); p.x = e.clientX; p.y = e.clientY; if (held) return dk.hold?.move(p.x, p.y);
+    if (turning() && viewName !== 'test') { if (pt.size === 2 && pin) { const q = two(); scene.handZoom(q.d / Math.max(20, pin.d)); scene.handOrbit(q.x - pin.x, q.y - pin.y); pin = q; } else if (pt.size === 1) scene.handOrbit(dx, dy); return; }
     if (pt.size === 2 && pin) { const q = two(); if (zoomOn()) { scene.zoomBy(q.d / Math.max(20, pin.d), q.x, q.y); scene.panBy?.(q.x - pin.x, q.y - pin.y); } pin = q; } else if (pt.size === 1 && mv > 8) { if (zoomOn() && viewName !== 'close' && scene.zoom() > 1.05) scene.panBy(dx, dy); else scene?.orbit?.(dx, dy); } });
   const up = (e) => { const had = pt.delete(e.pointerId); if (pt.size < 2) pin = null; if (held && !pt.size) { held = false; dk.hold?.end(); return; } if (!had || e.type === 'pointercancel' || pt.size || mv > 8 || !scene || !G) return; const x = e.clientX, y = e.clientY; if (dk.tap && !busy) return dk.tap(x, y); if (!free() || current === 'title') return;
     let p = null; try { p = scene.pick(x, y); } catch { /* нет */ } if (current === 'watch') { if (['shrimp', 'fish', 'snail'].includes(p?.type)) extras.watchP(p.id, p.type); return; } if (p?.type === 'shrimp' && G.s.some((s) => s.i === p.id)) look(p.id); else if (['fish', 'snail', 'cat'].includes(p?.type) && !(p.type === 'cat' && current === 'look')) lookAt(p.id, p.type); else if (current === 'look') tank(); else if (p?.type === 'filter') G.broken ? careDo('pump') : careP(); else if (p?.type === 'heater') careDo('heat'); };
   st.addEventListener('pointerup', up); st.addEventListener('pointercancel', up);
-  st.addEventListener('wheel', (e) => { if (!zoomOn()) return; e.preventDefault(); scene.zoomBy(Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.006), e.clientX, e.clientY); }, { passive: false });
+  st.addEventListener('wheel', (e) => { if (turning()) { e.preventDefault(); if (e.ctrlKey || Math.abs(e.deltaY) > Math.abs(e.deltaX) * 2) scene.handZoom(Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.005)); else scene.handOrbit(-e.deltaX, -e.deltaY); return; } if (!zoomOn()) return; e.preventDefault(); scene.zoomBy(Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.006), e.clientX, e.clientY); }, { passive: false });
 }
 const fixScroll = () => scrollTo(0, 0); addEventListener('orientationchange', fixScroll); visualViewport?.addEventListener('resize', fixScroll);
 document.addEventListener('visibilitychange', () => { if (document.hidden && G && current !== 'title') save(true); });
@@ -432,7 +434,7 @@ setInterval(() => { if (G && !document.hidden) snd.tick({ filter: G.cfg.filter, 
 
 /* ───────── руки: сборка, вёдра, кувшин ───────── */
 const flow = (n, v, p) => snd.flow(n, v, p), buzz = (ms) => { try { if (opts.sound) navigator.vibrate?.(ms); } catch { /* нет */ } };
-const asm = createAssembly({ get G() { return G; }, E, C, nf, plural, dock, setLine, setPrim, setEnter: (f) => { enter = f; }, choices, cam, paint, sfx, flow, buzz, log, save, mark, works, item: (id) => ITEMS[id], bucket: (b) => { bucketUI = b; }, show: (v) => { showV = v; }, toFill: () => bucket('fill'), scene: () => scene });
+const asm = createAssembly({ get G() { return G; }, E, C, nf, plural, dock, setLine, setPrim, setEnter: (f) => { enter = f; }, choices, cam, paint, sfx, flow, buzz, log, save, mark, works, hud, item: (id) => ITEMS[id], bucket: (b) => { bucketUI = b; }, show: (v) => { showV = v; }, toFill: () => bucket('fill'), scene: () => scene });
 
 /* ───────── руки: капельный тест и сифон ───────── */
 hands = createHands({ get G() { return G; }, E, TN, tv, nf, plural, dock, setLine, setPrim, setEnter: (f) => { enter = f; }, choices, cam, tank, paint, fx, stream, sfx, log, say, save, works, autoChange, finishTest, pourIn: () => (scene?.bench ? new Promise((r) => asm.pour({ title: 'Залить свежую', from: G.V, to: E.geo(G).full, full: E.geo(G).full, line: 'Вода по рецепту, той же температуры. Держи палец над аквариумом.', back: null, end: () => { showV = null; r(); } })) : null), busy: (v) => { busy = v; }, scene: () => scene });
