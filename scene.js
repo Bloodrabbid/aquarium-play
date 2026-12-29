@@ -15,6 +15,7 @@ import * as THREE from 'three';
 import { createCreatures } from './creatures.js';
 import { buildDecor, ITEMS, inside, sizeK } from './decor.js';
 import { createCritters } from './critters.js';
+import { createBench, makeField } from './bench.js';
 
 // ============================================================ 1. small helpers
 
@@ -498,8 +499,8 @@ function limb(o, pts, r0, r1, seed, segs, rings) {
 
 function buildWood(ctx) {
   const { hL, hW, H, k, soilAt, high } = ctx, r = makeRng(ctx.seed + 41), o = { pos: [], idx: [], wd: [], seams: [] }, sx = hL / 20.5, sz = hW / 12.5, top = H * 0.86;
-  const P = (x, y, z) => V3(x * sx, y, z * sz), g = soilAt(-2 * sx, -1 * sz), sy = Math.min(1.25, (top - g) / 26);
-  const Q = (x, y, z) => P(x, g + y * sy, z), Gd = (x, dy, z) => V3(x * sx, soilAt(x * sx, z * sz) + dy, z * sz);
+  const wt = ctx.woodT || {}, wf = wt.f ? -1 : 1, wx = (wt.x || 0) * hL, X = (x) => clamp(wf * x * sx + wx, -hL + 0.9, hL - 0.9), P = (x, y, z) => V3(X(x), y, z * sz), g = soilAt(X(-2), -1 * sz), sy = Math.min(1.25, (top - g) / 26);
+  const Q = (x, y, z) => P(x, g + y * sy, z), Gd = (x, dy, z) => V3(X(x), soilAt(X(x), z * sz) + dy, z * sz), D3 = (x, y, z) => V3(x * wf, y, z);
   const seg = high ? 16 : 11, ring = (l) => Math.round(l * (high ? 1.9 : 1.2)), limbs = [];
   const add = (pts, r0, r1, seed, sg = seg) => { const len = new THREE.CatmullRomCurve3(pts).getLength(), v0 = o.pos.length / 3, L = limb(o, pts, r0 * k, r1 * k, seed, sg, Math.max(8, ring(len))); L.v0 = v0; L.v1 = o.pos.length / 3; L.axis = Array.from({ length: 22 }, (_, i) => [L.curve.getPointAt(i / 21), L.r(i / 21)]); limbs.push(L); return L; };
   // main silhouette is composed by hand: two rising arms and three roots that hold the soil
@@ -514,8 +515,8 @@ function buildWood(ctx) {
     const C = add(pts, R / k * 0.66, 0.13, seed, depth > 1 ? Math.max(7, seg - 7) : Math.max(8, seg - 4));
     if (depth < 2 && len > 4) child(C, 0.42 + rr() * 0.25, V3(rr() - 0.5, rr() * 0.7, rr() - 0.5).normalize(), len * 0.55, seed * 7 + 1, depth + 1);
   };
-  child(A, 0.4, V3(-0.35, 0.75, 0.5), 9 * k, 23, 1); child(A, 0.62, V3(-0.8, -0.1, 0.5), 8 * k, 29, 1); child(A, 0.8, V3(0.3, 0.8, -0.3), 5.5 * k, 31, 2);
-  child(B, 0.36, V3(0.8, 0.1, 0.6), 8.5 * k, 37, 1); child(B, 0.55, V3(-0.55, 0.75, 0.2), 9 * k, 43, 1); child(B, 0.75, V3(0.75, 0.1, 0.4), 6.5 * k, 47, 1); child(B, 0.88, V3(-0.3, 0.8, 0.4), 4 * k, 53, 2);
+  child(A, 0.4, D3(-0.35, 0.75, 0.5), 9 * k, 23, 1); child(A, 0.62, D3(-0.8, -0.1, 0.5), 8 * k, 29, 1); child(A, 0.8, D3(0.3, 0.8, -0.3), 5.5 * k, 31, 2);
+  child(B, 0.36, D3(0.8, 0.1, 0.6), 8.5 * k, 37, 1); child(B, 0.55, D3(-0.55, 0.75, 0.2), 9 * k, 43, 1); child(B, 0.75, D3(0.75, 0.1, 0.4), 6.5 * k, 47, 1); child(B, 0.88, D3(-0.3, 0.8, 0.4), 4 * k, 53, 2);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(o.pos, 3)); geo.setAttribute('aWood', new THREE.Float32BufferAttribute(o.wd, 4)); geo.setIndex(o.idx); geo.computeVertexNormals();
   const N = geo.attributes.normal, a = V3(), b = V3();
@@ -552,10 +553,10 @@ function buildStones(ctx, kind, coarse = false) {
     : [[0.31, 0.0, 5.0, 6.8, 3.4, 0.2, 0.22, 11], [0.60, -0.12, 3.8, 3.9, 3.0, 0.9, 0.3, 12], [-0.44, 0.32, 3.3, 2.5, 2.4, 2.8, 0.25, 13], [0.10, 0.44, 2.1, 1.3, 1.6, 1.1, 0.1, 14], [-0.64, 0.55, 1.5, 0.9, 1.1, 0.4, 0, 15], [0.70, 0.24, 1.5, 1.1, 1.2, 2.0, 0, 16]];
   const pos = [], idx = [], cav = [], v = V3(), stones = [], shapes = [];
   for (const [u, w, sx, sy, sz, ry, rz, seed] of list) {
-    const x = u * hL, z = w * hW, y = soilAt(x, z), S = stoneShape(kind, seed, Math.max(coarse ? 3 : 6, Math.round(sd * Math.min(1, 0.35 + sx / 6))), sx * k, sy * k, sz * k), m = at(x, y + sy * k * 0.34, z, 0, ry, rz), o = pos.length / 3;
+    const d = ctx.stoneT?.d?.[stones.length], x = clamp(u * hL + (d ? d[0] : 0), -0.90 * hL, 0.90 * hL), z = clamp(w * hW + (d ? d[1] : 0), -0.86 * hW, 0.86 * hW), y = soilAt(x, z), S = stoneShape(kind, seed, Math.max(coarse ? 3 : 6, Math.round(sd * Math.min(1, 0.35 + sx / 6))), sx * k, sy * k, sz * k), m = at(x, y + sy * k * 0.34, z, 0, ry, rz), o = pos.length / 3;
     let ty = -9; for (let i = 0; i < S.pos.length; i += 3) { v.set(S.pos[i], S.pos[i + 1], S.pos[i + 2]).applyMatrix4(m); pos.push(v.x, v.y, v.z); ty = Math.max(ty, v.y); }
     for (const i of S.idx) idx.push(i + o); for (const c of S.cav) cav.push(c);
-    stones.push({ x, z, r: Math.max(sx, sz) * k * 0.8, top: ty }); if (!coarse) shapes.push({ local: S.pos, m });
+    stones.push({ x, z, r: Math.max(sx, sz) * k * 0.8, top: ty, v0: o, v1: pos.length / 3 }); if (!coarse) shapes.push({ local: S.pos, m });
   }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('aCav', new THREE.Float32BufferAttribute(cav, 1)); g.setIndex(idx); g.computeVertexNormals();
   const mesh = new THREE.Mesh(g, stoneMaterial(kind)); mesh.userData = { type: 'stone' };
@@ -573,7 +574,7 @@ function buildCave(ctx) {
   grid((u, v) => { const p = ringPt(A(u), D / 2, prof(0) - th * v); p[2] += Math.sin(v * PI) * th * 0.45; return p; }, n, 4, false);           // rim
   grid((u, v) => ringPt(A(u), -D / 2 - Math.sin(v * PI / 2) * 0.5 * k, prof(1) * Math.cos(v * PI / 2)), n, 6, true);                          // closed back
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
-  const x = 0.50 * hL, z = 0.40 * hW, mat = patch(new THREE.MeshStandardMaterial({ roughness: 0.95, side: THREE.DoubleSide }), 'cave', {
+  const x = clamp(0.50 * hL + (ctx.caveT ? ctx.caveT[0] : 0), -hL + R + 0.4, hL - R - 0.4), z = clamp(0.40 * hW + (ctx.caveT ? ctx.caveT[1] : 0), -hW + D * 0.6, hW - D * 0.6), mat = patch(new THREE.MeshStandardMaterial({ roughness: 0.95, side: THREE.DoubleSide }), 'cave', {
     fp: 'vec3 cvG;', fc: /* glsl */`{ float a = texture2D(tAqN, vAqW.xz * .12 + vAqW.y * .09).r, b = texture2D(tAqN, vAqW.xy * .5 + vAqW.z * .3).g, s = texture2D(tAqN, vAqW.xy * 1.1 + vAqW.z * .7).a; cvG = aqTriSlope(vAqW, vec3(.4, .3, .3), .5, 0.);
       vec3 c = mix(vec3(.20, .098, .058), vec3(.33, .185, .115), a * .8 + b * .3); c = mix(c, vec3(.46, .39, .32), smoothstep(.58, .8, a) * .45); c *= .8 + .3 * b; diffuseColor.rgb = c * (gl_FrontFacing ? 1. : .55); }` + GROW_FC,
     fn: 'normal = aqTilt(normal, cvG, .9);' });
@@ -612,21 +613,22 @@ function buildDryLeaves(ctx) {
 const DECO = { makeRng, vnoise3, fbm3, patch, GROW_FC };
 function buildSoil(ctx, kind) {
   const { hL, hW, soilAt, high, stones } = ctx, K = SOILS[kind], nx = high ? 72 : 50, nz = high ? 40 : 28, pos = [], uv = [], sec = [], idx = [], T = K.tile;
-  const contact = (x, z) => { let a = 1; for (const s of stones) { const d = (Math.hypot(x - s.x, z - s.z) - s.r) / 1.6; a = Math.min(a, 0.45 + 0.55 * smooth(-0.6, 1, d)); } if (ctx.decor) a = Math.min(a, 0.38 + 0.62 * smooth(-0.2, 2.2, ctx.decor.near(x, soilAt(x, z) + 0.35, z)) - 0.22 * smooth(-0.2, -0.8, ctx.decor.near(x, soilAt(x, z) + 0.35, z))); return a; };
-  for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) { const x = lerp(-hL, hL, i / nx), z = lerp(-hW, hW, j / nz); pos.push(x, soilAt(x, z), z); uv.push(x / T, -z / T); sec.push(-1, contact(x, z)); }
+  const contact = (x, z) => { let a = 1; if (!ctx.loose) for (const s of stones) { const d = (Math.hypot(x - s.x, z - s.z) - s.r) / 1.6; a = Math.min(a, 0.45 + 0.55 * smooth(-0.6, 1, d)); } if (ctx.decor && !ctx.loose) a = Math.min(a, 0.38 + 0.62 * smooth(-0.2, 2.2, ctx.decor.near(x, soilAt(x, z) + 0.35, z)) - 0.22 * smooth(-0.2, -0.8, ctx.decor.near(x, soilAt(x, z) + 0.35, z))); return a; };
+  for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) { const x = lerp(-hL, hL, i / nx), z = lerp(-hW, hW, j / nz); { const h = soilAt(x, z); pos.push(x, h, z); uv.push(x / T, -z / T); sec.push(h < 0.07 ? -3 : -1, contact(x, z)); } }
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const a = j * (nx + 1) + i, b = a + nx + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
   const wall = (n, f) => { const o = pos.length / 3, m = 6; for (let j = 0; j <= m; j++) for (let i = 0; i <= n; i++) { const [x, z, u] = f(i / n), h = soilAt(x, z), y = h * (1 - j / m); pos.push(x, y, z); uv.push(u / T + 0.37, y / T + 0.21); sec.push(h - y, 1); } for (let j = 0; j < m; j++) for (let i = 0; i < n; i++) { const a = o + j * (n + 1) + i, b = a + n + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); } };
   wall(nx, (t) => [lerp(-hL, hL, t), hW - 0.02, lerp(-hL, hL, t)]); wall(nz, (t) => [hL - 0.02, lerp(hW, -hW, t), -lerp(hW, -hW, t)]); wall(nz, (t) => [-hL + 0.02, lerp(-hW, hW, t), lerp(-hW, hW, t)]);
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('aSec', new THREE.Float32BufferAttribute(sec, 2)); g.setIndex(idx); g.computeVertexNormals();
   const tex = ctx.soilTex(kind), mat = patch(new THREE.MeshStandardMaterial({ map: tex.map, normalMap: tex.normalMap, normalScale: new THREE.Vector2(0.8, 0.8), roughness: K.rough }), 'soil', {
     vp: 'attribute vec2 aSec; varying vec2 vSec;', vb: 'vSec = aSec;', fp: 'varying vec2 vSec; uniform sampler2D tCln;', uniforms: CLEAN.u,
-    fc: /* glsl */`if (uAq[24].w > .01) diffuseColor.rgb = mix(diffuseColor.rgb, textureLod(map, vMapUv, 5.).rgb, .6);        // under the macro lens the loose grains carry the detail
+    fc: /* glsl */`if (vSec.x < -.5 && vAqW.y < .085) discard; if (uAq[24].w > .01) diffuseColor.rgb = mix(diffuseColor.rgb, textureLod(map, vMapUv, 5.).rgb, .6);        // under the macro lens the loose grains carry the detail
       { vec2 q = vAqW.xz; float n = texture2D(tAqN, q * .023).r, n2 = texture2D(tAqN, q * .11 + .5).r;
       diffuseColor.rgb *= (.78 + .44 * n) * vSec.y;
       if (vSec.x < 0.) { float mu = uAq[13].z * (1. - texture2D(tCln, q / (2. * uAq[0].xy) + .5).r); float m = smoothstep(1.02 - mu * .8, 1.25 - mu * .55, n2 + n * .45 + .12 * texture2D(tAqN, q * .8).g); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.085, .052, .024) * (.7 + .6 * texture2D(tAqN, q * .6).g), m * .8); }
       else { float dp = vSec.x + (n2 - .5) * .5; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.333))) * vec3(1.05, 1., .9), .15) * mix(1.12, .24, smoothstep(.0, 2.6, dp)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.05, .075, .02), smoothstep(.1, .9, uAq[8].w) * (1. - smoothstep(.3, 1.5, dp)) * .6); } }`,
   });
-  const mesh = new THREE.Mesh(g, mat); mesh.userData = { type: 'soil', contact() { const a = g.attributes.aSec, p = g.attributes.position; for (let i = 0; i < (nx + 1) * (nz + 1); i++) a.setY(i, contact(p.getX(i), p.getZ(i))); a.needsUpdate = true; } };
+  const mesh = new THREE.Mesh(g, mat); mesh.userData = { type: 'soil', contact() { const a = g.attributes.aSec, p = g.attributes.position; for (let i = 0; i < (nx + 1) * (nz + 1); i++) a.setY(i, contact(p.getX(i), p.getZ(i))); a.needsUpdate = true; } }; let turn = 0;
+  mesh.userData.reshape = (all) => { const p = g.attributes.position, a = g.attributes.aSec, top = (nx + 1) * (nz + 1); for (let i = 0; i < top; i++) { const h = soilAt(p.getX(i), p.getZ(i)); p.setY(i, h); a.setX(i, h < 0.07 ? -3 : -1); } let o = top; for (const n of [nx, nz, nz]) { for (let i = 0; i <= n; i++) { const h = soilAt(p.getX(o + i), p.getZ(o + i)); for (let j = 0; j <= 6; j++) { const q = o + j * (n + 1) + i, y = h * (1 - j / 6); p.setY(q, y); a.setX(q, h - y); } } o += 7 * (n + 1); } p.needsUpdate = a.needsUpdate = true; g.computeVertexNormals(); if (all || ++turn % 3 === 0) { const A = grains.instanceMatrix.array; for (let i = 0; i < N; i++) { const h = soilAt(A[i * 16 + 12], A[i * 16 + 14]); A[i * 16 + 13] = h < 0.12 ? -60 : h + lift[i]; } grains.instanceMatrix.needsUpdate = true; } };
   // loose grains give the surface a real edge; more of them near the viewer. Each is two triangles with a shaded crystal or ball drawn on them
   const N = high ? 6900 : 2500, gg = new THREE.PlaneGeometry(2, 2), aG = instAttr(N, 2), round = K.round > 0.5;
   const grains = new THREE.InstancedMesh(gg, patch(new THREE.MeshStandardMaterial({ roughness: K.rough, alphaToCoverage: high }), 'grain' + round + high, {
@@ -637,10 +639,10 @@ function buildSoil(ctx, kind) {
       : `{ vec2 q = vG.xy; float rot = vG.z * 6.283, a = atan(q.y, q.x) + rot, k = 1.0472, f = floor(a / k + .5) * k, h = fract(sin(f * 7.1 + vG.w * 91.) * 437.5), pr = cos(a - f) * length(q); float ed = .60 + .32 * h; diffuseColor.a = 1. - smoothstep(ed - min(1.5 * fwidth(length(q)), .4), ed, pr); if (diffuseColor.a < CUT) discard;
         float in_ = step(pr, .22 + .22 * h); vec2 d = vec2(cos(f - rot), sin(f - rot)); vec3 sph = vec3(q, sqrt(max(1. - dot(q, q), .05))); grN = normalize(mix(mix(vec3(d * .85, .60), vec3(vG.zw - .5, 1.), in_), sph, .55)); float tx = texture2D(tAqN, q * .13 + vG.zw * 3.).g; diffuseColor.rgb *= (.92 + .14 * h) * (.72 + .56 * tx) * mix(.50, 1.14, vG.y * .5 + .5); }`,
     fn: 'normal = grN;\n{ float mu = uAq[13].z * (1. - texture2D(tCln, vAqW.xz / (2. * uAq[0].xy) + .5).r); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.085, .054, .026), smoothstep(.15, 1., mu) * .72 * smoothstep(.25, .6, texture2D(tAqN, vAqW.xz * .11 + .5).r + .15)); }', uniforms: CLEAN.u,
-  }), N), r = makeRng(ctx.seed + 77), m = new THREE.Matrix4(), q = new THREE.Quaternion(), pal = K.pal.map(lin), col = new THREE.Color();
+  }), N), r = makeRng(ctx.seed + 77), m = new THREE.Matrix4(), q = new THREE.Quaternion(), pal = K.pal.map(lin), col = new THREE.Color(), lift = new Float32Array(N);
   for (let i = 0; i < N; i++) {
     const z = hW * (1 - 1.96 * Math.pow(r(), i < N * 0.2 ? 9 : 1.35)) - 0.12, x = lerp(-hL + 0.12, hL - 0.12, r()), s = K.size * (0.62 + 0.62 * r());
-    m.compose(V3(x, soilAt(x, z) + s * r.range(-0.25, 0.45), z), q, V3(s * r.range(0.85, 1.3), s * r.range(0.75, 1.05), s)); grains.setMatrixAt(i, m); aG.setXY(i, r(), r());
+    const h0 = soilAt(x, z); lift[i] = s * r.range(-0.25, 0.45); m.compose(V3(x, h0 < 0.12 ? -60 : h0 + lift[i], z), q, V3(s * r.range(0.85, 1.3), s * r.range(0.75, 1.05), s)); grains.setMatrixAt(i, m); aG.setXY(i, r(), r());
     grains.setColorAt(i, col.copy(pal[Math.floor(Math.pow(r(), 1.25) * pal.length)]).multiplyScalar(r.range(0.85, 1.15) * contact(x, z)));
   }
   gg.setAttribute('aG', aG); grains.frustumCulled = false; grains.userData = { type: 'soil' };
@@ -707,6 +709,7 @@ function buildMoss(ctx) {
   } else if (ctx.decor && ctx.decor.moss.length) { for (const s of ctx.decor.pts) if (s.n.y > -0.1) pool.push({ p: s.p, n: s.n, R: 1 }); centres = ctx.decor.moss;
   } else if (stones.length) { ctx.stonePts.forEach((s) => { if (s.n.y > 0.1) pool.push({ p: s.p, n: s.n, R: 1 }); }); centres = stones.slice(0, 4).map((s) => [V3(s.x, s.top - 0.4, s.z), 2.6 * k]); }
   if (!pool.length) { for (let i = 0; i < 500; i++) { const x = r.range(-0.8, 0.6) * hL, zz = r.range(-0.2, 0.7) * hW; pool.push({ p: V3(x, soilAt(x, zz), zz), n: up.clone(), R: 1 }); } centres = [[V3(-0.35 * hL, 0, 0.25 * hW), 3.4 * k], [V3(0.25 * hL, 0, 0.45 * hW), 2.8 * k], [V3(0, 0, -0.1 * hW), 3 * k]]; for (const c of centres) c[0].y = soilAt(c[0].x, c[0].z); }
+  if (ctx.ties && ctx.ties.length && pool.length) centres = ctx.ties.map(([u, y, w], i) => [V3(u * hL, y, w * hW), (3.4 - 0.12 * i) * k]);
   // weight samples by closeness to the tied tufts; distance sets when a frond appears
   const cand = []; for (const s of pool) { let d = 9; for (const [c, R] of centres) d = Math.min(d, s.p.distanceTo(c) / R); if (d < 2.6) cand.push([s, d]); }
   const geo = mossFrond(9), inst = new THREE.InstancedMesh(geo, null, N), aI = instAttr(N, 4), nn = V3(), pos = V3();
@@ -746,7 +749,7 @@ const STEM_VP = (step, thick, needles) => `${needles ? '#define NEEDLES\n' : ''}
 #define THICK ${thick.toFixed(4)}
 attribute vec4 aS0; attribute vec4 aS1; attribute vec4 aS2; attribute float aT; attribute vec2 aU; varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;` + PLANT_V + PART_V + /* glsl */`
 vec3 stemRest(float s){                                   // axis of the resting stem; at the surface it lies down and creeps along it
-  vec3 p = vec3(aS0.x, aS0.y + s, aS0.z); p.xz += aS2.xy * s * s * .011; float over = max(p.y - uAq[0].z + .35, 0.); p.y -= over * 1.02;
+  vec3 p = vec3(aS0.x, aS0.y + s, aS0.z); p.xz += aS2.xy * s * s * .011; float wl = uAq[0].z - .35, dl = aS0.y + 3.4 + 1.8 * fract(aS0.x * 7.31 + aS0.z * 3.7), dry = step(wl, dl), over = max(p.y - max(wl, dl), 0.); p.y -= over * (1.02 + .40 * dry * smoothstep(0., 5., over)); p.y = max(p.y, aS0.y + min(s, .25 + .4 * fract(aS1.w * 3.1)));   // without water a stem stands a few cm and hangs over
   p.xz += normalize(aS2.xy + vec2(.001, .002)) * over * .92 + vec2(sin(over * .6 + aS1.w), cos(over * .5 + aS1.w)) * over * .12; p.xz = clamp(p.xz, -uAq[0].xy + .7, uAq[0].xy - .7); return p;
 }
 vec3 stemSway(vec3 p, float s){ return p + aqSway(p, uAq[1].y + aS1.w * .3) * pow(clamp(s / 14., 0., 1.6), 1.5) * 1.7; }
@@ -805,8 +808,8 @@ function buildStems(ctx) {
     for (const s of [-1, 1]) for (const e of [-1, 1]) { const n = [s * 0.25, 1, e * -0.35], q = (d, y, w) => [s * d, y, e * w], A = q(0.02, 0.01, 0), B = q(1.06, 0.13, 0), C = q(1.02, 0.18, 0.27), D = q(0.04, 0.12, 0.27); F.tri(A, B, C, 0.2, 0.8, 0.9, n, [0, 0, 1, 0, 1, 1]); F.tri(A, C, D, 0.2, 0.9, 0.35, n, [0, 0, 1, 1, 0, 1]); } return F.done(); };
   const spots = { W: [], F: [] }; let place = (key, n, x0, x1, z0, z1, h0, h1) => { for (let i = 0; i < n; i++) { let x, z, tr = 0; do { x = lerp(x0, x1, r()) * hL; z = lerp(z0, z1, r()) * hW; } while (spots[key].some((p) => Math.hypot(p.x - x, p.z - z) < 1.15 * k) && tr++ < 20); spots[key].push({ x, z, h: r.range(h0, h1) * lvl, i: i / n }); } }, m = high ? 1 : 0.55;
   const bush = ctx.bush || 'sides', P0 = place; if (bush === 'left') place = (q, n, a, b, ...o) => P0(q, n, -b, -a, ...o); else if (bush === 'back') place = (q, n, a, b, c, d, ...o) => P0(q, n, a > 0 ? -0.75 : a, a > 0 ? 0.92 : b, a > 0 ? -0.93 : c, a > 0 ? -0.62 : d, ...o);
-  place('W', Math.round(17 * m), 0.38, 0.95, -0.92, -0.40, 0.78, 1.10); place('W', Math.round(4 * m), -0.98, -0.88, -0.25, 0.1, 0.45, 0.8); place('W', Math.round(4 * m), -0.62, -0.42, -0.95, -0.8, 0.7, 0.95);
-  place('F', Math.round(27 * m), -0.52, 0.26, -0.95, -0.52, 0.52, 0.96); place('F', Math.round(12 * m), 0.66, 0.96, -0.30, 0.06, 0.26, 0.52); place('F', Math.round(5 * m), -0.97, -0.84, -0.1, 0.3, 0.22, 0.4);
+  if (ctx.beds && ctx.beds.length) { const B = ctx.beds, nb = B.length; B.forEach(([u, w], b) => { const key = b % 2 ? 'F' : 'W', n = Math.max(3, Math.round((key === 'W' ? 26 : 44) * m / Math.max(3, nb / 2))), h0 = lerp(0.98, 0.34, smooth(-0.7, 0.75, w)); for (let i = 0; i < n; i++) { let x, z, tr = 0; do { const a = r() * TAU, q = Math.sqrt(r()) * (1.5 + 0.10 * n) * k; x = clamp(u * hL + Math.cos(a) * q * 1.3, -hL + 0.7, hL - 0.7); z = clamp(w * hW + Math.sin(a) * q, -hW + 0.7, hW - 0.7); } while (spots[key].some((p) => Math.hypot(p.x - x, p.z - z) < 1.0 * k) && tr++ < 16); spots[key].push({ x, z, h: h0 * r.range(0.78, 1.12) * lvl, i: i / n }); } }); } else { place('W', Math.round(17 * m), 0.38, 0.95, -0.92, -0.40, 0.78, 1.10); place('W', Math.round(4 * m), -0.98, -0.88, -0.25, 0.1, 0.45, 0.8); place('W', Math.round(4 * m), -0.62, -0.42, -0.95, -0.8, 0.7, 0.95);
+  place('F', Math.round(27 * m), -0.52, 0.26, -0.95, -0.52, 0.52, 0.96); place('F', Math.round(12 * m), 0.66, 0.96, -0.30, 0.06, 0.26, 0.52); place('F', Math.round(5 * m), -0.97, -0.84, -0.1, 0.3, 0.22, 0.4); }
   const nodes = { W: [], F: [] }, pts = [];
   for (const key of ['W', 'F']) {
     const step = key === 'W' ? 0.60 : 0.68;
@@ -1545,14 +1548,14 @@ const bkR = (y) => lerp(BK.r0, BK.r1, y / BK.h);
 function bucketLevel(l) { let v = 0, y = 0; while (v < l * 1000 && y < BK.h) { v += PI * bkR(y) ** 2 * 0.1; y += 0.1; } return y; }
 
 function buildBucket(shared) {
-  const grp = new THREE.Group(), uB = { value: new THREE.Vector4(0, 0, 0, 0) };      // water height, cloudiness, litres, unused
+  const grp = new THREE.Group(), uB = { value: new THREE.Vector4(0, 0, 0, 0) }, uS = { value: new THREE.Vector4(0, 0, 0, 0) }, uSc = { value: new THREE.Color('#d9ccb4') };   // uS: turn of the whirl, its depth, soil on the bottom, stirred-up soil      // water height, cloudiness, litres, unused
   // litre marks as a texture: digits are drawn once on an opaque canvas and used as a mask
   const cv = document.createElement('canvas'); cv.width = 256; cv.height = 1024; const c = cv.getContext('2d'); c.fillStyle = '#000'; c.fillRect(0, 0, 256, 1024); c.fillStyle = '#fff'; c.font = '500 40px "Helvetica Neue", Arial, sans-serif'; c.textBaseline = 'middle';
   for (let l = 1; l <= 12; l++) { const y = 1024 * (1 - bucketLevel(l) / BK.h); c.fillRect(20, y - 1.5, l % 2 ? 46 : 84, 3); if (l % 2 === 0) c.fillText(String(l), 122, y + 2); c.fillRect(20, 1024 * (1 - bucketLevel(l - 0.5) / BK.h) - 1, 24, 2); } c.font = '400 26px "Helvetica Neue", Arial, sans-serif'; c.fillText('L', 122, 1024 * (1 - bucketLevel(12) / BK.h) - 40);
   const marks = new THREE.CanvasTexture(cv); marks.anisotropy = 4;
-  const light = /* glsl */`uniform vec4 uB; uniform sampler2D tM; vec3 bkL(vec3 p, vec3 n){ float w = max(dot(n, normalize(vec3(-.75, .45, .5))) * .6 + .4, 0.); return uAq[17].rgb * (.40 + 1.05 * w) + uAq[10].rgb * uAq[1].x * .10 * max(.3 - n.z, 0.) + vec3(.008, .008, .014) * uAq[9].w; }
-    float murk(vec2 q, float t){ float a = atan(q.y, q.x), r = length(q); vec2 u = vec2(cos(a + 3. / (r * .3 + 1.) + t * .12), sin(a + 3. / (r * .3 + 1.) + t * .12)) * r; return texture2D(tAqN, u * .021 + t * .002).r * .65 + texture2D(tAqN, u * .055 - t * .003).g * .45; }`;
-  const mk = (geo, fs, opt = {}) => { const m = new THREE.Mesh(geo, roomShader(light + fs, { ...opt, uniforms: { uB, tM: { value: marks } } })); grp.add(m); return m; };
+  const light = /* glsl */`uniform vec4 uB, uS; uniform vec3 uSc; uniform sampler2D tM; vec3 bkL(vec3 p, vec3 n){ float w = max(dot(n, normalize(vec3(-.75, .45, .5))) * .6 + .4, 0.); return uAq[17].rgb * (.40 + 1.05 * w) + uAq[10].rgb * uAq[1].x * .10 * max(.3 - n.z, 0.) + vec3(.008, .008, .014) * uAq[9].w; }
+    float murk(vec2 q, float t){ float a = atan(q.y, q.x), r = length(q); a += uS.x * (1.25 - r * .05); vec2 u = vec2(cos(a + 3. / (r * .3 + 1.) + t * .12), sin(a + 3. / (r * .3 + 1.) + t * .12)) * r; return texture2D(tAqN, u * .021 + t * .002).r * .65 + texture2D(tAqN, u * .055 - t * .003).g * .45; }`;
+  const mk = (geo, fs, opt = {}) => { const m = new THREE.Mesh(geo, roomShader(light + fs, { ...opt, uniforms: { uB, uS, uSc, tM: { value: marks } } })); grp.add(m); return m; };
   const prof = [[0, 0], [BK.r0 - 0.6, 0], [BK.r0, 0.5]]; for (let i = 1; i <= 20; i++) prof.push([bkR(i / 20 * BK.h), 0.5 + (BK.h - 0.5) * i / 20]);
   const lathe = (a, n = 72) => new THREE.LatheGeometry(a.map((q) => new THREE.Vector2(...q)), n);
   // outer wall: milky plastic, water shows through as a cooler, darker body with a soft edge
@@ -1568,8 +1571,8 @@ function buildBucket(shared) {
   mk(new THREE.CircleGeometry(BK.r0 - 0.4, 60).rotateX(-PI / 2).translate(0, 0.42, 0), `void main(){ gl_FragColor = vec4(vec3(.72, .72, .69) * bkL(vW, vec3(0., 1., 0.)) * .5, 1.); ${OUT} }`);
   const surf = mk(new THREE.CircleGeometry(1, 72).rotateX(-PI / 2), /* glsl */`${RIPPLE} void main(){
     vec3 lp = vW - uMp; float t = uAq[1].y, r = length(lp.xz); vec3 rd = normalize(vW - uAq[8].xyz); float n1 = texture2D(tAqN, lp.xz * .03 + t * .01).r, n2 = texture2D(tAqN, lp.xz * .05 - t * .012).g; vec3 N = normalize(vec3((n1 - .5) * .22, 1., (n2 - .5) * .22));
-    float m = murk(lp.xz, t), dep = uB.x; vec3 bot = vec3(.70, .71, .68) * bkL(vW, vec3(0., 1., 0.)) * .62 * exp(-vec3(.030, .010, .009) * dep); float rim = 1. - smoothstep(0., 3.2, bkR_ - r); bot *= 1. - .22 * rim;
-    vec3 mk1 = mix(vec3(.46, .45, .37), vec3(.80, .79, .70), smoothstep(.35, .75, m)) * bkL(vW, vec3(0., 1., 0.)) * .72; vec3 col = mix(bot, mk1, clamp(uB.y * (.45 + .9 * smoothstep(.30, .72, m)), 0., 1.) * (1. - exp(-dep * .35)));
+    float m = murk(lp.xz, t), dep = uB.x; vec2 sq = lp.xz; { float sa = uS.x * .16 * (1. - r * .03); sq = mat2(cos(sa), -sin(sa), sin(sa), cos(sa)) * sq; } float sg = texture2D(tAqN, sq * .42).g, sg2 = texture2D(tAqN, sq * 1.7 + .3).b, sl = texture2D(tAqN, sq * .06 + uS.x * .01).r; vec3 soilC = uSc * (.55 + .75 * sg2) * (.8 + .5 * sg) * mix(.75, 1.15, sl); vec3 bot = mix(vec3(.70, .71, .68), soilC, uS.z * smoothstep(-.02, .04, uS.z - .04)) * bkL(vW, vec3(0., 1., 0.)) * mix(.62, 1.05, uS.z) * exp(-vec3(.030, .010, .009) * dep * mix(1., .45, uS.z)); N = normalize(N + vec3(lp.x, 0., lp.z) / max(r, .5) * uS.y * .5 * smoothstep(9., 1., r)); float rim = 1. - smoothstep(0., 3.2, bkR_ - r); bot *= 1. - .22 * rim;
+    vec3 mk1 = mix(mix(vec3(.46, .45, .37), vec3(.80, .79, .70), smoothstep(.35, .75, m)), uSc * mix(.62, 1.02, smoothstep(.3, .75, m)), uS.z) * bkL(vW, vec3(0., 1., 0.)) * .72; vec3 col = mix(bot, mk1, clamp(uB.y * (.45 + .9 * smoothstep(.30, .72, m)), 0., 1.) * (1. - exp(-dep * .35)));
     float F = .02 + .98 * pow(1. - max(dot(-rd, N), 0.), 5.); vec3 R = reflect(rd, N); float w = winMask(vec2(R.x / max(R.y, .1), R.z / max(R.y, .1)), vec4(-1.9, -1.0, -.5, .5), .12); col = mix(col, uAq[17].rgb * (.7 + 5. * w), clamp(F * 1.4, 0., 1.)); col += uAq[17].rgb * w * .16; col += uAq[17].rgb * .5 * exp(-pow((bkR_ - r) * 5., 2.));
     gl_FragColor = vec4(col, 1.); ${OUT} }`.replace(/bkR_/g, '(length(uAxis) + 0.)'), {});
   // the shaders above need the bucket position and the water radius
@@ -1589,7 +1592,7 @@ function buildBucket(shared) {
   // steam over warm water
   const sp = new THREE.Mesh(new THREE.PlaneGeometry(22, 26), aqShader({ transparent: true, depthWrite: false, vs: 'uniform vec3 uMp2; void main(){ vUv = uv; vec4 c = viewMatrix * modelMatrix * vec4(0., 0., 0., 1.); c.xy += position.xy; vW = vec3(0.); gl_Position = projectionMatrix * c; }', fs: `void main(){ float t = uAq[1].y; vec2 u = vUv; float n = texture2D(tAqN, vec2(u.x * .5 + sin(u.y * 5. + t * .5) * .03, u.y * .42 - t * .055)).r * .6 + texture2D(tAqN, vec2(u.x * .9 - t * .01, u.y * .7 - t * .09)).g * .5; float m = smoothstep(.50, .85, n) * (1. - smoothstep(.15, .5, abs(u.x - .5))) * smoothstep(0., .15, u.y) * (1. - smoothstep(.3, 1., u.y)); gl_FragColor = vec4(uAq[17].rgb * 1.6 + .02, m * .34); ${OUT} }` })); sp.position.y = BK.h + 8; sp.renderOrder = 12; grp.add(sp);
   grp.visible = false;
-  return { grp, steam: sp, set(litres, cloudy, steam) { const y = Math.max(0.45, bucketLevel(litres)); uB.value.set(litres > 0.02 ? y : 0, cloudy, litres, 0); surf.visible = litres > 0.02; surf.position.y = y; const r = bkR(y) - 0.35; surf.scale.set(r, 1, r); uAxis.value.x = r; sp.visible = steam; }, dispose() { marks.dispose(); } };
+  return { grp, steam: sp, swirl(turn, depth, soil, colour) { uS.value.set(turn, depth, soil, 0); if (colour) uSc.value.set(colour); const p = surf.geometry.attributes.position; p.setY(0, -depth * 1.6); p.needsUpdate = true; }, set(litres, cloudy, steam) { const y = Math.max(0.45, bucketLevel(litres)); uB.value.set(litres > 0.02 ? y : 0, cloudy, litres, 0); surf.visible = litres > 0.02; surf.position.y = y; const r = bkR(y) - 0.35; surf.scale.set(r, 1, r); uAxis.value.x = r; sp.visible = steam; }, dispose() { marks.dispose(); } };
 }
 
 // tiny shrimp for the bag only; the real ones belong to creatures.js
@@ -1859,7 +1862,7 @@ function buildEffects(api) {                                // api: ctx(), group
   };
   // while any of these runs the cat is kept off the cover
   const WET = new Set(['pour', 'siphon', 'scrape', 'release', 'net', 'feed', 'drip', 'splash']);
-  return { run: (name, p) => { if (!Object.hasOwn(fx, name)) return Promise.resolve(); if (!WET.has(name)) return Promise.resolve(fx[name](p || {})); const free = api.work(); return Promise.resolve(fx[name](p || {})).finally(free); }, tick, busy: () => jobs.length > 0, clear() { for (const j of jobs.splice(0)) { j.end && j.end(); j.res(); } for (const k in props) { disposeTree(props[k]); group.remove(props[k]); delete props[k]; } } };
+  return { makeStream: stream, makeMagnet: (c) => { const G = new Geo(); G.add(rbox(3.6, 5.2, 1.5, 0.6, 3), 0x17191c, 0.45, 0, at(0, 0, c.hW + GT + 0.85)); G.add(rbox(2.4, 3.4, 0.5, 0.24, 2), 0x35383d, 0.35, 0, at(0, 0, c.hW + GT + 1.7)); G.add(rbox(3.2, 4.8, 1.0, 0.4, 3), 0x101214, 0.8, 0, at(0, 0, c.hW - 0.6)); return new THREE.Mesh(G.build(), shared.kit); }, run: (name, p) => { if (!Object.hasOwn(fx, name)) return Promise.resolve(); if (!WET.has(name)) return Promise.resolve(fx[name](p || {})); const free = api.work(); return Promise.resolve(fx[name](p || {})).finally(free); }, tick, busy: () => jobs.length > 0, clear() { for (const j of jobs.splice(0)) { j.end && j.end(); j.res(); } for (const k in props) { disposeTree(props[k]); group.remove(props[k]); delete props[k]; } } };
 }
 function disposeTree(o) { o.traverse((m) => { if (m.geometry) m.geometry.dispose(); const mt = m.material; if (mt && !mt.userData.shared) mt.dispose(); if (m.isInstancedMesh) m.dispose(); }); }
 
@@ -1915,10 +1918,10 @@ export function createScene(canvas, opts = {}) {
 
   // ============ build everything that depends on the size of the tank, soil and hardscape
   function build() {
-    fx.clear(); if (T) { disposeTree(tankG); tankG.clear(); }
+    fx.clear(); pieces = null; if (T) { disposeTree(tankG); tankG.clear(); }
     const { L, H, W: Wd, soil, soilDepth } = S.tank, hL = L / 2, hW = Wd / 2, k = clamp(Math.min(L / 41, H / 34, Wd / 25), 0.6, 1.35), dp = soil === 'none' ? 0 : Math.max(0.6, soilDepth || 3);
-    const slope = S.hard.slope || 'back', soilAt = (x, z) => { if (!dp) return 0.02; const u = x / hL, v = clamp(z / hW, -1, 1), s = smooth(-1, 1, v); if (slope !== 'back') { const e = fbm3(x * 0.13, 3.3, z * 0.13, 3) * 0.55 * Math.min(1, dp / 3), base = slope === 'flat' ? dp * 0.98 : slope === 'mid' ? dp * (0.68 + 1.0 * Math.exp(-((u / 0.48) ** 2) - (((v + 0.2) / 0.7) ** 2))) : dp * lerp(0.62, 1.62, smooth(-0.9, 0.9, slope === 'left' ? -u : u)) * lerp(1.10, 0.90, s); return Math.max(0.3, base + e); } return Math.max(0.3, dp * lerp(1.30, 0.78, s) + dp * 0.34 * Math.exp(-(((u + 0.1) / 0.55) ** 2) - (((v + 0.25) / 0.6) ** 2)) + dp * 0.16 * Math.exp(-(((u - 0.75) / 0.35) ** 2) - (((v + 0.7) / 0.5) ** 2)) + fbm3(x * 0.13, 3.3, z * 0.13, 3) * 0.55 * Math.min(1, dp / 3)); };
-    ctx = { id: (ctx ? ctx.id : 0) + 1, L, H, W: Wd, hL, hW, k, high, seed, bush: S.hard.bush, soilAt, groundAt: soilAt, soilTex, stones: [], stonePts: [], wood: null, bub: { x: -0.8 * hL, z: -0.52 * hW }, pearls: [] };
+    const field = dp && S.hard.hmap ? makeField(S.hard.hmap, hL, hW) : null, slope = S.hard.slope || 'back', soilAt = field ? (x, z) => Math.max(0.02, field.at(x, z)) : (x, z) => { if (!dp) return 0.02; const u = x / hL, v = clamp(z / hW, -1, 1), s = smooth(-1, 1, v); if (slope !== 'back') { const e = fbm3(x * 0.13, 3.3, z * 0.13, 3) * 0.55 * Math.min(1, dp / 3), base = slope === 'flat' ? dp * 0.98 : slope === 'mid' ? dp * (0.68 + 1.0 * Math.exp(-((u / 0.48) ** 2) - (((v + 0.2) / 0.7) ** 2))) : dp * lerp(0.62, 1.62, smooth(-0.9, 0.9, slope === 'left' ? -u : u)) * lerp(1.10, 0.90, s); return Math.max(0.3, base + e); } return Math.max(0.3, dp * lerp(1.30, 0.78, s) + dp * 0.34 * Math.exp(-(((u + 0.1) / 0.55) ** 2) - (((v + 0.25) / 0.6) ** 2)) + dp * 0.16 * Math.exp(-(((u - 0.75) / 0.35) ** 2) - (((v + 0.7) / 0.5) ** 2)) + fbm3(x * 0.13, 3.3, z * 0.13, 3) * 0.55 * Math.min(1, dp / 3)); };
+    ctx = { id: (ctx ? ctx.id : 0) + 1, L, H, W: Wd, hL, hW, k, high, seed, bush: S.hard.bush, field, beds: S.hard.beds, ties: S.hard.ties, woodT: S.hard.woodT, stoneT: S.hard.stoneT, caveT: S.hard.caveT, soilAt, groundAt: soilAt, soilTex, stones: [], stonePts: [], wood: null, bub: { x: -0.8 * hL, z: -0.52 * hW }, pearls: [] };
     T = { items: {} }; const add = (o, mir = true) => { tankG.add(o); if (mir) o.traverse((q) => { if (q.isMesh && q.material.visible !== false && !q.material.transparent) q.layers.enable(1); }); return o; };
     shared.mirL.set(-hL, H * 0.45, 0, 1, 0, 0, Wd, H); shared.mirR.set(hL, H * 0.45, 0, -1, 0, 0, Wd, H);
     T.glass = buildGlass(ctx, shared); tankG.add(T.glass.grp); T.top = buildLidLamp(ctx, shared); tankG.add(T.top.grp);
@@ -1926,7 +1929,7 @@ export function createScene(canvas, opts = {}) {
     let grid = null; const gx = 90, gz = 60;
     solids.static.length = 0;
     if (S.hard.stone !== 'none') {
-      const st = buildStones(ctx, S.hard.stone), lo = buildStones(ctx, S.hard.stone, true).mesh; T.stones = add(st.mesh, false); lo.layers.set(1); lo.raycast = () => {}; tankG.add(lo); ctx.stones = st.stones; solids.static.push(...st.shapes.map(stoneSolid)); grid = new Float32Array(gx * gz).fill(-99);
+      const st = buildStones(ctx, S.hard.stone), lo = buildStones(ctx, S.hard.stone, true).mesh; T.stones = add(st.mesh, false); lo.layers.set(1); lo.raycast = () => {}; tankG.add(lo); T.stonesLow = lo; ctx.stones = st.stones; solids.static.push(...st.shapes.map(stoneSolid)); grid = new Float32Array(gx * gz).fill(-99);
       const P = st.mesh.geometry.attributes.position, N = st.mesh.geometry.attributes.normal; for (let i = 0; i < P.count; i++) { const gi = clamp(Math.round((P.getX(i) / hL * 0.5 + 0.5) * (gx - 1)), 0, gx - 1), gj = clamp(Math.round((P.getZ(i) / hW * 0.5 + 0.5) * (gz - 1)), 0, gz - 1), q = gj * gx + gi; grid[q] = Math.max(grid[q], P.getY(i)); if (i % 3 === 0 && P.getY(i) > soilAt(P.getX(i), P.getZ(i))) ctx.stonePts.push({ p: V3().fromBufferAttribute(P, i), n: V3().fromBufferAttribute(N, i) }); }
     }
     const deco = S.hard.items && S.hard.items.length ? buildDecor(ctx, S.hard.items, DECO) : null; ctx.decor = deco;   // things chosen by the player: see decor.js
@@ -1953,6 +1956,11 @@ export function createScene(canvas, opts = {}) {
     if (deco) { T.decor = deco.grp; add(deco.grp); for (const s of deco.solids) s.own = 1; solids.static.push(...deco.solids); const step = Math.max(1, Math.floor(deco.pts.length / 900)); for (let i = 0; i < deco.pts.length; i += step) ctx.stonePts.push(deco.pts[i]); }
     for (const k of ['moss', 'anubias']) { tankG.remove(T[k].mesh); disposeTree(T[k].mesh); } T.moss = buildMoss(ctx); T.anubias = buildAnubias(ctx); add(T.moss.mesh); add(T.anubias.mesh); T.moss.mesh.visible = S.plants.moss > 0.005; T.anubias.mesh.visible = S.plants.anubias > 0.005; T.moss.mesh.count = T.moss.shown(W.cur.moss);
     T.soil?.userData.contact?.(); solids.version++; shadeKey = ''; softKey = ''; softPlants();
+  }
+  let greenKey = '';
+  function rebuildGreen() {                                 // one more bunch or tuft: only plants are rebuilt
+    ctx.beds = S.hard.beds; ctx.ties = S.hard.ties; for (const m of T.stems.meshes) { tankG.remove(m); disposeTree(m); } T.stems = buildStems(ctx); T.stems.meshes.forEach((o) => { tankG.add(o); });
+    tankG.remove(T.moss.mesh); disposeTree(T.moss.mesh); T.moss = buildMoss(ctx); tankG.add(T.moss.mesh); T.moss.mesh.traverse((q) => { if (q.isMesh) q.layers.enable(1); }); T.moss.mesh.count = T.moss.shown(W.cur.moss); T.stems.grow(W.cur.stems); shadeKey = ''; softKey = ''; softPlants();
   }
   const partOf = (n) => ctx?.decor?.parts.find((p) => p.it.n === n);
   // soil under the finger, kept inside the glass
@@ -2017,7 +2025,8 @@ export function createScene(canvas, opts = {}) {
   function update(state, { instant = false } = {}) {
     if (instant) { W.first = true; mirFresh = 0; }
     S = merge(structuredClone(DEFAULT_STATE), state); const t = S.tank;
-    const key = [t.L, t.H, t.W, t.soil, t.soilDepth, S.hard.wood, S.hard.stone, S.hard.cave, S.hard.slope, S.hard.bush].join(), ik = JSON.stringify(S.hard.items || []); if (arr.on && ctx && key + arr.key0 === buildKey) { if (ik !== (arr.keyA || arr.key0)) { arr.keyA = ik; rebuildDecor(); } } else if (key + ik !== buildKey) { buildKey = key + ik; arr.key0 = ik; arr.keyA = ''; build(); if (view) goView(view, true); }
+    const key = [t.L, t.H, t.W, t.soil, t.soilDepth, S.hard.wood, S.hard.stone, S.hard.cave, S.hard.slope, S.hard.bush, S.hard.hv, JSON.stringify([S.hard.woodT, S.hard.stoneT, S.hard.caveT])].join(), gk = JSON.stringify([S.hard.beds, S.hard.ties]), ik = JSON.stringify(S.hard.items || []); if (arr.on && ctx && key + arr.key0 === buildKey) { if (ik !== (arr.keyA || arr.key0)) { arr.keyA = ik; rebuildDecor(); } } else if (key + ik !== buildKey) { buildKey = key + ik; arr.key0 = ik; arr.keyA = ''; build(); greenKey = gk; if (view) goView(view, true); }
+    if (gk !== greenKey) { greenKey = gk; rebuildGreen(); }
     BG.value.fromArray(BGS[S.hard.bg] || BGS.none); LEAF.uEat.value = S.hard.leafEat || 0;
     const pk = [S.place, S.time.winter, ctx.id].join(); if (pk !== placeKey) { placeKey = pk; roomInfo = room.setPlace(S.place, ctx); uRoom.value.w = S.time.winter ? 1 : 0; if (chest) { chest.geometry.dispose(); scene.remove(chest); } chest = new THREE.Mesh(chestGeometry(roomInfo.x0, roomInfo.x1, roomInfo.zw + 1, roomInfo.zf, roomInfo.fy), chestM); chest.renderOrder = -950; scene.add(chest); bucket.grp.position.set(S.place === 'printer' ? 8 : 10, roomInfo.fy, roomInfo.zf + 30); roomDirty = true; if (view === 'bucket') goView(view, true); }
     const lv = clamp(t.water) * (t.H - 2); if (W.pouring) W.levelTo = lv; else if (!W.levelHold || Math.abs(lv - W.lastLv) > 0.01) { W.levelTarget = lv; W.levelHold = false; } W.lastLv = lv; if (W.first) W.level = lv;
@@ -2053,7 +2062,7 @@ export function createScene(canvas, opts = {}) {
     const b = SOILS[S.tank.soil]?.bounce || [0.05, 0.06, 0.06]; aqSet(19, ...b, C.film);
     const run = S.gear.filterOn && S.gear.filter !== 'none' ? 1 - 0.75 * S.gear.clog : 0; W.bub = d(W.bub, run * (1 - dark), 2.5); if (W.plume) aqSet(16, W.plume.x, W.plume.z, W.plume.k, W.plume.y); else aqSet(16, ctx.bub.x, ctx.bub.z, W.bub * smooth(ctx.bub.y - 1, ctx.bub.y + 1.5, W.level) * (S.gear.filter === 'internal' ? 0.45 : 1), ctx.bub.y);
     const env_ = 0.10 + 0.27 * dl[0] / 0.33 + 0.35 * W.lamp; scene.environmentIntensity = env_; roomScene.environmentIntensity = 0.06 + dl[0] * 1.0 + 0.10 * W.lamp; for (const [s, h] of [[sunL, hemi], [rSun, rHemi]]) { s.color.setRGB(dl[0], dl[1], dl[2]); s.intensity = 2.6; h.color.setRGB(dl[0] + 0.05 * W.lamp, dl[1] + 0.05 * W.lamp, dl[2] + 0.05 * W.lamp); h.groundColor.setRGB(dl[0] * 0.5, dl[1] * 0.36, dl[2] * 0.28); h.intensity = 1.5; } rHemi.intensity = 2.0; if (S.place === 'window') { rSun.position.set(-7, 5, 3); } else rSun.position.set(-8, 4, 5);
-    exposure = lerp(1.14, 1.42, night) * lerp(1.12, 1, W.lamp) * (view === 'bucket' ? 1.18 : 1) * (1 + 0.12 * macro) * lerp(1, 2.3, macro * night * (1 - W.lamp)); T.glass.front.visible = macro < 0.6;
+    exposure = lerp(1.14, 1.42, night) * lerp(1.12, 1, W.lamp) * (view === 'bucket' || view === 'stir' ? 1.18 : 1) * (S.gear.lamp || !bench.busy() ? 1 : 1.45) * (1 + 0.12 * macro) * lerp(1, 2.3, macro * night * (1 - W.lamp)); T.glass.front.visible = macro < 0.6;
     const sk = [S.plants.moss, S.plants.stems, S.plants.floats, S.plants.anubias, S.plants.health, S.gear.filter].map((x) => (typeof x === 'number' ? x.toFixed(2) : x)).join() + Math.round(W.level * 1.2) + ctx.id; if (sk !== shadeKey) { shadeKey = sk; shade(); }
   }
   let exposure = 1;
@@ -2068,7 +2077,10 @@ export function createScene(canvas, opts = {}) {
         { const side = S.place === 'printer' || S.place === 'radiator' ? 1 : 0; return wide ? { t: V3(side * 13, H * 0.36, 0), yaw: -0.10, pitch: 0.12, w: 132, h: 88, d: hW, fov: 34 } : (() => { const beside = cat === 'near' || cat === 'sleep', cs = S.place === 'radiator' || S.place === 'printer' ? -1 : 1, cw = CAT_W[cat] || 0; return { t: V3(beside ? cs * cw / 2 : side * 5, H * 0.5 - 2.5 + (cat === 'lid' ? 6 : 0), 0), yaw: beside ? 0.04 * cs : -0.10, pitch: 0.11, w: Math.max(L / 0.63, beside ? L + cw + 5 : 0), h: H + 17 + (cat === 'lid' ? 14 : 0), d: hW, fov: 34 }; })(); }
       case 'close': { if (foc.ok) return { t: foc.at.set(foc.p.x, foc.p.y + foc.len * 0.13, foc.p.z), yaw: foc.yaw, pitch: foc.pitch, w: clamp(foc.len / 0.53, 1.7, 30) / foc.z, h: clamp(foc.len / 0.53, 1.7, 30) / foc.z * (foc.type === 'cat' ? 0.9 : 0.55), d: 0, fov: 12 };
         const x = 0.08 * hL, z = 0.30 * hW; return { t: V3(x, ctx.groundAt(x, z) + 4.6, z), yaw: 0.10, pitch: 0.08, w: 15.5, h: 13, d: 0, fov: 26 }; }
+      case 'bench': return { t: V3(0, H * 0.40, 0), yaw: -0.09, pitch: 0.36, w: wide ? L * 1.5 : L + 5, h: H + 15, d: hW, fov: 34 };             // while hands are inside: a little from above
+      case 'socket': { const x1 = Math.min(ctx.hL + 14, (roomInfo?.x1 ?? 40)); return { t: V3((x1 - 6) / 2, H * 0.40, -hW), yaw: -0.02, pitch: 0.07, w: x1 + 12, h: H + 22, d: 4, fov: 34 }; }
       case 'surface': return { t: V3(0, (W.level > 5 ? W.level : H * 0.85) - 1.5, 0.12 * hW), yaw: -0.07, pitch: 0.80, w: wide ? L * 0.86 : L * 0.62, h: wide ? Wd * 0.88 : Wd * 0.80, d: 0, fov: 32 };             // from above, at a slant; the lamp is pushed to the back for it
+      case 'stir': return { t: bucket.grp.position.clone().add(V3(0, 13, 1)), yaw: -0.10, pitch: 0.86, w: 36, h: 37, d: 6, fov: 34 };   // looking into the bucket while something is stirred
       case 'bucket': return { t: bucket.grp.position.clone().add(V3(0, 12.5, 0)), yaw: -0.16, pitch: 0.47, w: 42, h: 42, d: 8, fov: 34 };
       case 'bag': return T.bag.frame();
       case 'test': return { t: V3(0.06 * hL, H * 0.40, 0), yaw: -0.05, pitch: 0.10, w: L * 0.5, h: H * 0.62, d: hW, fov: 34 };
@@ -2096,7 +2108,7 @@ export function createScene(canvas, opts = {}) {
   }
   // where the watched animal is: fills foc.q (point), foc.ln (length), foc.dir (heading or null)
   function subject() {
-    if (foc.id == null) return false; const f = creatures.focusInfo?.(foc.id, foc.type), p = f ? f.centre : foc.type === 'shrimp' && creatures.focusPoint(foc.id); if (!p) return false;
+    if (foc.id == null) return false; if (foc.type === 'spot') { const s = foc.spot; if (!s) return false; foc.q.copy(s.live ? s.live() : s.p); foc.ln = s.w * 0.53; foc.dir = null; return true; } const f = creatures.focusInfo?.(foc.id, foc.type), p = f ? f.centre : foc.type === 'shrimp' && creatures.focusPoint(foc.id); if (!p) return false;
     foc.q.copy(p); foc.ln = f?.len || foc.mm / 10 || 2.2; const d = f?.fwd; foc.dir = d && Math.hypot(d.x, d.z) > 0.35 ? d : null; if (foc.type === 'cat') { foc.ln = 14; foc.turn = d ? Math.atan2(d.x, d.z) : 0; } return true;
   }
   // keeps the lens on it: smooth position, a side view when its heading is known, a way around wood and stones
@@ -2110,16 +2122,24 @@ export function createScene(canvas, opts = {}) {
     if ((foc.wait -= dt) <= 0) {                            // twice a second: find an angle from which wood and stones hide neither head nor tail
       foc.wait = 0.5; let best = foc.dodge, bq = foc.pTo, low = 1e9;
       const hit = (s) => { eyeV.copy(foc.p); eyeV.y += len * 0.08; if (dir) eyeV.addScaledVector(dir, len * 0.36 * s); return march(eyeV, tmp, 0.2 + len * 0.12, 45) < Infinity; };
-      for (const d of [0, 0.45, -0.45, 0.9, -0.9]) for (const q of [0.1, 0.5, 0.95]) { const y = clamp(want + d, -1.25, 1.25), base = Math.abs(d) + (q - 0.1) * 1.2 + (d === foc.dodge && q === foc.pTo ? -0.35 : 0); if (base >= low) continue; tmp.set(Math.sin(y) * Math.cos(q), Math.sin(q), Math.cos(y) * Math.cos(q)); let c = base + (hit(1) ? 6 : 0); if (c < low && hit(-0.8)) c += 4; if (c < low && hit(0)) c += 4; if (c < low) { low = c; best = d; bq = q; } }
+      for (const d of [0, 0.45, -0.45, 0.9, -0.9]) for (const q of [0.1, 0.5, 0.95]) { const y = clamp(want + d, -1.25, 1.25), base = Math.abs(d) + (foc.type === 'spot' ? Math.abs(q - (foc.spot?.pitch ?? 0.1)) : q - 0.1) * 1.2 + (d === foc.dodge && q === foc.pTo ? -0.35 : 0); if (base >= low) continue; tmp.set(Math.sin(y) * Math.cos(q), Math.sin(q), Math.cos(y) * Math.cos(q)); let c = base + (hit(1) ? 6 : 0); if (c < low && hit(-0.8)) c += 4; if (c < low && hit(0)) c += 4; if (c < low) { low = c; best = d; bq = q; } }
       foc.dodge = best; foc.pTo = bq; foc.cut = low > 3.5 ? 1 : 0;
     }
     foc.cutK = lerp(foc.cutK, foc.cut, k(3));
     foc.yaw = lerp(foc.yaw, clamp(want + foc.dodge, -1.25, 1.25), k(1.3)); foc.pitch = lerp(foc.pitch, foc.pTo, k(1.5));
   }
   // focus(id, type) every frame is fine: only a new subject does anything. The creatures seat a shrimp side-on for a viewer in front of the tank
-  function stage() { if (foc.id == null || foc.staged === foc.id || !creatures) return; foc.staged = foc.id; foc.side = null; foc.ok = false; foc.wait = 0; if (foc.type !== 'shrimp') { creatures.setFocus?.(foc.id, foc.type); return; } keepEye.copy(camera.position); camera.position.set(-5, 22, 100); const p = creatures.setFocus?.(foc.id, foc.type) && creatures.focusPoint(foc.id); if (p) foc.side = Math.atan2(camera.position.x - p.x, camera.position.z - p.z); camera.position.copy(keepEye); }
+  function stage() { if (foc.id == null || foc.staged === foc.id || !creatures) return; foc.staged = foc.id; foc.side = null; foc.ok = false; foc.wait = 0; if (foc.type === 'spot') { foc.side = foc.spot?.yaw ?? 0; foc.pTo = foc.spot?.pitch ?? 0.1; foc.dodge = 0; return; } if (foc.type !== 'shrimp') { creatures.setFocus?.(foc.id, foc.type); return; } keepEye.copy(camera.position); camera.position.set(-5, 22, 100); const p = creatures.setFocus?.(foc.id, foc.type) && creatures.focusPoint(foc.id); if (p) foc.side = Math.atan2(camera.position.x - p.x, camera.position.z - p.z); camera.position.copy(keepEye); }
   function release() { if (foc.id != null || foc.staged != null) creatures?.setFocus?.(null); foc.id = foc.staged = foc.side = null; foc.ok = false; }
-  function focus(id, type = 'shrimp') { if (id == null) { if (foc.id != null) { release(); if (view === 'close') goView('close'); } return; } if (id === foc.id && type === foc.type) return; if (foc.staged != null) creatures?.setFocus?.(null); foc.id = id; foc.type = type; foc.z = 1; foc.staged = null; foc.ok = false; foc.dodge = 0; foc.pTo = 0.1; foc.mm = ((type === 'fish' ? S.fish : type === 'snail' ? S.snails : S.shrimp).find((q) => q.id === id) || {}).mm; if (ctx && view === 'close') goView('close', false); }
+  // places worth a look: finds, bare plants, the pipe that shrimp climb, a dead shrimp on the ground
+  function spotOf(kind) {
+    if (!ctx) return null; const s = critters.where(kind, ctx, W.level); if (s) return s; const L = Math.max(4, W.level), { hL, hW } = ctx;
+    if (kind === 'plants') { const a = T.stems.pts || [], n = a.length || 1, x = a.length ? a.reduce((q, p) => q + p.x, 0) / n : 0.5 * hL, side = a.filter((p) => p.x > 0.3 * hL), l = side.length > 3 ? side : a, cx = l.length ? l.reduce((q, p) => q + p.x, 0) / l.length : x, cz = l.length ? l.reduce((q, p) => q + p.z, 0) / l.length : -0.4 * hW; return { p: V3(cx, ctx.soilAt(cx, cz) + 5.5, cz + 1), w: 13, pitch: 0.12 }; }
+    if (kind === 'top') return { p: V3(ctx.bub.x * 0.86, L - 1.4, ctx.bub.z + 2), w: 14, pitch: 0.10 };
+    if (kind === 'ground') { const x = 0.05 * hL, z = 0.62 * hW; return { p: V3(x, ctx.groundAt(x, z) + 1.2, z), w: 12, pitch: 0.4 }; }
+    if (kind === 'shell' || kind === 'dead') { const q = creatures.lying?.(kind); return q ? { p: q.p.clone(), w: Math.max(3.4, q.len * 2.1), pitch: 0.42 } : null; } return null;
+  }
+  function focus(id, type = 'shrimp') { if (type === 'spot' && id != null) { const s = spotOf(id); if (!s) return false; foc.spot = s; } if (id == null) { if (foc.id != null) { release(); if (view === 'close') goView('close'); } return; } if (id === foc.id && type === foc.type) return; if (foc.staged != null) creatures?.setFocus?.(null); foc.id = id; foc.type = type; foc.z = 1; foc.staged = null; foc.ok = false; foc.dodge = 0; foc.pTo = 0.1; foc.mm = ((type === 'fish' ? S.fish : type === 'snail' ? S.snails : S.shrimp).find((q) => q.id === id) || {}).mm; if (ctx && view === 'close') goView('close', false); }
 
   // ---- pinch zoom: the picture is magnified about the point under the fingers, x and y are the shift in px. to: where it is heading
   const zm = { z: 1, x: 0, y: 0, to: { z: 1, x: 0, y: 0 }, focus: 60, cx: 0, cy: 0, box: [0, 0, 0, 0], n: 0, hit: [999, 999, 999, 999, 999], moss: 999, fresh: true, pin: null, stamp: -9, moved: 0, w: V3() }, AF = [[0, 0], [-0.16, 0.05], [0.16, 0.05], [0, 0.17], [0, -0.13]];
@@ -2128,6 +2148,36 @@ export function createScene(canvas, opts = {}) {
     aimRay(clientX, clientY); const o = ray.ray.origin, d = ray.ray.direction, a = animalAt(), t = march(o, d); let best = t < Infinity ? t : Math.min(march.exit, 400); if (a && a.d < best + 0.6) best = a.d;
     else for (const q of T.moss.tips) if (q.g < S.plants.moss) { tmp.copy(q.p).sub(o); const k = tmp.dot(d); if (k < best && tmp.lengthSq() - k * k < 0.5) best = k; } zm.moved = 0; zm.w.copy(o).addScaledVector(d, best); return true;
   }
+  /* ───────── hands ───────── */
+  let bkTurn = 0, bkSoil = 0, pieces = null;
+  const planeAt = (cx, cy, z) => { aimRay(cx, cy); const o = ray.ray.origin, d = ray.ray.direction, t = (z - o.z) / (Math.abs(d.z) < 1e-4 ? -1e-4 : d.z); return { x: o.x + d.x * t, y: o.y + d.y * t }; };
+  const bench = createBench({ V3, Geo, cyl, tube, at, rbox, shared, clamp, lerp, smooth, makeRng, aqShader, OUT, ctx: () => ctx, level: () => W.level, tank: () => tankG, room: () => roomInfo, soilPal: () => SOILS[S.tank.soil]?.pal || SOILS.quartz.pal, soilPoint, planePoint: planeAt, stream: () => fx.makeStream(),
+    magnet: () => fx.makeMagnet(ctx), scr: { data: scrData, keep: () => W.scraped, push: () => { scrTex.needsUpdate = true; }, done: () => { W.scraped = true; } },
+    greenPoint: (cx, cy) => { for (const z of [0.5, 0, -0.5, -0.8]) { const zz = z * ctx.hW, q = planeAt(cx, cy, zz); if (Math.abs(q.x) > ctx.hL || q.y < 0 || q.y > W.level + 1) continue; for (const p of T.stems.pts) if (p.r < 0.42 + 0.62 * W.cur.stems && Math.hypot(p.x - q.x, p.z - zz) < 3.4 && q.y < p.y + p.h * (0.10 + 0.84 * W.cur.stems) + 1.5) return V3(q.x, Math.max(q.y, p.y + 2), zz); } const h = benchApi.hard(cx, cy); return h; },
+    screenY: (y) => { const b = canvas.getBoundingClientRect(); return clamp((y - b.top - frameNow.top) / Math.max(80, b.height - frameNow.top - frameNow.bottom)); },
+    reshape: () => T.soil?.userData.reshape?.(), ring: (x, z, r, ok, show) => { if (!show) { if (arr.ring) arr.ring.visible = false; return; } ringAt({ D: { r }, s: 1 }, x, z, ok); }, plume: (p) => { W.plume = p; }, planeY: (cx, cy, y) => { aimRay(cx, cy); const o = ray.ray.origin, d = ray.ray.direction, t = (y - o.y) / Math.min(d.y, -1e-3); return { x: o.x + d.x * t, z: o.z + d.z * t }; },
+    bucket: () => ({ pos: bucket.grp.position, h: BK.h, r: bkR, level: () => Math.max(0.45, bucketLevel(S.bucket.litres)), turn: bkTurn, soil: bkSoil }), swirl: (a, d, s) => { bkTurn = a; bucket.swirl(a, d, s, SOILS[S.tank.soil]?.pal[1]); }, ripple: (x, z, a) => ripple(x, z, a), puff: (p, k) => critters.puff(p, k), lidOff: () => { W.lidLift++; return () => { W.lidLift = Math.max(0, W.lidLift - 1); }; },
+    blocked: (x, z) => { const y = ctx.soilAt(x, z); for (const s of solids.static) for (const h of [0.8, 2.4]) if (s.f(x, y + h, z, null) < 0.5) return true; return false; },
+    hardPoint: (cx, cy) => { const l = [T.wood, T.stones, T.cave, T.decor].filter(Boolean); let h = null; for (const [a, b] of [[0, 0], [12, 0], [-12, 0], [0, 12], [0, -12], [18, 18], [-18, 18], [18, -18], [-18, -18]]) { aimRay(cx + a, cy + b); h = ray.intersectObjects(l, true).find((q) => q.object.visible); if (h) break; } return h ? { u: +(h.point.x / ctx.hL).toFixed(3), y: +h.point.y.toFixed(2), w: +(h.point.z / ctx.hW).toFixed(3), p: h.point.clone() } : null; },
+    landed: (w, hit) => { shakeA = calm ? 0 : Math.min(0.5, w * hit / 400); benchApi.landed?.(w, hit); } }); scene.add(bench.grp);
+  const benchApi = {
+    hard: (cx, cy) => { aimRay(cx, cy); const h = ray.intersectObjects([T.moss.mesh, T.anubias.mesh].filter((m) => m.visible), true)[0]; return h ? h.point.clone() : null; },
+    landed: null, use: (k, a, h) => bench.use(k, a, h), stop: () => bench.stop(), start: (x, y) => bench.start(x, y), move: (x, y) => bench.move(x, y), end: () => bench.end(), tool: () => bench.tool, busy: () => bench.busy(),
+    soil: () => ({ depth: ctx.field ? ctx.field.mean() : S.tank.soilDepth, map: ctx.field?.save(), low: ctx.field ? Math.min(...ctx.field.save()) : 0, vol: ctx.field ? ctx.field.mean() * ctx.L * ctx.W : 0 }), reshape: () => T.soil?.userData.reshape?.(true),
+    land(what, h) { const o = { tank: tankG, filter: T.filter.sponge.grp.visible ? T.filter.sponge.grp : T.filter.internal.grp, heater: T.heater.grp, lamp: T.top.lamp, wood: T.wood, stone: T.stones, cave: T.cave, decor: T.decor, soil: T.soil }[what]; bench.land(o, h ?? 5, { tank: 1.6, wood: 0.7, stone: 1.3, decor: 1 }[what] || 0.5); },
+    puffAt: (x, z, k = 1) => critters.puff(V3(x, ctx.soilAt(x, z) + 0.15, z), k),
+    // things that can be hung from a finger, and where they may stand
+    hang(what, o = {}) { const n = { wood: [T.wood, ctx.wood?.low].filter(Boolean), stone: [T.stones], cave: [T.cave], filter: [T.filter.sponge.grp.visible ? T.filter.sponge.grp : T.filter.internal.grp], heater: [T.heater.grp] }[what]; if (n && n[0]) return { nodes: n, ...o }; const p = partOf(what); if (!p) return null; return { nodes: [p.mesh], mode: 'drop', heavy: 1, ...o, free: { r: p.D.r * p.s, inside: (x, z) => inside(x, z, p.ext, ctx.hL, ctx.hW).map((v, i) => v), fits: (x, z) => fits(p.it.id, what, x, z) } }; },
+    bucketSoil: (k) => { bkSoil = k; if (bench.tool) bench.tool.soil = k; bucket.swirl(bkTurn, 0, k, SOILS[S.tank.soil]?.pal[1]); },
+    // stones come out of the box one by one: ids are the stones that hang now, the rest of the pile is hidden
+    stones(ids, seen) { const st = T.stones; if (!st) return null; if (pieces) { pieces.list.forEach((m, i) => { m.visible = seen.includes(i) || ids.includes(i); }); return ids.map((i) => pieces.list[i]); } const g = st.geometry, P = g.attributes.position, idx = g.index.array; pieces = { list: ctx.stones.filter((s) => s.v1).map((s) => { const q = new THREE.BufferGeometry(), I = []; for (const k in g.attributes) q.setAttribute(k, new THREE.BufferAttribute(g.attributes[k].array.slice(s.v0 * g.attributes[k].itemSize, s.v1 * g.attributes[k].itemSize), g.attributes[k].itemSize)); for (const i of idx) if (i >= s.v0 && i < s.v1) I.push(i - s.v0); q.setIndex(I); const m = new THREE.Mesh(q, st.material); m.raycast = () => {}; tankG.add(m); return m; }) }; void P; st.visible = false; if (T.stonesLow) T.stonesLow.visible = false; ctx.loose = 1; T.soil?.userData.contact?.(); pieces.list.forEach((m, i) => { m.visible = seen.includes(i) || ids.includes(i); }); return ids.map((i) => pieces.list[i]); },
+    unstone() { if (pieces) { for (const m of pieces.list) { tankG.remove(m); m.geometry.dispose(); } pieces = null; if (ctx.loose) { ctx.loose = 0; T.soil?.userData.contact?.(); } } if (T?.stones) T.stones.visible = T.stonesLow.visible = true; },
+    spot: (what) => (what === 'cave' && ctx.cave ? { x: ctx.cave.x, z: ctx.cave.z, r: ctx.cave.r } : { x: 0, z: 0, r: 4 }), shake: (k) => { shakeA = calm ? 0 : Math.max(shakeA, k); },
+    freeAt: (s) => ({ at: s, r: s.r, inside: (x, z) => [clamp(x, -ctx.hL + s.r * 0.8, ctx.hL - s.r * 0.8), clamp(z, -ctx.hW + s.r * 0.7, ctx.hW - s.r * 0.7)], fits: (x, z) => S.gear.filter === 'none' && !S.hard.fil || Math.hypot(x - ctx.bub.x, z - ctx.bub.z) > s.r * 0.6 + 2 }),
+    hide(l) { const v = l ? 1 : 0; if (ctx && (ctx.loose || 0) !== v) { ctx.loose = v; T.soil?.userData.contact?.(); } for (const p of ctx.decor?.parts || []) p.mesh.visible = !(l && l.includes(p.it.n)); },
+    item(n, put) { const p = partOf(n); if (!p) return null; const r = p.D.r * p.s, k = p.D.free ? 0.2 : 0.72; return { nodes: [p.mesh], x: p.x, z: p.z, free: { at: { x: p.x, z: p.z }, r, inside: (x, z) => { [x, z] = inside(x, z, p.ext, ctx.hL, ctx.hW); return p.D.free ? [x, z] : [clamp(x, -ctx.hL + r * 0.63, ctx.hL - r * 0.63), clamp(z, -ctx.hW + r * 0.56, ctx.hW - r * 0.56)]; }, fits: (x, z) => { if (Math.abs(x) > ctx.hL - r * 0.62 || Math.abs(z) > ctx.hW - r * 0.55) return false; if (p.D.free) return true; if (Math.hypot(x - ctx.bub.x, z - ctx.bub.z) < r * 0.7 + 2) return false; for (const s of solids.static) if (!s.own) for (const h of [0.6, 2, 4.5]) if (s.f(x, ctx.soilAt(x, z) + h, z, null) < r * 0.42) return false; return !put.some((q) => !q.free && Math.hypot(q.x - x, q.z - z) < (r + q.r) * k - 0.4); } } }; },
+    count: () => (ctx.stones || []).filter((s) => s.v1).length, stoneAt: (i) => { const s = ctx.stones[i]; return { x: s.x, z: s.z, r: s.r }; }, arranging: (v) => { arr.on = v; if (!v && arr.keyA) { arr.keyA = ''; buildKey = ''; } }, unitX: (dx) => dx / ctx.hL, at: () => ({ hL: ctx.hL, hW: ctx.hW, H: ctx.H }),
+  };
   const canZoom = () => view === 'tank' || view === 'surface';
   function zoomClamp() {                                    // the frame never leaves the tank
     const o = zm.to, f = frameR, m = 26, lim = (v, c, a, b, lo, hi) => { const p = hi - m - c - b * o.z, q = lo + m - c - a * o.z; return p > q ? 0 : clamp(v, Math.min(p, 0), Math.max(q, 0)); };
@@ -2169,17 +2219,18 @@ export function createScene(canvas, opts = {}) {
     if (T.bag.grp.visible) T.bag.tick(time, W.level, dt, camera); siphon.tick(dt, (S.siphon.on && cat !== 'lid') || W.autoSiphon, W.level, W.mulm, solids); solids.live = T.bag.inTank ? [T.bag.solid] : []; if (siphon.active) solids.live.push(siphon.solid); { const b = T.bag.solid, on = T.bag.inTank ? 1 : 0; aqSet(25, b.x, b.z, b.R * on, b.y0 - b.R); }
     if (lidCat()) { catWas = cat; tellCat(); } lidMove(dt); creatures.tick(dt, time); finds(dt); gatherPushers(high ? 24 : 8, siphon);
   }
-  const step = (dt) => { time += dt; fx.tick(dt); settle(dt); world(dt); };   // moves the world without drawing (tests)
+  const step = (dt) => { time += dt; bench.tick(dt); fx.tick(dt); settle(dt); world(dt); };   // moves the world without drawing (tests)
   const size = new THREE.Vector2(), clearC = new THREE.Color(); let mirI = 0, mirFresh = 0;
-  const critters = createCritters(makeRng); scene.add(critters.grp); let digT = 1;
+  const critters = createCritters(makeRng, { patch, aqShader: (o) => aqShader({ ...o, vs: PLANT_V + o.vs }), OUT, high }); scene.add(critters.grp); let digT = 1;
   function finds(dt) { // small life, growths on shrimp, dust under catfish
     const f = S.finds || {}, need = f.scuta || f.vorti || f.ellob, list = need && creatures.focusInfo ? S.shrimp.filter((s) => s.mm > 9 && s.state !== 'dead').slice(0, 60).map((s) => { const q = creatures.focusInfo(s.id, 'shrimp'); return q && { ...q, id: s.id }; }).filter(Boolean) : null;
-    critters.tick(dt, ctx, f, Math.max(4, W.level), list);
+    if (list && foc.type === 'shrimp') list.pick = foc.id; const fl = f.ich && creatures.focusInfo ? S.fish.filter((s) => s.state === 'ok').map((s) => ({ ...creatures.focusInfo(s.id, 'fish'), id: s.id, kind: s.kind })).filter((q) => q.centre) : null;
+    critters.tick(dt, ctx, f, Math.max(4, W.level), list, fl);
     if ((digT -= dt) < 0 && S.tank.soil !== 'none' && creatures.focusInfo) { digT = 0.35; for (const x of S.fish) if (x.kind === 'cory' && x.state === 'ok' && Math.random() < 0.22) { const q = creatures.focusInfo(x.id, 'fish'); if (q && q.centre.y - ctx.soilAt(q.centre.x, q.centre.z) < q.len * 0.42) critters.puff(tmp.copy(q.centre).addScaledVector(q.fwd, q.len * 0.46).setY(ctx.soilAt(q.centre.x, q.centre.z) + 0.1), 0.35 + 0.65 * clamp(S.growth.mulm)); } }
   }
   function tick(dt = 0.016) {
     dt = clamp(dt || 0, 0, 0.1); if (!ctx) update({}); if (!view) goView('tank', true); time += dt; frame++;
-    fx.tick(dt); settle(dt); world(dt);
+    bench.tick(dt); fx.tick(dt); settle(dt); world(dt);
     draw(dt);
   }
   const freeRect = () => ({ x: AQ[72], y: AQ[73], w: Math.max(0.2, (viewW - frameNow.left - frameNow.right) / viewW), h: Math.max(0.2, (viewH - frameNow.top - frameNow.bottom) / viewH) });
@@ -2265,10 +2316,10 @@ export function createScene(canvas, opts = {}) {
     if (!same) { const k = Math.min(1, 700 / Math.max(w, h)) * (high ? 1 : 0.7); blur.size(Math.max(2, Math.round(w * k)), Math.max(2, Math.round(h * k))); roomDirty = true; if (view) setCam1(viewSpec(view)); }
     if (view && ctx && frame > 0) draw(0);
   }
-  function dispose() { fx.clear(); if (creatures) creatures.dispose(); for (const s of [scene, roomScene]) { disposeTree(s); s.clear(); } bucket.dispose(); blur.dispose(); if (lens) lens.dispose(); dblur.dispose(); vial.dispose(); CLEAN.tex.dispose(); env.dispose(); for (const k of ['mirL', 'mirR', 'mirT', 'dot', 'scrTex']) shared[k].dispose(); for (const k of ['kit', 'rubber', 'kitRoom', 'clear', 'hose', 'drop']) shared[k].dispose(); for (const k in soilCache) { soilCache[k].map.dispose(); soilCache[k].normalMap.dispose(); } LG.tex.dispose(); texNoise.dispose(); texSlope.dispose(); texCaustic.dispose(); renderer.dispose(); }
+  function dispose() { bench.dispose(); fx.clear(); if (creatures) creatures.dispose(); for (const s of [scene, roomScene]) { disposeTree(s); s.clear(); } bucket.dispose(); blur.dispose(); if (lens) lens.dispose(); dblur.dispose(); vial.dispose(); CLEAN.tex.dispose(); env.dispose(); for (const k of ['mirL', 'mirR', 'mirT', 'dot', 'scrTex']) shared[k].dispose(); for (const k of ['kit', 'rubber', 'kitRoom', 'clear', 'hose', 'drop']) shared[k].dispose(); for (const k in soilCache) { soilCache[k].map.dispose(); soilCache[k].normalMap.dispose(); } LG.tex.dispose(); texNoise.dispose(); texSlope.dispose(); texCaustic.dispose(); renderer.dispose(); }
 
   return {
-    three: { scene, camera, renderer }, debug: { shared, AQ, W, step, soft: softF, PUSH, creatures: () => creatures, frame: () => ({ view, ...frameNow, fov: camera.fov, pitch: camN.pitch, foc, zm }), march, S: () => S }, update, setView(name, instant) { if (!ctx) update({}); if (name !== 'close') release(); goView(name, instant); }, focus, arrange, zoomBy, panBy, zoom: () => (view === 'close' ? foc.z : zm.to.z), stir: (a) => { W.stir = clamp(W.stir + a, 0, 3); }, zoomReset: () => zoomReset(false), setFrame, effect: (n, p) => { if (!ctx) update({}); return fx.run(n, p); },
+    three: { scene, camera, renderer }, debug: { look(p, w, pitch = 0.2, yaw = -0.4) { foc.id = 'look' + w + p.x; foc.type = 'spot'; foc.spot = { p, w, pitch, yaw }; foc.staged = null; foc.ok = false; goView('close', true); }, shared, AQ, W, step, soft: softF, PUSH, creatures: () => creatures, frame: () => ({ view, ...frameNow, fov: camera.fov, pitch: camN.pitch, foc, zm }), march, S: () => S }, update, setView(name, instant) { if (!ctx) update({}); if (name !== 'close') release(); goView(name, instant); }, focus, arrange, bench: benchApi, zoomBy, panBy, zoom: () => (view === 'close' ? foc.z : zm.to.z), stir: (a) => { W.stir = clamp(W.stir + a, 0, 3); }, zoomReset: () => zoomReset(false), setFrame, effect: (n, p) => { if (!ctx) update({}); return fx.run(n, p); },
     groundAt: (x, z) => (ctx ? ctx.groundAt(x, z) : 0), perches, sdf: solids.fn, soft: softF.fn, pushers: PUSH.in, pick, siphonAt, orbit(dx, dy) { orb.tx = clamp(orb.tx - dx * 0.0045, -0.436, 0.436); orb.ty = clamp(orb.ty + dy * 0.003, -0.12, 0.35); }, tick, resize, dispose,
   };
 }

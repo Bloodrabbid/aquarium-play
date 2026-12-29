@@ -13,7 +13,17 @@ export function createSound() {
   function hiss(f0, f1, q, dur, vol, t = ac.currentTime, att = 0.05) { const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(); s.buffer = noise; s.loop = true; f.type = 'bandpass'; f.Q.value = q; f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + dur); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + att); g.gain.setValueAtTime(vol, t + dur * 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); s.connect(f).connect(g).connect(out); s.start(t, R()); s.stop(t + dur + 0.05); }
   const blob = (t, v = 1, lo = 240) => { const f = lo + 640 * R() ** 1.7, d = 0.03 + R() * 0.06; tone(f, f * (1.35 + R() * 0.9), d, (0.01 + 0.022 * R()) * v, t, 'sine', 0.006); };
   function loop(make) { const g = ac.createGain(); g.gain.value = 0; g.connect(out); const n = make(g); return { set: (v) => g.gain.setTargetAtTime(v, ac.currentTime, 0.4), n }; }
+  /* звук, который длится, пока рука что-то делает: струя, песок, карточка по грунту, ложка в ведре */
+  const FL = { pour: [700, 0.7, 0.085], grains: [3400, 0.6, 0.05], rake: [1500, 0.8, 0.045], swirl: [420, 0.9, 0.06] }, fl = {};
+  function flowing(n, v, p) { const [f0, q, vol] = FL[n], t = ac.currentTime; const o = fl[n] ||= (() => { const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(); s.buffer = noise; s.loop = true; f.type = 'bandpass'; f.Q.value = q; f.frequency.value = f0; g.gain.value = 0; s.connect(f).connect(g).connect(out); s.start(0, R()); return { f, g, b: 0 }; })(); const a = Math.max(0, Math.min(1, v)); o.g.gain.cancelScheduledValues(t); o.g.gain.setTargetAtTime(vol * a, t, 0.06); o.g.gain.setTargetAtTime(0, t + 0.16, 0.07); o.f.frequency.setTargetAtTime(f0 * (0.65 + 0.8 * (p ?? 0.5)), t, 0.1);
+    if (n === 'pour' && a > 0.03 && t > o.b) { o.b = t + 0.03 + R() * 0.07; for (let i = 0; i < 2; i++) blob(t + R() * 0.06, 0.7 + 1.3 * a, 170 + 230 * (p ?? 0.5)); } if (n === 'grains' && a > 0.05 && t > o.b) { o.b = t + 0.02 + R() * 0.03; tone(2400 + R() * 2600, 1500, 0.012, 0.010 * a, t, 'triangle', 0.001); } if (n === 'swirl' && a > 0.2 && t > o.b) { o.b = t + 0.12 + R() * 0.2; blob(t, 1.1 * a, 150); } }
   const FX = {
+    thud(k = 1) { tone(150 - 45 * Math.min(1, k), 46, 0.20 + 0.10 * k, 0.16 * Math.min(1.3, 0.35 + k), undefined, 'sine', 0.003); hiss(900, 300, 0.7, 0.13, 0.05 * k, undefined, 0.004); const t = ac.currentTime; for (let i = 0; i < 6; i++) tone(2000 + R() * 1800, 1300, 0.016, 0.014, t + 0.04 + R() * 0.16, 'triangle', 0.001); },
+    soft() { tone(330, 220, 0.12, 0.05); tone(660, 655, 0.35, 0.016, ac.currentTime + 0.04); }, pop() { tone(240, 760, 0.07, 0.12, undefined, 'sine', 0.003); hiss(1200, 400, 1, 0.05, 0.05, undefined, 0.003); },
+    plant() { hiss(1800, 700, 0.9, 0.12, 0.05, undefined, 0.02); tone(210, 130, 0.09, 0.05); }, click() { tone(1900, 1500, 0.03, 0.06, undefined, 'triangle', 0.001); tone(784, 782, 0.5, 0.03, ac.currentTime + 0.05); }, tick() { tone(900, 700, 0.02, 0.02, undefined, 'triangle', 0.001); }, no() { tone(190, 150, 0.12, 0.05, undefined, 'triangle'); },
+    plug() { tone(120, 60, 0.09, 0.14, undefined, 'square', 0.002); tone(2200, 900, 0.03, 0.05, ac.currentTime + 0.02, 'triangle', 0.001); tone(523, 522, 0.6, 0.03, ac.currentTime + 0.16); }, zap() { for (let i = 0; i < 4; i++) hiss(4200, 2600, 4, 0.03, 0.07, ac.currentTime + i * 0.05 + R() * 0.02, 0.002); }, plate() { const t = ac.currentTime; for (const [f, v] of [[1870, 0.035], [3120, 0.018], [4710, 0.010]]) tone(f, f * 0.998, 0.5, v, t, 'sine', 0.001); }, scrape() { hiss(1400, 900, 1.2, 0.16, 0.035, undefined, 0.03); },
+    snip() { tone(3200, 1800, 0.025, 0.05, undefined, 'triangle', 0.001); tone(2600, 1300, 0.03, 0.05, ac.currentTime + 0.05, 'triangle', 0.001); },
+    drip() { tone(620, 1500, 0.07, 0.1); tone(1250, 900, 0.16, 0.025, ac.currentTime + 0.05); }, bump(k = 1) { tone(110, 55, 0.12, 0.10 * k, undefined, 'sine', 0.003); hiss(500, 250, 0.8, 0.06, 0.04 * k, undefined, 0.003); },
     tap() { tone(520, 380, 0.045, 0.03); },
     drop() { const t = ac.currentTime + 0.24; tone(620, 1500, 0.07, 0.1, t); tone(1250, 900, 0.16, 0.025, t + 0.05); },
     pour(s = 2.3) { hiss(500, 1300, 0.8, s, 0.07, undefined, 0.25); const t = ac.currentTime; for (let i = 0; i < s * 20; i++) blob(t + 0.1 + R() * (s - 0.2), 1.7, 180 + (i / s) * 11); },
@@ -27,6 +37,7 @@ export function createSound() {
   return {
     toggle(v, quiet) { on = v; if (quiet) return; try { if (v) start(); else ac?.suspend(); } catch { /* звука не будет */ } },
     wake() { if (on) try { start(); } catch { /* нет */ } },
+    flow(n, v, p) { if (n && ready()) try { flowing(n, v, p); } catch { /* нет */ } },
     play(n, x) { if (ready()) try { FX[n]?.(x); } catch { /* нет */ } },
     /* s: {filter, run, clog} — забитую губку и молчащий компрессор слышно */
     tick(s) {

@@ -3263,6 +3263,8 @@ export function createCreatures({ scene, groundAt, perches, tankSize, quality = 
     // What a camera needs to frame it: { centre, fwd, up, len } (cm) or null.
     posing: () => !!colony.focus && colony.time < colony.poseTill,
     focusInfo(id, type = 'shrimp') { if (type === 'cat') return cat.mode === 'none' ? null : { centre: cat.focusPoint(), fwd: cat.facing(), up: UP, len: 13 }; const a = animals[type]?.map.get(id); return a ? { centre: a.centre, fwd: a.f0 || a.fwd, up: a.u0 || a.up, len: a.len } : null; },
+    // the empty shell or the dead shrimp that lies nearest to the front pane
+    lying(kind) { let b = null; const l = kind === 'shell' ? colony.shells : colony.all.filter((a) => a.state === 'dead'); for (const a of l) { const p = kind === 'shell' ? a.base : a.pos; if (!b || p.z > b.p.z) b = { p, len: a.len || 2 }; } return b; },
     startle(point, radius) { colony.startle(point, radius); },
     feedAt,
     dispose() { drawer.dispose(); snails.dispose(); fish.dispose(); crumbs.dispose(); leaves.dispose(); cat.dispose(); proxies.dispose(); shadows.dispose(); shared.uNoise.value.dispose(); root.removeFromParent(); },
