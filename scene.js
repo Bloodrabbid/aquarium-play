@@ -483,7 +483,7 @@ function stoneMaterial(kind) {
 function limb(o, pts, r0, r1, seed, segs, rings) {
   const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal'), len = curve.getLength(), fr = curve.computeFrenetFrames(rings, false), base = o.pos.length / 3, c = V3(), d = V3(), rnd = makeRng(seed);
   const knots = []; for (let i = 0; i < 3 + len * 0.12; i++) knots.push([rnd(), rnd() * TAU, 0.2 + rnd() * 0.35]);
-  const flat = 0.72 + rnd() * 0.22, twist = rnd.range(-0.9, 0.9), turns = Math.max(2, Math.round(r0 * 3.2)), hull = [];   // hull: the measured radius around the axis, for sdf()
+  const flat = 0.72 + rnd() * 0.22, twist = rnd.range(-0.9, 0.9), hull = [];   // hull: the measured radius around the axis, for sdf()
   for (let i = 0; i <= rings; i++) {
     const t = i / rings; curve.getPointAt(t, c); let R = lerp(r0, r1, Math.pow(t, 0.8)); R *= 1 + 0.13 * vnoise3(t * len * 0.22, seed, 0); if (i === rings) R *= 0.25; const rad = new Float32Array(segs); hull.push({ c: c.clone(), n: fr.normals[i], b: fr.binormals[i], rad, ang: segs });
     for (let j = 0; j <= segs; j++) {
@@ -494,7 +494,7 @@ function limb(o, pts, r0, r1, seed, segs, rings) {
       for (const kn of knots) { const da = Math.atan2(Math.sin(a - kn[1]), Math.cos(a - kn[1])) * R, ds = (t - kn[0]) * len, q = Math.hypot(da, ds) / (R * 0.75); if (q < 1.6) { k += kn[2] * Math.exp(-q * q * 2.5); cav = Math.max(cav, Math.exp(-q * q * 14)); } }
       d.copy(fr.normals[i]).multiplyScalar(ca).addScaledVector(fr.binormals[i], sa * flat);
       if (j < segs) rad[Math.round(((Math.atan2(sa * flat, ca) / TAU + 1) % 1) * segs) % segs] = d.length() * R * k;
-      o.pos.push(c.x + d.x * R * k, c.y + d.y * R * k, c.z + d.z * R * k); o.wd.push(j / segs * turns, s, clamp(cav), R);
+      o.pos.push(c.x + d.x * R * k, c.y + d.y * R * k, c.z + d.z * R * k); o.wd.push(j / segs, s + seed * 5.3, clamp(cav), R);
     }
   }
   for (let i = 0; i < rings; i++) for (let j = 0; j < segs; j++) { const a = base + i * (segs + 1) + j, b = a + segs + 1; o.idx.push(a, a + 1, b, b, a + 1, b + 1); }
@@ -533,16 +533,20 @@ function buildWood(ctx) {
   const mat = patch(new THREE.MeshStandardMaterial({ roughness: 0.9 }), 'wood', {
     vp: 'attribute vec4 aWood; varying vec4 vWd;', vb: 'vWd = aWood;', fp: 'varying vec4 vWd; vec3 wdG; uniform sampler2D tBark, tBarkN;', uniforms: txs({ tBark: 'bark_c', tBarkN: 'bark_n' }),
     fc: /* glsl */`{
-      vec2 bu = vec2(vWd.x * .25 + .13 * sin(vWd.y * .21), vWd.y * .0625); vec3 bk = texture2D(tBark, bu).rgb, bn = texture2D(tBarkN, bu).xyz * 2. - 1.; float bg = texture2D(tAqN, vAqW.xy * .035 + vAqW.z * .02).r;
-      vec2 u = vec2(vWd.x, vWd.y * .05);
+      // the grain keeps its real size along the whole limb: as the branch thins, fewer tiles go around it (two neighbouring counts are cross-faded)
+      float ln = 6.0 * vWd.w, lv = log2(max(ln, .2) / 8.), l0 = floor(lv), fr = smoothstep(.36, .64, lv - l0), by = vWd.y * .125; vec2 fd = vec2(dFdx(vWd.x), dFdy(vWd.x)), vd = vec2(dFdx(by), dFdy(by)); vec3 bk = vec3(0.); wdG = vec3(0.); vec3 pa = dFdx(vAqW), pb = dFdy(vAqW), pn = cross(pa, pb), qa = cross(pb, pn), qb = cross(pn, pa); float pd = dot(pa, qa) + 1e-9;
+      for (int i = 0; i < 2; i++) { float w = i == 0 ? 1. - fr : fr; if (w < .004) continue; float n = exp2(l0 + float(i)), m = n < .9 ? (vWd.x < .5 ? n : -n) : n; vec2 uv = vec2(n < .9 ? (.5 - abs(vWd.x - .5)) * n + fract((l0 + float(i)) * .37) + vWd.y * .004 : vWd.x * n + fract((l0 + float(i)) * .37), by), gx = vec2(fd.x * m, vd.x), gy = vec2(fd.y * m, vd.y);
+        bk += w * textureGrad(tBark, uv, gx, gy).rgb; vec3 bn = textureGrad(tBarkN, uv, gx, gy).xyz * 2. - 1.; vec2 g = -bn.xy / max(bn.z, .3) * vec2(ln / n, 8.); wdG += w * ((qa * gx.x + qb * gy.x) * g.x + (qa * gx.y + qb * gy.y) * g.y) / pd; }
+      float bg = texture2D(tAqN, vAqW.xy * .035 + vAqW.z * .02).r;
+      vec2 u = vec2(vWd.x * 8., vWd.y * .05);
       float f4 = texture2D(tAqN, u * vec2(2.6, 4.2) + .7).g; float f1 = texture2D(tAqN, u * vec2(.25, 1.)).g, f2 = texture2D(tAqN, u * vec2(.5, 1.6) + .4).b, f3 = texture2D(tAqN, u * vec2(1., 3.) + .2).g, big = texture2D(tAqN, vAqW.xy * .035 + vAqW.z * .02).r;
-      vec2 g1 = texture2D(tAqD, u * vec2(.25, 1.)).xy - .5, g3 = texture2D(tAqD, u * vec2(1., 3.) + .2).xy - .5; vec2 g4 = texture2D(tAqD, u * vec2(2.6, 4.2) + .7).xy - .5; wdG = aqUvSlope(vAqW, bu, -bn.xy / max(bn.z, .3) * vec2(8., 16.));
+      vec2 g1 = texture2D(tAqD, u * vec2(.25, 1.)).xy - .5, g3 = texture2D(tAqD, u * vec2(1., 3.) + .2).xy - .5; vec2 g4 = texture2D(tAqD, u * vec2(2.6, 4.2) + .7).xy - .5;
       vec3 c = mix(vec3(.052, .027, .013), vec3(.235, .128, .062), smoothstep(.25, .75, f1 * .6 + big * .55));
       c = mix(c, vec3(.42, .285, .165), smoothstep(.52, .82, f3 * .55 + f1 * .5) * .5 * (1. - vWd.z));      // worn ridges
       c = mix(c, vec3(.018, .010, .006), smoothstep(.72, .97, f2) * .45);                                    // cracks
       c *= .74 + .52 * smoothstep(.30, .66, f4 * .6 + f3 * .4);                                               // fine grain
       float k1 = texture2D(tAqN, u * vec2(1.25, .8) + .6).b, k2 = texture2D(tAqN, u * vec2(2.7, 1.9) + .15).b; c *= 1. - .72 * smoothstep(.80, .97, k1) - .42 * smoothstep(.82, .98, k2) * (1. - smoothstep(.80, .97, k1)); c *= 1. + .30 * smoothstep(.55, .74, k1) * (1. - smoothstep(.74, .84, k1));   // long splits with worn lips
-      c = mix(c, bk * mix(vec3(.62, .50, .42), vec3(1.05, .98, .90), smoothstep(.25, .75, bg)), .88);
+      c = mix(c, bk * mix(vec3(.55, .44, .37), vec3(1.0, .92, .84), smoothstep(.25, .75, bg)), .92);
       c *= mix(1.10, .13, vWd.z);
       float bf = uAq[13].y * aqWet(vAqW), rim = 1. - abs(dot(normalize(vNormal), normalize(vViewPosition)));  // biofilm: pale fuzz, seen at the outline
       c = mix(c, vec3(.42, .42, .37), bf * (.16 + .55 * rim * rim) * smoothstep(.4, .7, texture2D(tAqN, u * vec2(.5, 2.)).r + .1));
