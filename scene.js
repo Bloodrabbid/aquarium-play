@@ -127,7 +127,8 @@ function tube(pts, r, seg = 8, steps = 40) {
 // 18 centre of the free frame (0..1), vignette, grain | 19 bounce colour of the soil rgb, film
 // 20..23 ripple rings: x, z, start time, strength | 24 shrimp under the macro lens xyz, radius that plants leave free (0 = off)
 // 25 floating bag x, z, radius (0 = none), y of its bottom
-const AQ = new Float32Array(4 * 26);
+// 26 shadows of the lamp: slant of the light x, z, strength (0 = off), height of the box that casts them
+const AQ = new Float32Array(4 * 27);
 const aqSet = (i, x, y, z, w) => { i *= 4; if (x !== undefined) AQ[i] = x; if (y !== undefined) AQ[i + 1] = y; if (z !== undefined) AQ[i + 2] = z; if (w !== undefined) AQ[i + 3] = w; };
 
 // textures shared by reference: uniforms are cloned per material, so clone() returns the same object
@@ -184,15 +185,31 @@ function makeCausticTex(S = 512, seed = 3) {
   }
   return shareTex(dataTex(S, S, d));
 }
+// baked textures from img/: a flat colour until the picture arrives, then the picture
+const TX = {}, TXL = {};
+function tx(name) {
+  if (TX[name]) return TX[name]; const nrm = name.endsWith('_n'), t = shareTex(new THREE.DataTexture(new Uint8Array(nrm ? [128, 128, 255, 255] : { quartz_c: [205, 188, 158, 255], bark_c: [92, 64, 42, 255], walnut_c: [98, 64, 38, 255], plaster_c: [204, 204, 204, 255] }[name] || [70, 62, 54, 255]), 1, 1));
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = nrm ? 4 : 8; t.colorSpace = nrm || name === 'plaster_c' ? THREE.NoColorSpace : THREE.SRGBColorSpace; t.needsUpdate = true; TX[name] = t;
+  TXL[name] = new Promise((ok) => { const im = new Image(); im.onload = () => { t.dispose(); t.isDataTexture = false; t.image = im; t.flipY = true; t.unpackAlignment = 4; t.needsUpdate = true; TXL.fresh?.(); ok(1); }; im.onerror = () => ok(0); im.src = new URL('./img/' + name + '.webp', import.meta.url).href; }); return t;
+}
+const txs = (o) => Object.fromEntries(Object.entries(o).map(([k, n]) => [k, { value: tx(n) }]));
+export function preload(soil = 'quartz') { const l = ['bark', 'foam', 'walnut', 'plaster', ...(soil === 'none' ? [] : [soil])].flatMap((n) => [n + '_c', n + '_n']); l.forEach(tx); return Promise.race([Promise.all(l.map((n) => TXL[n])), new Promise((r) => setTimeout(r, 9000))]); }
 function makeDotTex(S = 64) {
   const d = new Uint8Array(S * S * 4);
   for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const r = Math.hypot(x + 0.5 - S / 2, y + 0.5 - S / 2) / (S / 2), i = (y * S + x) * 4; d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = 255 * Math.pow(clamp(1 - r), 2.2); }
   return dataTex(S, S, d, { repeat: false });
 }
 let texNoise = null, texCaustic = null, texSlope = null;
+// what the lamp sees: heights of everything in the tank, looked at from above along slightly slanted light
+const SHADE = { rt: null, tex: null, cam: null };
+function makeShade(S = 512) {
+  const d = new THREE.DepthTexture(S, S, THREE.UnsignedIntType); d.minFilter = d.magFilter = THREE.NearestFilter; SHADE.rt = new THREE.WebGLRenderTarget(S, S, { depthTexture: d, generateMipmaps: false }); const h = SHADE.out = new THREE.WebGLRenderTarget(S, S, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, generateMipmaps: false }); h.texture.isRenderTargetTexture = false; h.texture.version = 0; SHADE.tex = shareTex(h.texture);   // the flag would make three.js drop it from cloned uniforms; version 0 keeps it from being uploaded
+  SHADE.scene = new THREE.Scene(); SHADE.scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ uniforms: { tD: { value: d } }, depthTest: false, depthWrite: false, vertexShader: 'varying vec2 vU; void main(){ vU = uv; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: 'uniform highp sampler2D tD; varying vec2 vU; void main(){ gl_FragColor = vec4(1. - texture2D(tD, vU).r, 0., 0., 1.); }' }))); SHADE.scene.children[0].frustumCulled = false; SHADE.flat = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1); const c = SHADE.cam = new THREE.Camera(); c.layers.set(3); c.matrixAutoUpdate = false; c.isOrthographicCamera = true;
+}
 
 const AQ_DECL = /* glsl */`
-uniform vec4 uAq[26];
+uniform vec4 uAq[27];
+uniform highp sampler2D tAqS;
 uniform highp sampler3D tAqL;
 uniform sampler2D tAqC;
 uniform sampler2D tAqN;
@@ -228,11 +245,23 @@ float aqWet(vec3 p){ return 1. - smoothstep(uAq[0].z - .05, uAq[0].z + .1, p.y);
 // lamp light at a point of the tank, before shade
 float aqLampAt(vec3 p){
   float x = p.x / uAq[0].x, z = p.z / uAq[0].y, d = max(uAq[0].z - p.y, 0.);
-  return (1. - .1 * x * x - .3 * x * x * x * x) * (1. - .2 * z * z) * (exp(-d * .032) * 1.80 + .26);
+  return (1. - .1 * x * x - .3 * x * x * x * x) * (1. - .2 * z * z) * (exp(-d * .032) * .90 + .11);
 }
 // light, matt film behind the back pane, lit by the lamp: brightest in the middle under the bar
 vec3 aqFilm(vec3 p){ float x = p.x / uAq[0].x, y = clamp((uAq[0].w - p.y) / uAq[0].w, 0., 1.), glow = exp(-x * x * 1.0 - y * y * 2.4); return uAq[10].rgb * uAq[1].x * (vec3(.112, .118, .115) * (1.05 - .35 * y) + vec3(.215, .225, .218) * glow) + uAq[9].rgb * vec3(.20, .205, .20); }
 vec2 aqGrid(vec3 p){ return texture(tAqL, vec3(p.x / (2. * uAq[0].x) + .5, p.y / uAq[0].w, p.z / (2. * uAq[0].y) + .5)).rg; }
+// how much of the lamp reaches a point: the higher the thing that is in the way, the softer the edge
+float aqShade(vec3 p){
+  if (uAq[26].z < .01) return 1.;
+  vec2 k = .5 / (uAq[0].xy + 1. + .5 * uAq[26].w * uAq[26].xy), uv = (p.xz + (p.y - .5 * uAq[26].w) * uAq[26].xy) * k; uv = vec2(uv.x + .5, .5 - uv.y); vec2 cm = vec2(k.x, k.y);
+  float an = fract(52.9829 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))) * 6.2832, c = cos(an), s = sin(an); mat2 R = mat2(c, -s, s, c);
+  float H = uAq[26].w, b = 0., n = 0., base = p.y + .22;
+  for (int i = 0; i < 5; i++) { float a = float(i) * 2.4, r = .25 + .30 * float(i); float h = textureLod(tAqS, uv + R * vec2(cos(a), sin(a)) * r * cm, 0.).r * H; if (h > base) { b += h; n += 1.; } }
+  if (n < .5) return 1.;
+  float w = clamp((b / n - p.y) * .062, .10, 1.5), l = 0.;
+  for (int i = 0; i < 9; i++) { float a = float(i) * 2.4 + 1.1, r = sqrt((float(i) + .5) / 9.) * w; float h = textureLod(tAqS, uv + R * vec2(cos(a), sin(a)) * r * cm, 0.).r * H; l += 1. - smoothstep(base, base + .35, h); }
+  return mix(1., l / 9., uAq[26].z);
+}
 vec3 aqCaustic(vec3 p){
   float t = uAq[1].y; vec2 uv = p.xz * .046 + p.y * vec2(.010, -.006);
   vec3 a = texture2D(tAqC, uv + vec2(t * .0075, t * .0043)).rgb, b = texture2D(tAqC, mat2(.8, -.6, .6, .8) * uv * 1.31 + vec2(-t * .0061, t * .0072)).rgb;
@@ -293,8 +322,9 @@ vec3 aqBump(vec3 vp, vec3 n, float h, float k){           // surface detail from
 let chunksPatched = false;
 function patchChunks() {
   if (!texNoise) { texNoise = makeNoiseTex(); texSlope = makeSlopeTex(texNoise); texCaustic = makeCausticTex(); }
+  if (!SHADE.rt) makeShade();
   if (chunksPatched) return; chunksPatched = true;
-  const C = THREE.ShaderChunk, U = { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope } };
+  const C = THREE.ShaderChunk, U = { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex } };
   for (const k in THREE.ShaderLib) Object.assign(THREE.ShaderLib[k].uniforms, U);
   C.common += AQ_DECL;
   C.fog_pars_vertex = '#ifdef USE_FOG\n varying vec3 vAqW;\n#endif';
@@ -312,8 +342,8 @@ if (AQ_SCREEN) gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy);
     .replace('IncidentLight directLight;', /* glsl */`IncidentLight directLight;
 #ifdef USE_FOG
   float aqIn = aqInside(vAqW); vec2 aqG = aqGrid(vAqW); vec3 aqN = inverseTransformDirection(geometryNormal, viewMatrix);
-  vec3 aqLampC = uAq[10].rgb * uAq[1].x * mix(.10 * exp(-.045 * length(vAqW.xz * vec2(.7, 1.))), aqLampAt(vAqW) * aqG.r, aqIn);
-  if (aqIn > .5) aqLampC *= aqCaustic(vAqW);
+  vec3 aqLampC = uAq[10].rgb * uAq[1].x * mix(.10 * exp(-.045 * length(vAqW.xz * vec2(.7, 1.))), aqLampAt(vAqW) * mix(aqG.r, 1., uAq[26].z * .45), aqIn);
+  float aqSh = aqIn > .5 ? aqShade(vAqW) : 1.; if (aqIn > .5) aqLampC *= aqCaustic(vAqW) * aqSh * 1.75;
 #endif`)
     .replace('getDirectionalLightInfo( directionalLight, directLight );', /* glsl */`getDirectionalLightInfo( directionalLight, directLight );
 #ifdef USE_FOG
@@ -325,7 +355,7 @@ if (AQ_SCREEN) gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy);
 #endif`)
     .replace('vec3 irradiance = getAmbientLightIrradiance( ambientLightColor );', /* glsl */`vec3 irradiance = getAmbientLightIrradiance( ambientLightColor );
 #ifdef USE_FOG
-  irradiance = irradiance * (1. - aqIn) + aqAmbient(aqN, vAqW) * aqIn * 3.14159;
+  irradiance = irradiance * (1. - aqIn) + aqAmbient(aqN, vAqW) * aqIn * 3.14159 * mix(.26, mix(1.12, .66, min(uAq[26].z * 1.2, 1.)), aqSh);
 #endif`);
   // under water the refractive step is small: no dry plastic sheen
   C.lights_fragment_end = /* glsl */`
@@ -374,7 +404,7 @@ function kitMaterial(extra = {}) {
 // a ShaderMaterial that knows the shared numbers
 function aqShader({ vs, fs, uniforms = {}, ...opt }) {
   return new THREE.ShaderMaterial({
-    uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, ...uniforms },
+    uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, ...uniforms },
     vertexShader: AQ_DECL + '\nvarying vec3 vW; varying vec2 vUv;\n' + vs,
     fragmentShader: AQ_DECL + '\nvarying vec3 vW; varying vec2 vUv;\n' + AQ_FUNCS + fs + '\n', ...opt,
   });
@@ -391,32 +421,6 @@ const SOILS = {
 };
 
 // top view of a pile of grains: every pixel belongs to the highest grain above it
-function makeSoilTex(kind, S) {
-  const K = SOILS[kind], r = makeRng(kind.length * 977 + 5), n = K.cells, G = [], pal = K.pal.map((h) => new THREE.Color().setStyle(h, THREE.LinearSRGBColorSpace)), gap = new THREE.Color().setStyle(K.gap, THREE.LinearSRGBColorSpace);
-  for (let L = 0; L < 2; L++) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const g = { x: i + 0.5 + (r() - 0.5) * 0.9 + L * 0.5, y: j + 0.5 + (r() - 0.5) * 0.9 + L * 0.5, z: r() * 0.55 - L * 0.35, R: 0.6 + r() * 0.3, c: pal[Math.floor(Math.pow(r(), 1.25) * pal.length)], l: 0.86 + r() * 0.28, f: [] };
-    const a0 = r() * TAU, nf = 5; for (let k = 0; k < nf; k++) { const a = a0 + (k + r() * 0.7) / nf * TAU, s = 0.9 + r() * 0.9; g.f.push([Math.cos(a) * s, Math.sin(a) * s, 0.72 + r() * 0.25]); }
-    g.f.push([(r() - 0.5) * 0.35, (r() - 0.5) * 0.35, 0.62 + r() * 0.12]);
-    G.push(g);
-  }
-  const col = new Uint8Array(S * S * 4), nor = new Uint8Array(S * S * 4), one = n * n, wrap = (v) => v - n * Math.round(v / n);
-  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-    const u = x / S * n, v = y / S * n, ci = Math.floor(u), cj = Math.floor(v); let best = -9, bg = null, nx = 0, ny = 0;
-    for (let L = 0; L < 2; L++) for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
-      const g = G[L * one + ((cj + dj + n) % n) * n + (ci + di + n) % n], dx = wrap(u - g.x), dy = wrap(v - g.y), q = (dx * dx + dy * dy) / (g.R * g.R); let h, ax, ay;
-      if (q > 1.7) continue;
-      if (K.round > 0.5) { if (q >= 1) continue; const s = Math.sqrt(1 - q); h = g.z + s * g.R; ax = dx / g.R; ay = dy / g.R; }
-      else { h = 9; for (const f of g.f) { const e = f[2] - (dx * f[0] + dy * f[1]) / g.R * 0.8; if (e < h) { h = e; ax = f[0] * 0.75; ay = f[1] * 0.75; } } h = g.z + h * g.R; if (h < g.z - 0.25) continue; }
-      if (h > best) { best = h; bg = g; nx = ax; ny = ay; }
-    }
-    const i = (y * S + x) * 4, ao = clamp((best + 0.12) / 0.75), wob = 0.94 + 0.12 * hash3(x, y, 9);
-    const c = bg ? bg.c : gap, l = bg ? bg.l * wob : 1, t = bg ? smooth(0, 1, ao) : 0;
-    col[i] = 255 * clamp(lerp(gap.r, c.r * l, t)); col[i + 1] = 255 * clamp(lerp(gap.g, c.g * l, t)); col[i + 2] = 255 * clamp(lerp(gap.b, c.b * l, t)); col[i + 3] = 255;
-    const m = Math.hypot(nx, ny, 0.8); nor[i] = 127.5 * (nx / m + 1); nor[i + 1] = 127.5 * (ny / m + 1); nor[i + 2] = 127.5 * (0.8 / m + 1); nor[i + 3] = ao * 255;
-  }
-  const map = dataTex(S, S, col, { srgb: true }), normalMap = dataTex(S, S, nor); map.anisotropy = 12; normalMap.anisotropy = 6;
-  return { map, normalMap };
-}
 
 function weld(g) {                                        // joins equal vertices so that normals are smooth
   const P = g.attributes.position, map = new Map(), pos = [], idx = [];
@@ -451,7 +455,7 @@ function stoneMaterial(kind) {
   const dragon = kind === 'dragon';
   return patch(new THREE.MeshStandardMaterial({ roughness: 0.92 }), 'stone' + kind, {
     vp: 'attribute float aCav; varying float vCav; varying vec3 vLn;', vb: 'vCav = aCav; vLn = objectNormal;',
-    fp: 'varying float vCav; varying vec3 vLn; vec3 stG;',
+    fp: 'varying float vCav; varying vec3 vLn; vec3 stG; uniform sampler2D tStn, tStnN; vec3 stSl(vec3 t){ t = t * 2. - 1.; return vec3(-t.xy / max(t.z, .3), 0.); }', uniforms: txs({ tStn: kind + '_c', tStnN: kind + '_n' }),
     fc: /* glsl */`{
       vec3 w = vAqW, b = abs(vLn); b = pow(b, vec3(4.)); b /= b.x + b.y + b.z;
       vec4 A = texture2D(tAqN, w.zy * .11) * b.x + texture2D(tAqN, w.xz * .11) * b.y + texture2D(tAqN, w.xy * .11) * b.z;
@@ -468,6 +472,8 @@ function stoneMaterial(kind) {
       float vein = smoothstep(.93, .985, A.b) + .7 * smoothstep(.955, .99, B.b); c = mix(c, vec3(.62, .62, .59), clamp(vein, 0., 1.) * .8);   // calcite
       c = mix(c, vec3(.2, .165, .12), smoothstep(.6, .8, B.r) * .35);
       c *= mix(1.1, .2, vCav) * (.68 + .6 * B.g);`}
+      { float s = ${dragon ? '.155' : '.13'}; vec3 T = texture2D(tStn, w.zy * s).rgb * b.x + texture2D(tStn, w.xz * s + .37).rgb * b.y + texture2D(tStn, w.xy * s + .71).rgb * b.z; vec3 X = stSl(texture2D(tStnN, w.zy * s).xyz), Y = stSl(texture2D(tStnN, w.xz * s + .37).xyz), Z = stSl(texture2D(tStnN, w.xy * s + .71).xyz);
+        c = mix(c, T * mix(1.12, .16, vCav) * (.80 + .4 * A.r), .82); stG = vec3(0., X.y, X.x) * b.x + vec3(Y.x, 0., Y.y) * b.y + vec3(Z.x, Z.y, 0.) * b.z; }
       diffuseColor.rgb = c; }` + GROW_FC,
     fn: 'normal = aqTilt(normal, stG, 1.5);',
   });
@@ -521,22 +527,27 @@ function buildWood(ctx) {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(o.pos, 3)); geo.setAttribute('aWood', new THREE.Float32BufferAttribute(o.wd, 4)); geo.setIndex(o.idx); geo.computeVertexNormals();
   const N = geo.attributes.normal, a = V3(), b = V3();
   for (const [bs, rings, sg] of o.seams) for (let i = 0; i <= rings; i++) { const p = bs + i * (sg + 1), q = p + sg; a.fromBufferAttribute(N, p).add(b.fromBufferAttribute(N, q)).normalize(); N.setXYZ(p, a.x, a.y, a.z); N.setXYZ(q, a.x, a.y, a.z); }
+  { // where limbs grow into each other the light does not reach: a soft dark seam instead of a bright line
+    const A = geo.attributes.aWood, PP0 = geo.attributes.position, q = V3(); for (const L of limbs) for (let i = L.v0; i < L.v1; i++) { q.fromBufferAttribute(PP0, i); let d = 9; for (const M of limbs) if (M !== L) for (const [c, R] of M.axis) d = Math.min(d, c.distanceTo(q) - R); if (d < 1.1) A.setZ(i, Math.max(A.getZ(i), 0.85 * (1 - smooth(-0.1, 1.1, d)))); }
+  }
   const mat = patch(new THREE.MeshStandardMaterial({ roughness: 0.9 }), 'wood', {
-    vp: 'attribute vec4 aWood; varying vec4 vWd;', vb: 'vWd = aWood;', fp: 'varying vec4 vWd; vec3 wdG;',
+    vp: 'attribute vec4 aWood; varying vec4 vWd;', vb: 'vWd = aWood;', fp: 'varying vec4 vWd; vec3 wdG; uniform sampler2D tBark, tBarkN;', uniforms: txs({ tBark: 'bark_c', tBarkN: 'bark_n' }),
     fc: /* glsl */`{
+      vec2 bu = vec2(vWd.x * .25 + .13 * sin(vWd.y * .21), vWd.y * .0625); vec3 bk = texture2D(tBark, bu).rgb, bn = texture2D(tBarkN, bu).xyz * 2. - 1.; float bg = texture2D(tAqN, vAqW.xy * .035 + vAqW.z * .02).r;
       vec2 u = vec2(vWd.x, vWd.y * .05);
       float f4 = texture2D(tAqN, u * vec2(2.6, 4.2) + .7).g; float f1 = texture2D(tAqN, u * vec2(.25, 1.)).g, f2 = texture2D(tAqN, u * vec2(.5, 1.6) + .4).b, f3 = texture2D(tAqN, u * vec2(1., 3.) + .2).g, big = texture2D(tAqN, vAqW.xy * .035 + vAqW.z * .02).r;
-      vec2 g1 = texture2D(tAqD, u * vec2(.25, 1.)).xy - .5, g3 = texture2D(tAqD, u * vec2(1., 3.) + .2).xy - .5; vec2 g4 = texture2D(tAqD, u * vec2(2.6, 4.2) + .7).xy - .5; wdG = aqUvSlope(vAqW, vWd.xy, g1 * vec2(.25, .05) * 2.2 + g3 * vec2(1., .15) * 1.0 + g4 * vec2(2.6, .21) * .5);
+      vec2 g1 = texture2D(tAqD, u * vec2(.25, 1.)).xy - .5, g3 = texture2D(tAqD, u * vec2(1., 3.) + .2).xy - .5; vec2 g4 = texture2D(tAqD, u * vec2(2.6, 4.2) + .7).xy - .5; wdG = aqUvSlope(vAqW, bu, -bn.xy / max(bn.z, .3) * vec2(8., 16.));
       vec3 c = mix(vec3(.052, .027, .013), vec3(.235, .128, .062), smoothstep(.25, .75, f1 * .6 + big * .55));
       c = mix(c, vec3(.42, .285, .165), smoothstep(.52, .82, f3 * .55 + f1 * .5) * .5 * (1. - vWd.z));      // worn ridges
       c = mix(c, vec3(.018, .010, .006), smoothstep(.72, .97, f2) * .45);                                    // cracks
       c *= .74 + .52 * smoothstep(.30, .66, f4 * .6 + f3 * .4);                                               // fine grain
       float k1 = texture2D(tAqN, u * vec2(1.25, .8) + .6).b, k2 = texture2D(tAqN, u * vec2(2.7, 1.9) + .15).b; c *= 1. - .72 * smoothstep(.80, .97, k1) - .42 * smoothstep(.82, .98, k2) * (1. - smoothstep(.80, .97, k1)); c *= 1. + .30 * smoothstep(.55, .74, k1) * (1. - smoothstep(.74, .84, k1));   // long splits with worn lips
-      c *= mix(1.05, .16, vWd.z);
+      c = mix(c, bk * mix(vec3(.62, .50, .42), vec3(1.05, .98, .90), smoothstep(.25, .75, bg)), .88);
+      c *= mix(1.10, .13, vWd.z);
       float bf = uAq[13].y * aqWet(vAqW), rim = 1. - abs(dot(normalize(vNormal), normalize(vViewPosition)));  // biofilm: pale fuzz, seen at the outline
       c = mix(c, vec3(.42, .42, .37), bf * (.16 + .55 * rim * rim) * smoothstep(.4, .7, texture2D(tAqN, u * vec2(.5, 2.)).r + .1));
       diffuseColor.rgb = c; }` + GROW_FC,
-    fn: 'normal = aqTilt(normal, wdG, 1.7);',
+    fn: 'normal = aqTilt(normal, wdG, 1.25);',
   });
   const mesh = new THREE.Mesh(geo, mat); mesh.userData = { type: 'wood' };
   // surface samples for moss, perches, shade
@@ -619,13 +630,15 @@ function buildSoil(ctx, kind) {
   const wall = (n, f) => { const o = pos.length / 3, m = 6; for (let j = 0; j <= m; j++) for (let i = 0; i <= n; i++) { const [x, z, u] = f(i / n), h = soilAt(x, z), y = h * (1 - j / m); pos.push(x, y, z); uv.push(u / T + 0.37, y / T + 0.21); sec.push(h - y, 1); } for (let j = 0; j < m; j++) for (let i = 0; i < n; i++) { const a = o + j * (n + 1) + i, b = a + n + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); } };
   wall(nx, (t) => [lerp(-hL, hL, t), hW - 0.02, lerp(-hL, hL, t)]); wall(nz, (t) => [hL - 0.02, lerp(hW, -hW, t), -lerp(hW, -hW, t)]); wall(nz, (t) => [-hL + 0.02, lerp(-hW, hW, t), lerp(-hW, hW, t)]);
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('aSec', new THREE.Float32BufferAttribute(sec, 2)); g.setIndex(idx); g.computeVertexNormals();
-  const tex = ctx.soilTex(kind), mat = patch(new THREE.MeshStandardMaterial({ map: tex.map, normalMap: tex.normalMap, normalScale: new THREE.Vector2(0.8, 0.8), roughness: K.rough }), 'soil', {
-    vp: 'attribute vec2 aSec; varying vec2 vSec;', vb: 'vSec = aSec;', fp: 'varying vec2 vSec; uniform sampler2D tCln;', uniforms: CLEAN.u,
-    fc: /* glsl */`if (vSec.x < -.5 && vAqW.y < .04 + .30 * texture2D(tAqN, vAqW.xz * .63).g * texture2D(tAqN, vAqW.xz * .21).r) discard; if (uAq[24].w > .01) diffuseColor.rgb = mix(diffuseColor.rgb, textureLod(map, vMapUv, 5.).rgb, .6);        // under the macro lens the loose grains carry the detail
+  const mat = patch(new THREE.MeshStandardMaterial({ map: tx(kind + '_c'), normalMap: tx(kind + '_n'), normalScale: new THREE.Vector2(1.15, 1.15), roughness: K.rough }), 'soil', {
+    vp: 'attribute vec2 aSec; varying vec2 vSec;', vb: 'vSec = aSec;', fp: 'varying vec2 vSec; uniform sampler2D tCln; float slW;', uniforms: CLEAN.u,
+    fc: /* glsl */`{ vec3 px = dFdx(vAqW), py = dFdy(vAqW), gn = abs(normalize(cross(px, py))); bool fz = gn.z > gn.x; slW = vSec.x < -.1 ? smoothstep(.82, .55, gn.y) : 0.; vec2 su = (fz ? vAqW.xy : vAqW.zy) * SOILT; vec3 sc = textureGrad(map, su, (fz ? px.xy : px.zy) * SOILT, (fz ? py.xy : py.zy) * SOILT).rgb; diffuseColor.rgb = mix(diffuseColor.rgb, sc, slW); }
+      if (vSec.x < -.5 && vAqW.y < .04 + .30 * texture2D(tAqN, vAqW.xz * .63).g * texture2D(tAqN, vAqW.xz * .21).r) discard; diffuseColor.rgb *= 1.12 * mix(vec3(1.), vec3(1.10, 1.0, .84), smoothstep(.12, .45, dot(diffuseColor.rgb, vec3(.33))));
       { vec2 q = vAqW.xz; float n = texture2D(tAqN, q * .023).r, n2 = texture2D(tAqN, q * .11 + .5).r;
       diffuseColor.rgb *= (.78 + .44 * n) * vSec.y;
-      if (vSec.x < 0.) { float mu = uAq[13].z * (1. - texture2D(tCln, q / (2. * uAq[0].xy) + .5).r); float m = smoothstep(1.02 - mu * .8, 1.25 - mu * .55, n2 + n * .45 + .12 * texture2D(tAqN, q * .8).g); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.085, .052, .024) * (.7 + .6 * texture2D(tAqN, q * .6).g), m * .8); }
-      else { float dp = vSec.x + (n2 - .5) * .5; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.333))) * vec3(1.05, 1., .9), .15) * mix(1.12, .24, smoothstep(.0, 2.6, dp)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.05, .075, .02), smoothstep(.1, .9, uAq[8].w) * (1. - smoothstep(.3, 1.5, dp)) * .6); } }`,
+      if (vSec.x < 0.) { float mu = uAq[13].z * (1. - texture2D(tCln, q / (2. * uAq[0].xy) + .5).r); float m = smoothstep(1.02 - mu * .8, 1.25 - mu * .55, n2 + n * .45 + .12 * texture2D(tAqN, q * .8).g); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.085, .052, .024) * (.7 + .6 * texture2D(tAqN, q * .6).g), m * .8 * smoothstep(.01, .10, mu)); }
+      else { float dp = vSec.x + (n2 - .5) * .5; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.333))) * vec3(1.05, 1., .9), .15) * mix(1.12, .24, smoothstep(.0, 2.6, dp)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.05, .075, .02), smoothstep(.1, .9, uAq[8].w) * (1. - smoothstep(.3, 1.5, dp)) * .6); } }`.replaceAll('SOILT', (1 / T).toFixed(5)),
+    fn: 'normal = normalize(mix(normal, nonPerturbedNormal, slW));',
   });
   const mesh = new THREE.Mesh(g, mat); mesh.userData = { type: 'soil', contact() { const a = g.attributes.aSec, p = g.attributes.position; for (let i = 0; i < (nx + 1) * (nz + 1); i++) a.setY(i, contact(p.getX(i), p.getZ(i))); a.needsUpdate = true; } }; let turn = 0;
   mesh.userData.reshape = (all) => { const p = g.attributes.position, a = g.attributes.aSec, top = (nx + 1) * (nz + 1); for (let i = 0; i < top; i++) { const h = soilAt(p.getX(i), p.getZ(i)); p.setY(i, h); a.setX(i, h < 0.07 ? -3 : -1); } let o = top; for (const n of [nx, nz, nz]) { for (let i = 0; i <= n; i++) { const h = soilAt(p.getX(o + i), p.getZ(o + i)); for (let j = 0; j <= 6; j++) { const q = o + j * (n + 1) + i, y = h * (1 - j / 6); p.setY(q, y); a.setX(q, h - y); } } o += 7 * (n + 1); } p.needsUpdate = a.needsUpdate = true; g.computeVertexNormals(); if (all || ++turn % 3 === 0) { const A = grains.instanceMatrix.array; for (let i = 0; i < N; i++) { const h = soilAt(A[i * 16 + 12], A[i * 16 + 14]); A[i * 16 + 13] = h < 0.12 ? -60 : h + lift[i]; } grains.instanceMatrix.needsUpdate = true; } };
@@ -794,8 +807,8 @@ function buildStems(ctx) {
   // whorls of forked needles (hornwort family). Shape for the mirrors: only every eighth whorl, its stalk reaches to the next one
   const shapeW = (half) => {
     const q = makeRng(ctx.seed + 9), W = triBuf(); stalk(W, half);
-    for (let i = 0; i < 9; i++) {
-      const a = i / 9 * TAU + q.range(-0.14, 0.14), L = q.range(0.85, 1.12), c = Math.cos(a), s = Math.sin(a), w = 0.022, on = (f, e = 0) => { const d = L * f, k = o * f + e; return [c * d - s * k, up * f + Math.abs(e) * 0.4, s * d + c * k]; }, up = q.range(0.14, 0.34), o = q.range(-0.1, 0.1);
+    const nd = high ? 13 : 9; for (let i = 0; i < nd; i++) {
+      const a = i / nd * TAU + q.range(-0.14, 0.14), L = q.range(0.78, 1.12), c = Math.cos(a), s = Math.sin(a), w = 0.027, on = (f, e = 0) => { const d = L * f, k = o * f + e; return [c * d - s * k, up * f + Math.abs(e) * 0.4, s * d + c * k]; }, up = q.range(0.14, 0.34), o = q.range(-0.1, 0.1);
       // the needle is a line from the axis; aU.y widens it towards the viewer in the shader. The fork grows out of that line
       W.tri(on(0.02), on(0.02), on(1), 0.1, 0.1, 1, [0, 1, 0], [w, 1, w, -1, 1, 0]); W.tri(on(0.42), on(0.56), on(0.96, i % 2 ? 0.21 : -0.21), 0.45, 0.55, 1, [0, 1, 0], [0.42, 0, 0.56, 0, 1, 0]);
     }
@@ -805,16 +818,16 @@ function buildStems(ctx) {
   // small opposite leaves, each pair turned by 90 degrees (rotala family).
   // Each half of a leaf is one folded card; its outline and veins are cut in the fragment shader
   const shapeF = (half) => { const F = triBuf(); stalk(F, half);
-    for (const s of [-1, 1]) for (const e of [-1, 1]) { const n = [s * 0.25, 1, e * -0.35], q = (d, y, w) => [s * d, y, e * w], A = q(0.02, 0.01, 0), B = q(1.06, 0.13, 0), C = q(1.02, 0.18, 0.27), D = q(0.04, 0.12, 0.27); F.tri(A, B, C, 0.2, 0.8, 0.9, n, [0, 0, 1, 0, 1, 1]); F.tri(A, C, D, 0.2, 0.9, 0.35, n, [0, 0, 1, 1, 0, 1]); } return F.done(); };
-  const spots = { W: [], F: [] }; let place = (key, n, x0, x1, z0, z1, h0, h1) => { for (let i = 0; i < n; i++) { let x, z, tr = 0; do { x = lerp(x0, x1, r()) * hL; z = lerp(z0, z1, r()) * hW; } while (spots[key].some((p) => Math.hypot(p.x - x, p.z - z) < 1.15 * k) && tr++ < 20); spots[key].push({ x, z, h: r.range(h0, h1) * lvl, i: i / n }); } }, m = high ? 1 : 0.55;
+    const M = high ? 4 : 2; for (const s of [-1, 1]) for (const e of [-1, 1]) for (let i = 0; i < M; i++) { const t0 = i / M, t1 = (i + 1) / M, y = (t) => 0.03 + 0.42 * t - 0.40 * t * t, q = (t, v) => [s * (0.02 + 1.05 * t), y(t) + v * 0.085 * (1 - 0.5 * t), e * v * 0.34], n = (t) => [s * (0.40 * t - 0.15), 1, e * -0.32], A = q(t0, 0), B = q(t1, 0), C = q(t1, 1), D = q(t0, 1), c = (t) => 0.2 + 0.65 * t; F.tri(A, B, C, c(t0), c(t1), c(t1) + 0.08, n((t0 + t1) / 2), [t0, 0, t1, 0, t1, 1]); F.tri(A, C, D, c(t0), c(t1) + 0.08, c(t0) + 0.08, n((t0 + t1) / 2), [t0, 0, t1, 1, t0, 1]); } return F.done(); };
+  const spots = { W: [], F: [] }; let place = (key, n, x0, x1, z0, z1, h0, h1) => { for (let i = 0; i < n; i++) { let x, z, tr = 0; do { x = lerp(x0, x1, r()) * hL; z = lerp(z0, z1, r()) * hW; } while (spots[key].some((p) => Math.hypot(p.x - x, p.z - z) < 0.82 * k) && tr++ < 20); spots[key].push({ x, z, h: r.range(h0, h1) * lvl, i: i / n }); } }, m = high ? 1 : 0.55;
   const bush = ctx.bush || 'sides', P0 = place; if (bush === 'left') place = (q, n, a, b, ...o) => P0(q, n, -b, -a, ...o); else if (bush === 'back') place = (q, n, a, b, c, d, ...o) => P0(q, n, a > 0 ? -0.75 : a, a > 0 ? 0.92 : b, a > 0 ? -0.93 : c, a > 0 ? -0.62 : d, ...o);
-  if (ctx.beds && ctx.beds.length) { const B = ctx.beds, nb = B.length; B.forEach(([u, w], b) => { const key = b % 2 ? 'F' : 'W', n = Math.max(3, Math.round((key === 'W' ? 26 : 44) * m / Math.max(3, nb / 2))), h0 = lerp(0.98, 0.34, smooth(-0.7, 0.75, w)); for (let i = 0; i < n; i++) { let x, z, tr = 0; do { const a = r() * TAU, q = Math.sqrt(r()) * (1.5 + 0.10 * n) * k; x = clamp(u * hL + Math.cos(a) * q * 1.3, -hL + 0.7, hL - 0.7); z = clamp(w * hW + Math.sin(a) * q, -hW + 0.7, hW - 0.7); } while (spots[key].some((p) => Math.hypot(p.x - x, p.z - z) < 1.0 * k) && tr++ < 16); spots[key].push({ x, z, h: h0 * r.range(0.78, 1.12) * lvl, i: i / n }); } }); } else { place('W', Math.round(17 * m), 0.38, 0.95, -0.92, -0.40, 0.78, 1.10); place('W', Math.round(4 * m), -0.98, -0.88, -0.25, 0.1, 0.45, 0.8); place('W', Math.round(4 * m), -0.62, -0.42, -0.95, -0.8, 0.7, 0.95);
-  place('F', Math.round(27 * m), -0.52, 0.26, -0.95, -0.52, 0.52, 0.96); place('F', Math.round(12 * m), 0.66, 0.96, -0.30, 0.06, 0.26, 0.52); place('F', Math.round(5 * m), -0.97, -0.84, -0.1, 0.3, 0.22, 0.4); }
+  if (ctx.beds && ctx.beds.length) { const B = ctx.beds, nb = B.length; B.forEach(([u, w], b) => { const key = b % 2 ? 'F' : 'W', n = Math.max(3, Math.round((key === 'W' ? 40 : 72) * m / Math.max(3, nb / 2))), h0 = lerp(0.98, 0.34, smooth(-0.7, 0.75, w)); for (let i = 0; i < n; i++) { let x, z, tr = 0; do { const a = r() * TAU, q = Math.sqrt(r()) * (1.4 + 0.065 * n) * k; x = clamp(u * hL + Math.cos(a) * q * 1.3, -hL + 0.7, hL - 0.7); z = clamp(w * hW + Math.sin(a) * q, -hW + 0.7, hW - 0.7); } while (spots[key].some((p) => Math.hypot(p.x - x, p.z - z) < 0.72 * k) && tr++ < 16); spots[key].push({ x, z, h: h0 * r.range(0.78, 1.12) * lvl, i: i / n }); } }); } else { place('W', Math.round(27 * m), 0.40, 0.95, -0.94, -0.44, 0.78, 1.12); place('W', Math.round(7 * m), -0.98, -0.87, -0.28, 0.12, 0.45, 0.8); place('W', Math.round(8 * m), -0.64, -0.42, -0.95, -0.78, 0.7, 0.98);
+  place('F', Math.round(48 * m), -0.50, 0.26, -0.95, -0.54, 0.50, 0.98); place('F', Math.round(22 * m), 0.66, 0.96, -0.34, 0.06, 0.24, 0.54); place('F', Math.round(9 * m), -0.97, -0.84, -0.1, 0.32, 0.2, 0.4); }
   const nodes = { W: [], F: [] }, pts = [];
   for (const key of ['W', 'F']) {
-    const step = key === 'W' ? 0.60 : 0.68;
+    const step = key === 'W' ? 0.46 : 0.74;
     for (const s of spots[key]) {
-      const y = soilAt(s.x, s.z) - 0.4, lean = r() * TAU, lm = r.range(0.1, 0.75), ph = r() * TAU, sr = r(), rot = r() * TAU, hMax = s.h / 0.94, n = Math.ceil(hMax * 1.42 / step), sc = (key === 'W' ? r.range(1.4, 1.8) : r.range(1.05, 1.5)) * ks;
+      const y = soilAt(s.x, s.z) - 0.4, lean = r() * TAU, lm = r.range(0.1, 0.75), ph = r() * TAU, sr = r(), rot = r() * TAU, hMax = s.h / 0.94, n = Math.ceil(hMax * 1.42 / step), sc = (key === 'W' ? r.range(1.3, 1.75) : r.range(1.35, 1.95)) * ks;
       for (let i = 1; i <= n; i++) nodes[key].push({ i, a: [s.x, y, s.z, hMax], b: [(i + (r() - 0.5) * 0.24) * step, key === 'W' ? r() * TAU : rot + i * PI / 2 + r.range(-0.2, 0.2), r(), ph], c: [Math.cos(lean) * lm - s.x / hL * 0.25, Math.sin(lean) * lm + 0.25, sc * r.range(0.88, 1.12), sr * 0.98] });
       pts.push({ x: s.x, z: s.z, y, h: hMax, r: sr, lx: Math.cos(lean) * lm - s.x / hL * 0.25, lz: Math.sin(lean) * lm + 0.25, reach: sc, w: key === 'W' ? 1.0 : 0.85 });
     }
@@ -837,7 +850,7 @@ function buildStems(ctx) {
       const gs = l.map((q) => q[0]); grow.push((g) => { let a = 0, b = gs.length; while (a < b) { const m = (a + b) >> 1; gs[m] < g + 0.002 ? (a = m + 1) : (b = m); } mesh.geometry.instanceCount = a; });
     }
   };
-  mk('W', shapeW, 0.60, 0.062, 'vec3(.012, .034, .010)', 'vec3(.105, .205, .045)', 'vec3(.165, .225, .050)', '.16'); mk('F', shapeF, 0.68, 0.062, 'vec3(.026, .050, .011)', 'vec3(.190, .235, .050)', 'vec3(.330, .240, .095)', '.36');
+  mk('W', shapeW, 0.46, 0.060, 'vec3(.012, .034, .010)', 'vec3(.105, .205, .045)', 'vec3(.165, .225, .050)', '.16'); mk('F', shapeF, 0.74, 0.070, 'vec3(.026, .050, .011)', 'vec3(.190, .235, .050)', 'vec3(.330, .240, .095)', '.36');
   return { meshes, pts, grow: (g) => grow.forEach((f) => f(g)) };
 }
 
@@ -1164,22 +1177,23 @@ function clearMaterial(tint = 'vec3(.80,.90,.88)', base = 0.05) {
 // suction cup that holds things on a pane; normal along +z before mtx
 const cup = (G, m) => { G.add(new THREE.SphereGeometry(0.85, 16, 5, 0, TAU, 0, PI * 0.35), 0x1a1c1e, 0.35, 0, m.clone().multiply(at(0, 0, -0.45, PI / 2))); G.add(cyl(0.22, 0.26, 0.8, 10), 0x1a1c1e, 0.4, 0, m.clone().multiply(at(0, 0, 0.6, PI / 2))); };
 
+foamMaterial.u = { uClog: { value: 0 } };
 function foamMaterial() {                                   // open-cell foam: dark pits, soft edge, browner as it clogs
   return patch(new THREE.MeshStandardMaterial({ roughness: 1 }), 'foam', {
-    vp: 'varying vec3 vLp; uniform float uClog;', vb: 'vLp = position;', fp: 'varying vec3 vLp; uniform float uClog; vec2 fmU, fmV;', uniforms: foamMaterial.u,
-    fc: /* glsl */`{ float a = atan(vLp.z, vLp.x) * .42; float n = texture2D(tAqN, vec2(a, vLp.y * .16)).g, n2 = texture2D(tAqN, vec2(a * 2.3, vLp.y * .37) + .3).g, n3 = texture2D(tAqN, vec2(a * .4, vLp.y * .05)).r; fmU = vec2(a * 2.3, vLp.y * .37); fmV = texture2D(tAqD, fmU + .3).xy - .5; float pit = smoothstep(.42, .60, n2 * .6 + n * .4);
-      vec3 c = mix(vec3(.006), vec3(.040, .043, .047), pit); c = mix(c, vec3(.085, .056, .027) * (.4 + .8 * pit), uClog * smoothstep(.75 - uClog * .6, 1.05 - uClog * .5, n3 + .25)); diffuseColor.rgb = c; }`,
-    fn: 'normal = aqTilt(normal, aqUvSlope(vAqW, fmU, fmV), 1.6);',
+    vp: 'varying vec3 vLp; uniform float uClog;', vb: 'vLp = position;', fp: 'varying vec3 vLp; uniform float uClog; uniform sampler2D tFoam, tFoamN; vec2 fmU; vec2 fmS;', uniforms: Object.assign(foamMaterial.u, txs({ tFoam: 'foam_c', tFoamN: 'foam_n' })),
+    fc: /* glsl */`{ float a = atan(vLp.z, vLp.x) / 6.2832; fmU = vec2(a * 7., vLp.y * .46); vec2 dx = dFdx(fmU), dy = dFdy(fmU); if (abs(dx.x) > .5) dx.x -= sign(dx.x) * 7.; if (abs(dy.x) > .5) dy.x -= sign(dy.x) * 7.;
+      vec3 t = textureGrad(tFoam, fmU, dx, dy).rgb, nn = textureGrad(tFoamN, fmU, dx, dy).xyz * 2. - 1.; fmS = -nn.xy / max(nn.z, .3); float n3 = texture2D(tAqN, vec2(a * 2.4, vLp.y * .05)).r;
+      vec3 c = t * 2.1; c = mix(c, vec3(.125, .082, .042) * (.25 + 3.2 * t.g), uClog * smoothstep(.75 - uClog * .6, 1.05 - uClog * .5, n3 + .25)); diffuseColor.rgb = c; }`,
+    fn: '{ float a = atan(vLp.z, vLp.x); vec3 tg = vec3(-sin(a), 0., cos(a)); normal = aqTilt(normal, tg * fmS.x + vec3(0., fmS.y, 0.), 1.4); }',
   });
 }
-foamMaterial.u = { uClog: { value: 0 } };
 
 function buildFilter(ctx, shared) {
   const { hL, hW, H, k, soilAt } = ctx, out = {};
   { // sponge filter in the back left corner: weighted foot, foam body, short lift tube, air line over the rim
     const g = new THREE.Group(), x = -0.80 * hL, z = -0.52 * hW, y = soilAt(x, z) - 0.25, r = 2.35 * k, h = 5.4 * k, tubeTop = Math.min(y + h + 6.2 * k, H * 0.62);
     const prof = []; for (let i = 0; i <= 26; i++) { const t = i / 26, e = Math.min(1, Math.min(t, 1 - t) * 9), rib = 0.955 + 0.045 * Math.cos(t * TAU * 6); prof.push(new THREE.Vector2(r * (0.72 + 0.28 * Math.sqrt(e)) * rib, 0.7 * k + t * h)); } prof.unshift(new THREE.Vector2(0.4, 0.7 * k)); prof.push(new THREE.Vector2(0.4, 0.7 * k + h));
-    const foam = new THREE.Mesh(new THREE.LatheGeometry(prof, 36), foamMaterial()); g.add(foam);
+    const foam = new THREE.Mesh(new THREE.LatheGeometry(prof, 36), foamMaterial()); foam.userData = { type: 'filter' }; g.add(foam);
     const G = new Geo(); G.add(cyl(r * 0.92, r * 1.02, 0.7 * k, 32), 0x101113, 0.5, 0, at(0, 0.35 * k, 0)); G.add(cyl(0.75 * k, 0.95 * k, 0.8 * k, 20), 0x141517, 0.45, 0, at(0, h + 1.0 * k, 0)); G.add(new THREE.TorusGeometry(0.62 * k, 0.09 * k, 8, 24), 0x15171a, 0.4, 0, at(0, tubeTop - y, 0, PI / 2)); g.add(new THREE.Mesh(G.build(), shared.kit));
     const lift = tubeTop - y - (h + 1.2 * k), C = shared.clear; g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.6 * k, 0.6 * k, lift, 20, 1, true).translate(0, h + 1.2 * k + lift / 2, 0), C));
     g.add(new THREE.Mesh(tube([V3(0.5 * k, h + 1.1 * k, 0), V3(1.0 * k, h + 2.2 * k, -0.4), V3(0.9 * k, H * 0.55 - y, -hW * 0.40), V3(0.2 * k, H - 1.5 - y, -hW - z + 0.45), V3(0, H + 0.75 - y, -hW - z - 0.1), V3(-0.2, H - 0.8 - y, -hW - z - 0.9), V3(-1, H * 0.35 - y, -hW - z - 1.2), V3(-3, -y - 1, -hW - z - 1.5)], 0.24, 8, 60), C));
@@ -1371,16 +1385,17 @@ vec3 lampSpill(vec3 p, vec3 n){                           // light that leaves t
   vec3 s = vec3(0.); float ly = uAq[0].w + 3.6; for (int i = 0; i < 3; i++) { vec3 d = vec3((float(i) - 1.) * uAq[0].x * .75, ly, 0.) - p; float r2 = dot(d, d); s += max(dot(n, d) / sqrt(r2), 0.) / (r2 + 60.) * (.22 + .78 * smoothstep(-14., 10., ly - p.y)) ; }
   vec3 q = abs(p - vec3(0., uAq[0].w * .5, 0.)) - vec3(uAq[0].x + .5, uAq[0].w * .5, uAq[0].y + .5); float d = length(max(q, 0.));
   return uAq[10].rgb * uAq[1].x * (s * 62. * vec3(1., .98, .92) + vec3(.10, .15, .14) * exp(-d * .085)); }
+uniform sampler2D tWal, tWalN, tPla, tPlaN;
 vec3 walnut(vec3 p, vec3 n){
-  vec2 q = abs(n.y) > .6 ? p.xz * vec2(1., 1.) + vec2(3., 71.) : abs(n.z) > .6 ? p.xy + vec2(0., 23.) : p.zy + vec2(60., 11.);
-  float w = texture2D(tAqN, q * vec2(.0032, .0095)).r, w2 = texture2D(tAqN, q * vec2(.011, .034) + .3).r, v = q.y * .55 + w * 15. + w2 * 1.6; float band = .5 + .5 * sin(v * 1.15), line = pow(.5 + .5 * sin(v * 5.2 + w2 * 5.), 4.);   // cathedral figure
-  float fine = texture2D(tAqN, q * vec2(.021, .27) + .1).g, pore = texture2D(tAqN, q * vec2(.055, .78)).g; vec3 c = mix(vec3(.052, .024, .012), vec3(.185, .096, .049), clamp(band * .46 + fine * .50 + .02, 0., 1.)); c *= (1. - .30 * line) * (1. - .38 * smoothstep(.56, .74, pore)); return c * 1.35; }
+  vec2 q = abs(n.y) > .6 ? p.xz * vec2(1., 1.) + vec2(3., 71.) : abs(n.z) > .6 ? p.xy + vec2(0., 23.) : p.zy + vec2(60., 11.); vec2 u = q.yx * vec2(1. / 34., 1. / 62.);   // grain runs along the board
+  vec3 c = texture2D(tWal, u).rgb * .72 + texture2D(tWal, u * vec2(.43, .37) + .31).rgb * .28; float b = texture2D(tAqN, q * .006).r; return c * (.95 + .50 * b) * vec3(1.02, .93, .86); }
+vec3 walnutN(vec3 p, vec3 n){ vec2 q = abs(n.y) > .6 ? p.xz + vec2(3., 71.) : abs(n.z) > .6 ? p.xy + vec2(0., 23.) : p.zy + vec2(60., 11.); vec3 t = texture2D(tWalN, q.yx * vec2(1. / 34., 1. / 62.)).xyz * 2. - 1.; vec2 g = t.yx * .9; return normalize(n + (abs(n.y) > .6 ? vec3(g.x, 0., g.y) : abs(n.z) > .6 ? vec3(g, 0.) : vec3(0., g.y, g.x))); }
 `;
-const roomShader = (fs, opt = {}) => aqShader({ vs: 'varying vec3 vN; void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }', fs: 'varying vec3 vN;\n' + ROOM_GL + fs, ...opt, uniforms: { uRoom, uChest, ...(opt.uniforms || {}) } });
+const roomShader = (fs, opt = {}) => aqShader({ vs: 'varying vec3 vN; void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }', fs: 'varying vec3 vN;\n' + ROOM_GL + fs, ...opt, uniforms: { uRoom, uChest, ...txs({ tWal: 'walnut_c', tWalN: 'walnut_n', tPla: 'plaster_c', tPlaN: 'plaster_n' }), ...(opt.uniforms || {}) } });
 
 function chestMaterial(fade) {                              // fade: the sharp copy melts into the blurred room towards the wall
   return roomShader(/* glsl */`void main(){
-    vec3 p = vW, n = normalize(vN), rd = normalize(p - uAq[8].xyz); vec3 c = walnut(p, n); float f = texture2D(tAqN, p.xz * vec2(.02, .5) + p.y * .4).g;
+    vec3 p = vW, n0 = normalize(vN), n = n0, rd = normalize(p - uAq[8].xyz); vec3 c = walnut(p, n0); n = walnutN(p, n0); float f = texture2D(tAqN, p.xz * vec2(.02, .5) + p.y * .4).g;
     if (n.z > .6) { // two drawers: shadow gaps
       float y = p.y + 1.1, mid = (uChest.x + uChest.y) * .5; float g = min(min(abs(y + 3.4), abs(y + 27.)), min(min(abs(p.x - mid), abs(p.x - uChest.x - 2.6)), abs(uChest.y - 2.6 - p.x))); float in_ = step(-49., y) * step(y, -3.3); g = min(g, abs(y + 49.)); c *= mix(1., .10, (1. - smoothstep(.10, .26, g)) * step(-49.2, y) * step(y, -3.2) * step(uChest.x + 2.3, p.x) * step(p.x, uChest.y - 2.3)); }
     vec3 q = abs(p - vec3(0., 0., 0.)) - vec3(uAq[0].x + .9, 0., uAq[0].y + .9); float d = length(max(vec2(q.x, q.z), 0.)); float ao = n.y > .5 ? mix(.12, 1., smoothstep(-.1, 2.6, d) * .6 + .4 * smoothstep(0., 9., d)) : 1.; ao *= n.z > .6 ? mix(.5, 1., smoothstep(-.6, -4., p.y + 1.1)) : 1.;
@@ -1420,8 +1435,8 @@ function buildRoom(roomScene, shared) {
   const wallMat = roomShader(/* glsl */`void main(){
     vec3 p = vW, n = normalize(vN); vec2 q = abs(n.z) > .5 ? p.xy : p.zy;
     float a = texture2D(tAqN, q * .0065).r, b = texture2D(tAqN, q * vec2(.021, .026) + .3).g, c = texture2D(tAqN, q * .07).g, dx = texture2D(tAqN, (q + vec2(.5, 0.)) * vec2(.021, .026) + .3).g - b, dx2 = texture2D(tAqN, (q + vec2(.25, 0.)) * .07).g - c;
-    float night = uAq[9].w; vec3 alb = mix(vec3(.775, .418, .262), vec3(.73, .385, .238), a); alb *= .965 + .05 * b + .03 * c; alb = mix(alb, vec3(.225, .150, .188), night * .85);
-    vec3 L = roomAmb(p, n) + roomDirect(p, n) * (1. + (dx * .50 + dx2 * .22)); L *= 1. + (dx * .20 + dx2 * .1); L += lampSpill(p, n) * (1. + dx * .30 + dx2 * .15);
+    float night = uAq[9].w; vec2 pq = q / 46.; vec3 pn = texture2D(tPlaN, pq).xyz * 2. - 1.; float pv = texture2D(tPla, pq).r; vec3 nn = normalize(n + (abs(n.z) > .5 ? vec3(pn.xy, 0.) : vec3(0., pn.y, pn.x)) * .55); vec3 alb = mix(vec3(.775, .418, .262), vec3(.70, .365, .228), a) * (.30 + .86 * pv); dx *= .25; dx2 *= .25; alb = mix(alb, vec3(.225, .150, .188), night * .85);
+    vec3 L = roomAmb(p, nn) + roomDirect(p, nn) * (1. + (dx * .50 + dx2 * .22)); L *= 1. + (dx * .20 + dx2 * .1); L += lampSpill(p, nn);
     L *= 1. - .30 * smoothstep(30., 130., length(p.xy - vec2(-8., 26.)));
     vec3 q3 = p; float cs = (1. - smoothstep(0., 12., -1.1 - p.y)) * step(uChest.x, p.x) * step(p.x, uChest.y); if (p.y < -1.1) L *= mix(1., .35, step(uChest.x, p.x) * step(p.x, uChest.y)); else L *= mix(1., .82, exp(-(p.y + 1.1) * .22) * step(uChest.x - 2., p.x) * step(p.x, uChest.y + 2.));
     gl_FragColor = vec4(alb * L, 1.); }`, { side: THREE.DoubleSide });
@@ -1443,13 +1458,26 @@ function buildRoom(roomScene, shared) {
     all.add(new THREE.Mesh(chestGeometry(x0, x1, zw + 1, zf, fy), chestMat));
     const G = new Geo(), white = 0xd9d6cf; G.add(rbox(500, 7, 1.6, 0.4), white, 0.55, 0, at(0, fy + 3.5, zw + 0.8));
     const kn = name === 'printer' ? 0.5 : 0.5; for (const s of [-1, 1]) for (const y of [-13, -36]) if (y - 4 > fy + 10) G.add(new THREE.SphereGeometry(1.0, 16, 10), 0xa9824c, 0.32, 0.9, at(lerp(x0, x1, 0.5 + s * 0.25), y, zf + 0.7));
-    if (name === 'window') windowParts(G, zw); if (name === 'radiator') radiatorParts(G, x1 + 3, zw, fy); if (name === 'printer') printerParts(G, ctx.hL + 27, zw + 21, -1.1);
+    if (name === 'chest') shelfParts(G, zw, Math.max(30, ctx.hL + 12)); if (name === 'window') windowParts(G, zw); if (name === 'radiator') radiatorParts(G, x1 + 3, zw, fy); if (name === 'printer') printerParts(G, ctx.hL + 27, zw + 21, -1.1);
     place.add(new THREE.Mesh(G.build(), trim));
     if (name === 'window') { outMat = outsideMaterial(shared); const o = new THREE.Mesh(new THREE.PlaneGeometry(80, 95), outMat); o.position.set(-25, 51.5, zw - 10.5); place.add(o); }
     return { x0, x1, zf, zw, fy };
   };
   let outMat = null;
   return { setPlace, group: all };
+}
+
+// a small shelf over the chest: books, a jar of food, a pothos that hangs down
+function shelfParts(G, zw, cx) {
+  const r = makeRng(12), y = 50, z = zw + 7.5, w = 50, book = (x, h, d, t, c, lean = 0) => { G.add(rbox(t, h, d, 0.35), c, 0.75, 0, at(x, y + 1.1 + h / 2, z - 6.4 + d / 2 + 0.6, 0, 0, lean)); G.add(rbox(t * 0.78, h - 0.7, d - 0.3, 0.1), 0xe9e2d2, 0.9, 0, at(x, y + 1.15 + h / 2, z - 6.7 + d / 2 + 0.6, 0, 0, lean)); for (const q of [0.22, 0.8]) G.add(rbox(t * 1.02, 0.35, 0.2, 0.05), 0xd8c08a, 0.5, 0.3, at(x - Math.sin(lean) * (q - 0.5) * h, y + 1.1 + h * q, z - 6.4 + d + 0.6, 0, 0, lean)); };
+  G.add(rbox(w, 2.0, 14, 0.4), 0x6d4a2f, 0.55, 0, at(cx, y, z)); for (const s of [-1, 1]) { G.add(rbox(1.2, 9, 1.4, 0.3), 0x26221f, 0.4, 0.8, at(cx + s * (w / 2 - 6), y - 4.6, zw + 1)); G.add(rbox(1.2, 1.2, 11, 0.3), 0x26221f, 0.4, 0.8, at(cx + s * (w / 2 - 6), y - 1.6, zw + 6)); }
+  let x = cx - w / 2 + 4; for (const [h, t, c] of [[21, 3.2, 0x2d5a63], [18.5, 2.4, 0xb5492f], [22.5, 3.8, 0xe2d3ae], [19.5, 2.0, 0x39452f], [20.5, 3.0, 0x7a2f35], [17, 2.6, 0xc99a3c]]) { book(x + t / 2, h, 11 + r() * 2, t, c, h === 17 ? 0.16 : 0); x += t + 0.25 + (h === 20.5 ? 1.6 : 0); }
+  { const jx = cx + 0.5; G.add(cyl(3.0, 3.0, 7.2, 28), 0xc9572e, 0.35, 0, at(jx, y + 4.6, z)); G.add(cyl(3.25, 3.25, 1.7, 28), 0xf1ede4, 0.45, 0, at(jx, y + 9.0, z)); G.add(cyl(3.03, 3.03, 3.4, 28, true), 0xf3e9d2, 0.6, 0, at(jx, y + 4.4, z)); }
+  const px = cx + w / 2 - 10, pot = [[0, 0], [4.0, 0], [5.4, 8.6], [5.9, 9.2], [5.9, 10.2], [5.2, 10.2], [4.9, 8.8], [0, 8.6]].map((q) => new THREE.Vector2(...q)); G.add(new THREE.LatheGeometry(pot, 30), 0xe4ded2, 0.55, 0, at(px, y + 1, z)); G.add(cyl(4.9, 4.9, 0.4, 24), 0x2b1f17, 1, 0, at(px, y + 10.0, z));
+  const heart = (() => { const s = new THREE.Shape(); s.moveTo(0, 0); s.bezierCurveTo(1.5, -0.9, 3.0, 0.5, 2.2, 2.4); s.bezierCurveTo(1.7, 3.7, 0.6, 4.6, 0, 5.6); s.bezierCurveTo(-0.6, 4.6, -1.7, 3.7, -2.2, 2.4); s.bezierCurveTo(-3.0, 0.5, -1.5, -0.9, 0, 0); return () => { const g = new THREE.ShapeGeometry(s, 7), P = g.attributes.position; for (let i = 0; i < P.count; i++) { const X = P.getX(i), Y = P.getY(i); P.setZ(i, -0.10 * X * X * 0.35 + 0.22 * Math.abs(X) - 0.03 * Y * Y); } g.computeVertexNormals(); return g; }; })(), greens = [0x3f7a2e, 0x55923a, 0x2f6427, 0x6fa646, 0x86b85a];
+  const leaf = (p, a, dn, s) => { const m = new THREE.Matrix4().compose(p, new THREE.Quaternion().setFromEuler(new THREE.Euler(dn, a, 0, 'YXZ')), V3(s, s, s)), c = greens[Math.floor(r() * greens.length)]; G.add(heart(), c, 0.42, 0, m); G.add(heart().scale(-1, 1, 1), c, 0.42, 0, m); };
+  for (let i = 0; i < 20; i++) { const a = r() * TAU, q = r.range(1.5, 7), p = V3(px + Math.cos(a) * q * 1.1, y + 11.5 + r() * 6 - q * 0.35, z + Math.sin(a) * q * 0.75 + 1); G.add(tube([V3(px, y + 10, z), V3((px + p.x) / 2, y + 14.5, (z + p.z) / 2), p.clone()], 0.14, 5, 8), 0x7d9a4c, 0.6); leaf(p, Math.atan2(p.x - px, p.z - z + 2), 2.1 + r() * 0.5, r.range(0.8, 1.15)); }
+  for (const [dx, len, sw] of [[-4.5, 19, -1.6], [2.5, 27, 2.4], [5.8, 14, 3.4]]) { const pts = [V3(px + dx * 0.4, y + 10, z + 2), V3(px + dx * 0.9, y + 8.5, z + 7.2)]; for (let i = 1; i <= 6; i++) pts.push(V3(px + dx + sw * Math.sin(i * 0.9) + r() * 0.8, y + 6 - len * i / 6, z + 7.6 - 0.35 * i + r() * 0.6)); const c = new THREE.CatmullRomCurve3(pts); G.add(tube(pts, 0.17, 5, 40), 0x7d9a4c, 0.6); const n = Math.round(len / 2.4); for (let i = 1; i <= n; i++) { const p = c.getPointAt(0.12 + 0.88 * i / n), s = i % 2 ? 1 : -1; p.x += s * 0.5; leaf(p, s * r.range(0.5, 1.0), 2.55 + r() * 0.4, lerp(1.05, 0.5, i / n) * r.range(0.9, 1.1)); } }
 }
 
 function windowParts(G, zw) {                               // PVC window in a deep reveal, two leaves
@@ -1904,10 +1932,9 @@ export function createScene(canvas, opts = {}) {
   const shared = { kit: keep(kitMaterial()), rubber: keep(kitMaterial({ side: THREE.DoubleSide })), kitRoom: keep(kitMaterial()), clear: keep(clearMaterial()), hose: keep(clearMaterial('vec3(.70,.86,.84)', 0.16)), dot: makeDotTex(), tRoom: { value: null }, uPx: { value: 1000 }, scrData, scrTex, mirL: new Mirror(high ? 448 : 192), mirR: new Mirror(high ? 448 : 192), mirT: new Mirror(high ? 384 : 224) };
   shared.drop = keep(aqShader({ transparent: true, vs: 'varying vec3 vN; void main(){ vUv = uv; vec4 q = vec4(position, 1.); vec3 n = normal;\n#ifdef USE_INSTANCING\n q = instanceMatrix * q;\n#endif\n vec4 w = modelMatrix * q; vW = w.xyz; vN = n; gl_Position = projectionMatrix * viewMatrix * w; }', fs: `varying vec3 vN; void main(){ vec3 N = normalize(vN), V = normalize(uAq[8].xyz - vW); float c = max(dot(N, V), 0.); vec3 L = uAq[10].rgb * uAq[1].x * .8 + uAq[17].rgb * .9; vec3 col = L * (vec3(.7, .86, .86) * (.10 + .9 * pow(1. - c, 2.)) + pow(max(dot(N, normalize(vec3(-.3, .8, .5))), 0.), 40.) * 1.6 + smoothstep(.3, 1., -N.y) * .35); gl_FragColor = vec4(col, .35 + .6 * pow(1. - c, 1.5) + .3 * smoothstep(.9, 1., c)); ${OUT} }` }));
   const dblur = new DepthBlur(), blur = new RoomLayer(shared, dblur); scene.add(blur.back); let lens = null, probe = null, pr = 0, lensMode = high ? 4 : 0, lensOk = false;   // lensMode: MSAA samples of the macro lens, −1 = lens off
-  const phone = buildPhone(scene); const room = buildRoom(roomScene, shared), chestM = chestMaterial(true); let chest = null, roomInfo = null;
+  const phone = buildPhone(scene); const room = buildRoom(roomScene, shared), chestM = chestMaterial(true); let knobs = null, chest = null, roomInfo = null;
   const bucket = buildBucket(shared); scene.add(bucket.grp);
   const tankG = new THREE.Group(), fxG = new THREE.Group(), creatureG = new THREE.Group(); scene.add(tankG, fxG, creatureG);
-  const soilCache = {}, soilTex = (k) => soilCache[k] || (soilCache[k] = makeSoilTex(k, high ? 768 : 384));
 
   const solids = new Solids(), softF = new SoftField(); let softKey = ''; const vial = new Vial(shared), siphon = buildSiphon(shared); scene.add(siphon.grp); let solidKey = '';
 
@@ -1921,7 +1948,7 @@ export function createScene(canvas, opts = {}) {
     fx.clear(); pieces = null; if (T) { disposeTree(tankG); tankG.clear(); }
     const { L, H, W: Wd, soil, soilDepth } = S.tank, hL = L / 2, hW = Wd / 2, k = clamp(Math.min(L / 41, H / 34, Wd / 25), 0.6, 1.35), dp = soil === 'none' ? 0 : Math.max(0.6, soilDepth || 3);
     const field = dp && S.hard.hmap ? makeField(S.hard.hmap, hL, hW) : null, slope = S.hard.slope || 'back', soilAt = field ? (x, z) => Math.max(0.02, field.at(x, z)) : (x, z) => { if (!dp) return 0.02; const u = x / hL, v = clamp(z / hW, -1, 1), s = smooth(-1, 1, v); if (slope !== 'back') { const e = fbm3(x * 0.13, 3.3, z * 0.13, 3) * 0.55 * Math.min(1, dp / 3), base = slope === 'flat' ? dp * 0.98 : slope === 'mid' ? dp * (0.68 + 1.0 * Math.exp(-((u / 0.48) ** 2) - (((v + 0.2) / 0.7) ** 2))) : dp * lerp(0.62, 1.62, smooth(-0.9, 0.9, slope === 'left' ? -u : u)) * lerp(1.10, 0.90, s); return Math.max(0.3, base + e); } return Math.max(0.3, dp * lerp(1.30, 0.78, s) + dp * 0.34 * Math.exp(-(((u + 0.1) / 0.55) ** 2) - (((v + 0.25) / 0.6) ** 2)) + dp * 0.16 * Math.exp(-(((u - 0.75) / 0.35) ** 2) - (((v + 0.7) / 0.5) ** 2)) + fbm3(x * 0.13, 3.3, z * 0.13, 3) * 0.55 * Math.min(1, dp / 3)); };
-    ctx = { id: (ctx ? ctx.id : 0) + 1, L, H, W: Wd, hL, hW, k, high, seed, bush: S.hard.bush, field, beds: S.hard.beds, ties: S.hard.ties, woodT: S.hard.woodT, stoneT: S.hard.stoneT, caveT: S.hard.caveT, soilAt, groundAt: soilAt, soilTex, stones: [], stonePts: [], wood: null, bub: { x: -0.8 * hL, z: -0.52 * hW }, pearls: [] };
+    ctx = { id: (ctx ? ctx.id : 0) + 1, L, H, W: Wd, hL, hW, k, high, seed, bush: S.hard.bush, field, beds: S.hard.beds, ties: S.hard.ties, woodT: S.hard.woodT, stoneT: S.hard.stoneT, caveT: S.hard.caveT, soilAt, groundAt: soilAt, stones: [], stonePts: [], wood: null, bub: { x: -0.8 * hL, z: -0.52 * hW }, pearls: [] };
     T = { items: {} }; const add = (o, mir = true) => { tankG.add(o); if (mir) o.traverse((q) => { if (q.isMesh && q.material.visible !== false && !q.material.transparent) q.layers.enable(1); }); return o; };
     shared.mirL.set(-hL, H * 0.45, 0, 1, 0, 0, Wd, H); shared.mirR.set(hL, H * 0.45, 0, -1, 0, 0, Wd, H);
     T.glass = buildGlass(ctx, shared); tankG.add(T.glass.grp); T.top = buildLidLamp(ctx, shared); tankG.add(T.top.grp);
@@ -2028,7 +2055,7 @@ export function createScene(canvas, opts = {}) {
     const key = [t.L, t.H, t.W, t.soil, t.soilDepth, S.hard.wood, S.hard.stone, S.hard.cave, S.hard.slope, S.hard.bush, S.hard.hv, JSON.stringify([S.hard.woodT, S.hard.stoneT, S.hard.caveT])].join(), gk = JSON.stringify([S.hard.beds, S.hard.ties]), ik = JSON.stringify(S.hard.items || []); if (arr.on && ctx && key + arr.key0 === buildKey) { if (ik !== (arr.keyA || arr.key0)) { arr.keyA = ik; rebuildDecor(); } } else if (key + ik !== buildKey) { buildKey = key + ik; arr.key0 = ik; arr.keyA = ''; build(); greenKey = gk; if (view) { const o = { ...orb }, h = { ...hand }; goView(view, true); Object.assign(orb, o); Object.assign(hand, h); } }
     if (gk !== greenKey) { greenKey = gk; rebuildGreen(); }
     BG.value.fromArray(BGS[S.hard.bg] || BGS.none); LEAF.uEat.value = S.hard.leafEat || 0;
-    const pk = [S.place, S.time.winter, ctx.id].join(); if (pk !== placeKey) { placeKey = pk; roomInfo = room.setPlace(S.place, ctx); uRoom.value.w = S.time.winter ? 1 : 0; if (chest) { chest.geometry.dispose(); scene.remove(chest); } chest = new THREE.Mesh(chestGeometry(roomInfo.x0, roomInfo.x1, roomInfo.zw + 1, roomInfo.zf, roomInfo.fy), chestM); chest.renderOrder = -950; scene.add(chest); bucket.grp.position.set(S.place === 'printer' ? 8 : 10, roomInfo.fy, roomInfo.zf + 30); roomDirty = true; if (view === 'bucket') goView(view, true); }
+    const pk = [S.place, S.time.winter, ctx.id].join(); if (pk !== placeKey) { placeKey = pk; roomInfo = room.setPlace(S.place, ctx); uRoom.value.w = S.time.winter ? 1 : 0; if (chest) { chest.geometry.dispose(); scene.remove(chest); } chest = new THREE.Mesh(chestGeometry(roomInfo.x0, roomInfo.x1, roomInfo.zw + 1, roomInfo.zf, roomInfo.fy), chestM); chest.renderOrder = -950; scene.add(chest); { if (knobs) { scene.remove(knobs); knobs.geometry.dispose(); } const G = new Geo(), I = roomInfo; for (const u of [-1, 1]) for (const y of [-14, -37]) if (y - 6 > I.fy + 10) { const x = lerp(I.x0, I.x1, 0.5 + u * 0.25); for (const q of [-1, 1]) G.add(cyl(0.42, 0.5, 2.2, 12), 0xb08a4e, 0.34, 0.95, at(x + q * 5.2, y, I.zf - 0.1, PI / 2)); G.add(cyl(0.48, 0.48, 14.5, 16), 0xb08a4e, 0.30, 0.95, at(x, y, I.zf + 1.0, 0, 0, PI / 2)); } knobs = new THREE.Mesh(G.build(), shared.kit); knobs.renderOrder = -940; scene.add(knobs); } bucket.grp.position.set(S.place === 'printer' ? 8 : 10, roomInfo.fy, roomInfo.zf + 30); roomDirty = true; if (view === 'bucket') goView(view, true); }
     const lv = clamp(t.water) * (t.H - 2); if (W.pouring) W.levelTo = lv; else if (!W.levelHold || Math.abs(lv - W.lastLv) > 0.01) { W.levelTarget = lv; W.levelHold = false; } W.lastLv = lv; if (W.first) W.level = lv;
     gearSolids(); softPlants(); const g = S.gear, f = g.filter; T.filter.sponge.grp.visible = f === 'sponge'; T.filter.internal.grp.visible = f === 'internal'; T.heater.grp.visible = g.heater; T.thermo.mesh.visible = g.thermometer; T.thermo.u.value = S.water.temp; lidCat(); if (instant) { W.catLeft = -1; W.lidO = lidWanted() && cat !== 'lid' ? 1 : 0; lidMove(0); } T.bag.set(S.bag, cat, S.place); siphon.mulmChanged(S.growth.mulm); if (instant && !S.siphon.on) siphon.hide(); vial.set(S.vial, instant || !W.vialSeen); W.vialSeen = true; T.top.lamp.visible = g.lamp; foamMaterial.u.uClog.value = g.clog;
     const bub = f === 'sponge' ? T.filter.sponge.bub : T.filter.internal.bub; ctx.bub = { x: bub[0], z: bub[1], y: bub[2] };
@@ -2036,7 +2063,7 @@ export function createScene(canvas, opts = {}) {
     if (W.scraped && S.growth.algae < (W.algaeBefore ?? 9) - 0.02) { W.scraped = false; scrData.fill(0); scrTex.needsUpdate = true; } if (!W.scraped) W.algaeBefore = S.growth.algae;
     bucket.grp.visible = S.bucket.visible; bucket.set(S.bucket.litres, S.bucket.cloudy, S.bucket.steam); { const st = T.bag.stage + S.bag.visible; T.bag.grp.visible = S.bag.visible; if (st !== W.bagStage) { W.bagStage = st; T.bag.tick(time, W.first ? lv : W.levelTarget, 0, camera); if (view === 'bag') goView('bag', instant); } }
     phone.show(!!S.scale, ctx); seatCat(); if (!!S.scale !== W.scaleWas) { W.scaleWas = !!S.scale; if (view === 'room') goView('room', instant); } if (cat !== catWas) { catWas = cat; if (view === 'room') goView('room', instant); }
-    creatures.update(cat === S.cat ? S : { ...S, cat }); creatureG.traverse((o) => { if (o.isMesh || o.isPoints) { if (!probe && o.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender) probe = o; if (o.material && o.material.isShaderMaterial && !o.material.uniforms.uAq) Object.assign(o.material.uniforms, { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope } }); } });
+    creatures.update(cat === S.cat ? S : { ...S, cat }); creatureG.traverse((o) => { if (o.isMesh || o.isPoints) { if (!probe && o.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender) probe = o; if (o.material && o.material.isShaderMaterial && !o.material.uniforms.uAq) Object.assign(o.material.uniforms, { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex } }); } });
     if (W.first) { settle(1e3); W.first = false; }
   }
 
@@ -2239,6 +2266,16 @@ export function createScene(canvas, opts = {}) {
   }
   const freeRect = () => ({ x: AQ[72], y: AQ[73], w: Math.max(0.2, (viewW - frameNow.left - frameNow.right) / viewW), h: Math.max(0.2, (viewH - frameNow.top - frameNow.bottom) / viewH) });
   function drawVial() { if (!vial.mesh.visible) return; renderer.autoClear = false; renderer.render(vial.scene, dblur.cam); renderer.autoClear = true; }
+  TXL.fresh = () => { roomDirty = true; };
+  let shKey = null; const shOff = [];
+  function castShade() {                                    // the lamp's view of the tank: one small depth picture
+    const c = SHADE.cam, H = ctx.H + 2, sx = 0.16, sz = 0.30, X = ctx.hL + 1 + H * sx / 2, Z = ctx.hW + 1 + H * sz / 2; aqSet(26, sx, sz, W.lamp > 0.02 ? 0.86 : 0, H);
+    c.projectionMatrix.set(1 / X, sx / X, 0, -H * sx / 2 / X, 0, -sz / Z, -1 / Z, H * sz / 2 / Z, 0, -2 / H, 0, 1, 0, 0, 0, 1); c.projectionMatrixInverse.copy(c.projectionMatrix).invert(); c.matrixWorld.identity(); c.matrixWorldInverse.identity();
+    const keep8 = [AQ[32], AQ[33], AQ[34]]; bind(c, 512, 512, 0); aqSet(8, 0, ctx.H + 40, 26); const q = AQ[96 + 3]; AQ[99] = 0; tankG.traverse((o) => { if (o.isMesh) { const on = casts(o); if (on) o.layers.enable(3); else o.layers.disable(3); } }); const mossN = T.moss.mesh.count; T.moss.mesh.count = Math.min(mossN, 700);
+    renderer.setRenderTarget(SHADE.rt); renderer.clear(); renderer.render(scene, c); renderer.setRenderTarget(SHADE.out); renderer.render(SHADE.scene, SHADE.flat); renderer.setRenderTarget(null); T.moss.mesh.count = mossN; AQ[99] = q; AQ[32] = keep8[0]; AQ[33] = keep8[1]; AQ[34] = keep8[2]; void shOff;
+  }
+  const CASTS = new Set(['wood', 'stone', 'cave', 'decor', 'plant', 'leaf', 'filter', 'heater']);
+  const casts = (o) => { let u = o, t = null; while (u && u !== tankG) { t ||= u.userData.type; u = u.parent; } return CASTS.has(t) && !(o.material.transparent && !o.material.depthWrite); };
   const camKey = () => `${camera.fov.toFixed(3)},${camera.zoom.toFixed(3)},${camera.view.offsetX.toFixed(1)},${camera.view.offsetY.toFixed(1)}`;
   const lastPos = V3(); let mirWait = 0;
   function draw(dt) {
@@ -2254,6 +2291,7 @@ export function createScene(canvas, opts = {}) {
       for (let i = 0; i < n; i++) { const m = ms[mirI++ % 3]; if (!m.aim(camera.position)) continue; bind(m.cam, m.rt.width, m.rt.height, 0); renderer.setRenderTarget(m.rt); renderer.setClearColor(clearC, 1); renderer.clear(); renderer.render(scene, m.cam); }
       renderer.setRenderTarget(null); T.top.grp.visible = creatureG.visible = blur.back.visible = true; T.moss.mesh.count = mossN; T.anubias.mesh.count = anN;
     }
+    if (view !== 'bucket' && view !== 'stir' && (shadeKey !== shKey || (frame % (high ? 3 : 8) === 0 && W.lamp > 0.05))) { shKey = shadeKey; castShade(); }
     const zb = smooth(1.4, 6, zm.z) * 0.30 * (1 - macro), lensOn = (macro > 0.02 || zb > 0.02 || soft > 0.02) && lensMode >= 0; bind(camera, size.x, size.y, lensOn ? 2 : 1); T.water.surface.renderOrder = camera.position.y < W.level ? 2 : 10; T.water.surface.visible = W.level > 0.3; T.water.shafts.visible = T.water.particles.visible = W.level > 1;
     vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (!lensOn) { renderer.render(scene, camera); drawVial(); return; }
     if (!lens) lens = new MacroLens(dblur, lensMode); lens.size(size.x, size.y); if (probe) probe.onBeforeRender(renderer, scene, camera);   // creatures read the lens from this call
@@ -2320,10 +2358,10 @@ export function createScene(canvas, opts = {}) {
     if (!same) { const k = Math.min(1, 700 / Math.max(w, h)) * (high ? 1 : 0.7); blur.size(Math.max(2, Math.round(w * k)), Math.max(2, Math.round(h * k))); roomDirty = true; if (view) setCam1(viewSpec(view)); }
     if (view && ctx && frame > 0) draw(0);
   }
-  function dispose() { bench.dispose(); fx.clear(); if (creatures) creatures.dispose(); for (const s of [scene, roomScene]) { disposeTree(s); s.clear(); } bucket.dispose(); blur.dispose(); if (lens) lens.dispose(); dblur.dispose(); vial.dispose(); CLEAN.tex.dispose(); env.dispose(); for (const k of ['mirL', 'mirR', 'mirT', 'dot', 'scrTex']) shared[k].dispose(); for (const k of ['kit', 'rubber', 'kitRoom', 'clear', 'hose', 'drop']) shared[k].dispose(); for (const k in soilCache) { soilCache[k].map.dispose(); soilCache[k].normalMap.dispose(); } LG.tex.dispose(); texNoise.dispose(); texSlope.dispose(); texCaustic.dispose(); renderer.dispose(); }
+  function dispose() { bench.dispose(); fx.clear(); if (creatures) creatures.dispose(); for (const s of [scene, roomScene]) { disposeTree(s); s.clear(); } bucket.dispose(); blur.dispose(); if (lens) lens.dispose(); dblur.dispose(); vial.dispose(); CLEAN.tex.dispose(); env.dispose(); for (const k of ['mirL', 'mirR', 'mirT', 'dot', 'scrTex']) shared[k].dispose(); for (const k of ['kit', 'rubber', 'kitRoom', 'clear', 'hose', 'drop']) shared[k].dispose(); LG.tex.dispose(); texNoise.dispose(); texSlope.dispose(); texCaustic.dispose(); renderer.dispose(); }
 
   return {
-    three: { scene, camera, renderer }, debug: { look(p, w, pitch = 0.2, yaw = -0.4) { foc.id = 'look' + w + p.x; foc.type = 'spot'; foc.spot = { p, w, pitch, yaw }; foc.staged = null; foc.ok = false; goView('close', true); }, shared, AQ, W, step, soft: softF, PUSH, creatures: () => creatures, frame: () => ({ view, ...frameNow, fov: camera.fov, pitch: camN.pitch, foc, zm }), march, S: () => S }, update, setView(name, instant) { if (!ctx) update({}); if (name !== 'close') release(); goView(name, instant); }, focus, arrange, bench: benchApi, zoomBy, panBy, zoom: () => (view === 'close' ? foc.z : zm.to.z), stir: (a) => { W.stir = clamp(W.stir + a, 0, 3); }, zoomReset: () => zoomReset(false), setFrame, effect: (n, p) => { if (!ctx) update({}); return fx.run(n, p); },
+    three: { scene, camera, renderer }, debug: { SHADE, look(p, w, pitch = 0.2, yaw = -0.4) { foc.id = 'look' + w + p.x; foc.type = 'spot'; foc.spot = { p, w, pitch, yaw }; foc.staged = null; foc.ok = false; goView('close', true); }, shared, AQ, W, step, soft: softF, PUSH, creatures: () => creatures, frame: () => ({ view, ...frameNow, fov: camera.fov, pitch: camN.pitch, foc, zm }), march, S: () => S }, update, setView(name, instant) { if (!ctx) update({}); if (name !== 'close') release(); goView(name, instant); }, focus, arrange, bench: benchApi, zoomBy, panBy, zoom: () => (view === 'close' ? foc.z : zm.to.z), stir: (a) => { W.stir = clamp(W.stir + a, 0, 3); }, zoomReset: () => zoomReset(false), setFrame, effect: (n, p) => { if (!ctx) update({}); return fx.run(n, p); },
     groundAt: (x, z) => (ctx ? ctx.groundAt(x, z) : 0), perches, sdf: solids.fn, soft: softF.fn, pushers: PUSH.in, pick, siphonAt, orbit(dx, dy) { orb.tx = clamp(orb.tx - dx * 0.0045, -0.436, 0.436); orb.ty = clamp(orb.ty + dy * 0.003, -0.12, 0.35); }, handOrbit, handZoom, handy, tick, resize, dispose,
   };
 }

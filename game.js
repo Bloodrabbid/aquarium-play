@@ -450,9 +450,9 @@ async function boot() {
   const bar = (p, t) => { $('#boot i').style.setProperty('--w', p + '%'); if (t) $('#bootTxt').textContent = t; }; bar(12);
   snd.toggle(!!opts.sound, true); title(); $('#logo').hidden = false; initCloud();
   try {
-    const { createScene } = await import('./scene.js'); bar(60, 'Сажаю растения'); await new Promise((r) => setTimeout(r, 30));
+    const { createScene, preload } = await import('./scene.js'); bar(60, 'Сажаю растения'); await new Promise((r) => setTimeout(r, 30));
     const cv = $('#c'), rm = matchMedia('(prefers-reduced-motion: reduce)').matches, low = (navigator.hardwareConcurrency || 4) <= 2 || /quality=low/.test(location.search);
-    scene = await createScene(cv, { quality: low ? 'low' : 'high', reducedMotion: rm, seed: 7 }); let dprK = 1; const fit = () => { const r = $('#stage').getBoundingClientRect(); scene.resize(Math.round(r.width), Math.round(r.height), Math.min(devicePixelRatio || 1, 2) * dprK); frame(); }; fit(); new ResizeObserver(fit).observe($('#stage'));
+    await preload?.(store.get('save')?.cfg?.soil || 'quartz'); scene = await createScene(cv, { quality: low ? 'low' : 'high', reducedMotion: rm, seed: 7 }); let dprK = 1; const fit = () => { const r = $('#stage').getBoundingClientRect(); scene.resize(Math.round(r.width), Math.round(r.height), Math.min(devicePixelRatio || 1, 2) * dprK); frame(); }; fit(); new ResizeObserver(fit).observe($('#stage'));
     window.__scene = scene; paint(); cam(viewName, true); hud(); bar(100); let last = performance.now(), n = 0, sum = 0; const loop = (t) => { const raw = t - last, dt = Math.min(0.05, raw / 1000); last = t;
       if (!document.hidden) { scene.tick(dt); if (!busy && raw < 400) { sum += raw; if (++n >= 50) { const avg = sum / n; n = sum = 0; if (avg > 27 && dprK > 0.55) { dprK *= 0.82; fit(); } } } } // не хватает кадров — чуть снижаем чёткость
       if (!window.__stop) requestAnimationFrame(loop); }; scene.tick(0.016); requestAnimationFrame(loop); $('#boot').classList.add('off');
