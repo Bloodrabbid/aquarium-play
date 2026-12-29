@@ -2381,6 +2381,7 @@ export function createScene(canvas, opts = {}) {
     // room backdrop, only when needed
     const moved = keepPos.distanceToSquared(camera.position) > 0.0009 || Math.abs(keepQ.dot(camera.quaternion)) < 0.9999999 || keepF !== camKey();
     let drewRoom = false; if (roomDirty || (moved && (macro < 0.5 || frame % 6 === 0))) { drewRoom = true; bind(camera, blur.a.width, blur.a.height, 0); blur.run(renderer, roomScene, camera, dist); keepPos.copy(camera.position); keepQ.copy(camera.quaternion); keepF = camKey(); roomDirty = false; }
+    { const away = (view === 'bucket' || view === 'stir') && viewT > 0.9; if (tankG.visible === away) { tankG.visible = !away; } }    // looking down into the bucket: the grains must not shine past the chest
     // mirrors take turns; still picture: one every 8 frames, in the dark every 30, a moving camera: one per frame
     const fast = lastPos.distanceToSquared(camera.position) > 0.02; lastPos.copy(camera.position);
     mirWait--;      // room and mirror share a frame only when the mirror has waited for long (a moving camera in 'high' does not wait)

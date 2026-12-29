@@ -59,8 +59,8 @@ export function env(G, h = G.h) {
   const d = dateAt(G, h), md = (d.getMonth() + 1) * 100 + d.getDate();
   const heating = md >= 1005 || md < 505, t = hod(h), daySin = sin(((t - 9) / 24) * 2 * PI);
   const out = byMonth(OUT_T, d) + 4 * dayNoise(G, h, 11) + 4 * daySin;
-  const outMean = byMonth(OUT_T, d) + 4 * dayNoise(G, h, 11);
-  let room = heating ? 23 + 0.9 * dayNoise(G, h, 12) + 0.5 * daySin : clamp(outMean + 6, 17.5, 31.5) + 0.8 * daySin;
+  const outMean = byMonth(OUT_T, d) + 4 * dayNoise(G, h, 11), slow = byMonth(OUT_T, d) + 5.4 * (0.22 * dayNoise(G, h, 11) + 0.3 * dayNoise(G, h - 24, 11) + 0.28 * dayNoise(G, h - 48, 11) + 0.2 * dayNoise(G, h - 72, 11)); // стены прогреваются и остывают дня три
+  let room = heating ? 23 + 0.9 * dayNoise(G, h, 12) + 0.5 * daySin : clamp(slow + 6, 17.5, 31.5) + 0.8 * daySin;
   room -= coldBy(G, h);
   const rh = heating ? clamp(0.29 + 0.05 * dayNoise(G, h, 13), 0.2, 0.45) : 0.62 + 0.1 * dayNoise(G, h, 13);
   const decl = 23.4 * sin((2 * PI * ((d.getMonth() * 30.4 + d.getDate()) - 80)) / 365), half = 6 + 1.7 * (decl / 23.4) * 1.0;
@@ -73,7 +73,7 @@ export function env(G, h = G.h) {
   const printing = p === 'printer' && hash(G.seed, floor((h + 10) / 24), 16) < 0.4;
   if (printing) local += 0.6;
   const power = !G.sched.some((e) => e.t === 'power' && h >= e.h && h < e.h + e.d) && !(G.trip && h < G.trip);
-  const on0 = 13, lampOn = power && G.cfg.lamp && (t >= on0 && t < on0 + G.set.lightH || t + 24 < on0 + G.set.lightH);
+  const on0 = G.set.lightH < 6 ? 19 - G.set.lightH : 13, lampOn = power && G.cfg.lamp && (t >= on0 && t < on0 + G.set.lightH || t + 24 < on0 + G.set.lightH);
   return { date: d, t, out, room, local, rh, sun, sunUp, clear, heating, printing, power, lampOn, winter: outMean < 0 };
 }
 
@@ -259,7 +259,8 @@ export function step(G) {
   const capF = cfg.filter === 'none' ? 0.02 : 90, capS = 55 * S;
   let ra = (b.af * wa + b.as * (flow > 0 ? 1 : 0.6)) * SA * fT * fp * fk * fo * cl * dt; ra = min(ra, w.tan * V1 * 0.5);
   let rn = (b.nf * wa + b.ns * (flow > 0 ? 1 : 0.6)) * SN * fT * min(1, fp * 1.3) * fo2 * cl * dt; rn = min(rn, w.no2 * V1 * 0.5);
-  const grow = (x, mu, sat, cap) => max(0.002, x * exp((mu * sat * (1 - x / cap) - 0.014 * Q(2, T, 24) - 1.2 * (1 - cl)) * dt));
+  const vary = 0.80 + 0.42 * hash(G.seed, 1103); // бактерии у всех приживаются с разной скоростью
+  const grow = (x, mu, sat, cap) => max(0.002, x * exp((mu * vary * sat * (1 - x / cap) - 0.014 * Q(2, T, 24) - 1.2 * (1 - cl)) * dt));
   const sa = SA * fT * fp * fk * fo * cl, sn = SN * fT * min(1, fp * 1.3) * fo2 * cl;
   b.af = grow(b.af, 0.66 * wa, sa, capF); b.as = grow(b.as, 0.6, sa, capS); b.nf = grow(b.nf, 0.58 * wa, sn, capF); b.ns = grow(b.ns, 0.54, sn, capS);
   if (G.offH > 8) { const k = G.offH > 24 ? 1 : 0.4; b.af *= 1 - 0.035 * k; b.nf *= 1 - 0.045 * k; } // без тока воды бактерии в губке голодают и задыхаются, но не сразу
@@ -513,9 +514,9 @@ export function lifeEvents(G) { // после каждого часа: что с
   if (G.sea?.Tm) for (const k in G.sea.Tm) { const m = G.sea.Tm[k]; m[0] = min(m[0], G.w.T); m[1] = max(m[1], G.w.T); }
   const out = [], h = G.h, d = dayNo(G), t = hod(h), e = G.sched.find((x) => x.t === 'power' && x.h === h);
   if (e && G.V > 1) { const life = G.stat.stocked != null; if (life && G.flags.batt && cfgPump(G)) { G.batt = h + e.d; out.push({ k: 'power', d: e.d, batt: 1 }); } else { const r = life ? airLeft(G, max(36, e.d)) : null, risky = r != null && r < e.d && !isAway(G) && (G.asked.dark || 0) < 4; if (risky) G.asked.dark = (G.asked.dark || 0) + 1; out.push(risky ? { k: 'ask', id: 'dark', d: e.d, r } : { k: 'power', d: e.d, r, storm: e.storm }); } }
-  const e2 = G.sched.find((x) => x.t === 'power' && x.h + x.d === h); if (e2 && G.V > 1) { out.push({ k: 'powerBack', d: e2.d }); const part = siphonBack(G, X()); if (part) { G.V *= 1 - part; if (!isAway(G) && G.stat.stocked != null) { G.asked.hose = (G.asked.hose || 0) + 1; out.push({ k: 'ask', id: 'hose' }); } else out.push({ k: 'puddle', l: G.V * part }); } }
+  const e2 = G.sched.find((x) => x.t === 'power' && x.h + x.d === h); if (e2 && G.V > 1) { out.push({ k: 'powerBack', d: e2.d }); const part = siphonBack(G, X()); if (part) { G.V *= 1 - part; if (!isAway(G) && G.s.length) { G.asked.hose = (G.asked.hose || 0) + 1; out.push({ k: 'ask', id: 'hose' }); } else out.push({ k: 'puddle', l: G.V * part }); } }
   if (t === 9 && G.af?.on) out.push(...feederHour(G, X()));
-  if (t === 12 && G.V > 1) { const u = (s) => hash(G.seed, d, s); dayFinds(G, X()); out.push(...dayYear(G, X()), ...dayVine(G, X())); { const e = G.sched.find((x) => x.t === 'cold' && h >= x.h && h < x.h + 24); if (e && G.cfg.heater) out.push({ k: 'cold' }); }
+  if (t === 15 && G.V > 1) { const u = (s) => hash(G.seed, d, s); dayFinds(G, X()); out.push(...dayYear(G, X()), ...dayVine(G, X())); { const e = G.sched.find((x) => x.t === 'cold' && h >= x.h && h < x.h + 24); if (e && G.cfg.heater) out.push({ k: 'cold' }); }
     if (!G.cfg.lid && u(131) < 0.12) { const l = 0.2 + 0.5 * u(132); G.V = max(1, G.V - l); G.b.film = min(1, G.b.film + 0.1); out.push({ k: 'cat', l }); if (u(133) < 0.2 && G.s.length) { const s = G.s[floor(u(134) * G.s.length)]; if (s.L > 9) { s.H = s.th; s.z[CI.pred] += 5; } } }
     if (!G.cfg.loop && !G.flags.trip && G.h > 24 * 10 && u(135) < 0.012) { G.flags.trip = 1; G.trip = h + 7; out.push({ k: 'trip' }); }
     if (!G.cfg.level && !G.flags.leak && G.h > 24 * 20 && u(136) < 0.0012) { G.flags.leak = 1; out.push({ k: 'leak' }); }
@@ -537,11 +538,11 @@ const ASKS = [ // [имя, с какого дня после заселения,
   ['plan', 0, 0, (G) => G.b.pl > 0.2, 60],
   ['fleas', 16, 10], ['newplants', 14, 40, (G) => G.cfg.plants !== 'none'], ['ferti', 24, 46, (G) => G.cfg.plants !== 'none'], ['betta', 20, 66, (G) => G.s.length > 4],
   ['flush', 20, 60, (G) => { const m = dateAt(G).getMonth(); return m >= 2 && m <= 4 && !G.flags.ro; }, 300], ['trip', 64, 18, null, 240], ['pale', 50, 30, (G) => adults(G).length >= 18],
-  ['fumi', 20, 60, (G) => { const m = dateAt(G).getMonth(); return m >= 5 && m <= 7; }, 300], ['surplus', 40, 10, (G) => adults(G).length >= 60 * (1 + 0.5 * (G.asked.surplus || 0)), 45], ['fleas2', 108, 12, (G) => G.asked.fleas, 190],
+  ['fumi', 20, 60, (G) => { const m = dateAt(G).getMonth(); return !G.flags.net && m >= 5 && m <= 7; }, 300], ['surplus', 40, 10, (G) => adults(G).length >= 60 * (1 + 0.5 * (G.asked.surplus || 0)), 45], ['fleas2', 108, 12, (G) => G.asked.fleas, 190],
 ];
 function nextAsk(G, a) { // не чаще раза в пять–двенадцать дней, порядок и дни заданы номером попытки
   const gap = 5 + floor(8 * hash(G.seed, floor((G.askH || 0) / 24), 148)), soon = G.askH != null && G.h - G.askH < 24 * gap; if (soon && G.h - G.askH < 24) return null;
-  for (let i = 0; i < ASKS.length; i++) { const [id, day, spread, ok, rep, urgent] = ASKS[i]; if (soon && !urgent) continue; if (a < 0 && day > -99) continue; if (G.asked[id] && !(rep && G.h - (G.askAt?.[id] || 0) > rep * 24)) continue; if (a < day + spread * hash(G.seed, 146, i)) continue; if (ok && !ok(G, X())) continue; (G.askAt ||= {})[id] = G.h; onAsk(G, id); return id; }
+  for (let i = 0; i < ASKS.length; i++) { const [id, day, spread, ok, rep, urgent] = ASKS[i]; if (soon && !urgent) continue; if (a < 0 && day > -99) continue; if (a >= 0 && !G.s.length) continue; if (G.asked[id] && !(rep && G.h - (G.askAt?.[id] || 0) > rep * 24)) continue; if (a < day + spread * hash(G.seed, 146, i)) continue; if (ok && !ok(G, X())) continue; (G.askAt ||= {})[id] = G.h; onAsk(G, id); return id; }
   return null;
 }
 function onAsk(G, id) { // беда уже в аквариуме, когда о ней спрашивают
@@ -565,7 +566,7 @@ function decide_(G, id, opt) {
   if (id === 'newplants') { if (opt === 'no') return 0; G.cost.run += 350; const k = geo(G).A / 1025; G.p.stems += 0.8 * k; G.N.in += 24 * k; if (opt === 'straight') { spend(G, 'other', 60); for (let i = 0; i < 3; i++) addSnail(G, 'r', 3); if (!G.b.pl && hash(G.seed, 171) < 0.6) G.b.pl = 0.03; if (hash(G.seed, 172) < 0.4) G.w.ins += 0.8; } else spend(G, 'other', 90); return 0; }
   if (id === 'betta') { if (opt === 'take') { addFish(G, 'betta', { e: 0.9 }); G.N.in += fwet(G.f.at(-1).L) * 25; } return 0; }
   if (id === 'flush') { G.clTill = G.h + 24 * 8; if (opt === 'wait') G.wcSkip = G.h + 24 * 9; if (opt === 'double') G.dbl = G.h + 24 * 9; return 0; }
-  if (id === 'fumi') { if (opt === 'near') G.w.ins += (cfgPump(G) && !G.broken ? 14 : 4) / G.V; if (opt === 'net') { G.cost.run += 600; spend(G, 'other', 30); } return 0; } // компрессор качает воздух комнаты прямо в воду
+  if (id === 'fumi') { if (opt === 'near') G.w.ins += (cfgPump(G) && !G.broken ? 14 : 4) / G.V; if (opt === 'net') { G.flags.net = 1; G.cost.run += 600; spend(G, 'other', 30); } return 0; } // компрессор качает воздух комнаты прямо в воду
   if (id === 'pale') { if (opt === 'cull') { G.sel = 1; return cull(G); } return 0; }
   if (id === 'surplus') { if (opt === 'keep') return 0; const list = adults(G).sort((x, y) => hash(G.seed, x.i, 173) - hash(G.seed, y.i, 173)).slice(0, 25), ids = new Set(list.map((s) => s.i)); for (const s of list) G.N.out += wet(s.L) * NS; G.s = G.s.filter((s) => !ids.has(s.i)); G.given += list.length; if (opt === 'sell') { const p = round(40 + 70 * clamp(brightness(G), 0, 1)); G.earn += p * list.length; spend(G, 'other', 90); return p * list.length; } spend(G, 'other', 25); return 0; }
   if (id === 'plan') { if (opt === 'less') { G.care.feedEvery = 3; G.b.foodN *= 0.3; G.b.pl *= 0.6; } if (opt === 'trap') { G.cost.run += 300; G.b.pl *= 0.25; spend(G, 'clean', 20); } if (opt === 'med') { G.cost.run += 500; G.b.pl = 0; let k = 0; for (const s of G.sn) if (hash(G.seed, s.i, 174) < 0.8) { s.H = s.th; k++; } return k; } return 0; }
