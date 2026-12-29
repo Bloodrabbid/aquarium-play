@@ -4,7 +4,9 @@
 // «Удача» каждой креветки и погода берутся из номера попытки, поэтому одинаковые решения дают одинаковый результат.
 
 import { ITEMS, itemSum } from './items.js';
-import { RULES2, dayFinds, findHarm, decide2, siphonBack, AFTER } from './finds.js';
+import { RULES2, dayFinds, findHarm, decide2, siphonBack, AFTER as AFTER2 } from './finds.js';
+import { RULES3, AFTER3, decide3, dayYear, almanac, coldBy, isSeason, feederHour, buyFeeder } from './seasons.js';
+const AFTER = { ...AFTER2, ...AFTER3 };
 export const VERSION = 3;
 const { exp, log, log10, max, min, abs, round, floor, ceil, sqrt, sin, cos, PI, pow } = Math;
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -58,12 +60,14 @@ export function env(G, h = G.h) {
   const out = byMonth(OUT_T, d) + 4 * dayNoise(G, h, 11) + 4 * daySin;
   const outMean = byMonth(OUT_T, d) + 4 * dayNoise(G, h, 11);
   let room = heating ? 23 + 0.9 * dayNoise(G, h, 12) + 0.5 * daySin : clamp(outMean + 6, 17.5, 31.5) + 0.8 * daySin;
+  room -= coldBy(G, h);
   const rh = heating ? clamp(0.29 + 0.05 * dayNoise(G, h, 13), 0.2, 0.45) : 0.62 + 0.1 * dayNoise(G, h, 13);
   const decl = 23.4 * sin((2 * PI * ((d.getMonth() * 30.4 + d.getDate()) - 80)) / 365), half = 6 + 1.7 * (decl / 23.4) * 1.0;
   const sunUp = clamp(cos(((t - 13) / (2 * half)) * PI), 0, 1), clear = clamp(0.62 + 0.55 * dayNoise(G, h, 14), 0.08, 1);
   let sun = 0, local = room;
   const p = G.cfg.place;
   if (p === 'window') { local = room - (room - out) * 0.1; sun = sunUp * clear; }
+  if (G.sea?.sun > h && t >= 11 && t < 14) sun = max(sun, sunUp * clear * 0.55);
   if (p === 'radiator' && heating) local = room + 4 + 1.5 * dayNoise(G, h * 3, 15);
   const printing = p === 'printer' && hash(G.seed, floor((h + 10) / 24), 16) < 0.4;
   if (printing) local += 0.6;
@@ -73,8 +77,8 @@ export function env(G, h = G.h) {
 }
 
 export function tap(G, h = G.h) { // вода из крана сегодня
-  const d = dateAt(G, h);
-  return { gh: byMonth(TAP_GH, d) * (1 + 0.08 * dayNoise(G, h, 21)), kh: G.tapKH * (byMonth(TAP_GH, d) / 2.4), clm: byMonth(TAP_CL, d) * (G.clTill && h < G.clTill ? 3 + 6 * hash(G.seed, dayNo(G, h), 191) : 1), T: byMonth(TAP_T, d), tan: 0.08, no2: 0.002, no3: 0.35, co2: 2.4, cu: 4, ins: 0, o2: 9, tann: 0.03 };
+  const d = dateAt(G, h); if (G.flags?.ro) return { gh: 0.15, kh: 0.08, clm: 0, T: byMonth(TAP_T, d), tan: 0, no2: 0, no3: 0.05, co2: 2.4, cu: 0, ins: 0, o2: 9, tann: 0 }; // осмос: пустая вода круглый год
+  return { gh: byMonth(TAP_GH, d) * (1 + 0.08 * dayNoise(G, h, 21)), kh: G.tapKH * (byMonth(TAP_GH, d) / 2.4), clm: byMonth(TAP_CL, d) * (G.clTill && h < G.clTill && !(G.sea?.stock > h) ? 3 + 6 * hash(G.seed, dayNo(G, h), 191) : 1), T: byMonth(TAP_T, d), tan: 0.08, no2: 0.002, no3: 0.35, co2: 2.4, cu: 4, ins: 0, o2: 9, tann: 0.03 };
 }
 
 /* ───────── физика воды ───────── */
@@ -103,6 +107,7 @@ export const CAUSES = ['nh3', 'no2', 'clm', 'cu', 'ins', 'o2', 'temp', 'molt', '
 export const CAUSE_RU = { nh3: 'аммиак', no2: 'нитриты', clm: 'хлорамин из крана', cu: 'медь', ins: 'инсектицид', o2: 'нехватка кислорода', temp: 'температура', molt: 'неудачная линька', shock: 'резкая смена воды или температуры', starve: 'голод', age: 'старость', pred: 'соседи по аквариуму', filter: 'засосал фильтр', juv: 'обычный отход мальков', base: 'перевозка и слабое здоровье', no3: 'нитраты, старая вода', acid: 'вода закисла' };
 const CI = Object.fromEntries(CAUSES.map((c, i) => [c, i]));
 
+function outages(seed, till) { const l = []; let t = 24 * (12 + 40 * hash(seed, 2)), i = 0; while (t < till) { l.push({ t: 'power', h: floor(t), d: hash(seed, 5, i) < 0.3 ? 12 + floor(16 * hash(seed, 6, i)) : 1 + floor(8 * pow(hash(seed, 3, i), 1.6)) }); t += 24 * (45 + 70 * hash(seed, 4, i++)); } return l; } // каждое третье отключение — ураган или авария на полсуток и дольше
 /* ───────── новая попытка ───────── */
 export function newGame({ seed = 1, start = '2026-12-29' } = {}) {
   const G = {
@@ -121,11 +126,9 @@ export function newGame({ seed = 1, start = '2026-12-29' } = {}) {
     N: { in: 0, out: 0 }, sched: [], asked: {}, away: null, flags: {}, fd: 0, eaten: [], earn: 0, given: 0,
   };
   // отключения света и вопросы от жизни: расписание задано номером попытки
-  let t = 24 * (12 + 40 * hash(seed, 2)), i = 0;
-  while (t < 24 * 500) { G.sched.push({ t: 'power', h: floor(t), d: hash(seed, 5, i) < 0.3 ? 12 + floor(16 * hash(seed, 6, i)) : 1 + floor(8 * pow(hash(seed, 3, i), 1.6)) }); // каждое третье отключение — ураган или авария на полсуток и дольше
-    t += 24 * (45 + 70 * hash(seed, 4, i++)); }
+  G.sched.push(...outages(seed, 24 * 365 * 6));
   { const y = new Date(start + 'T00:00:00'), d0 = new Date(y.getFullYear(), 7, 5 + floor(45 * hash(seed, 7))); if ((d0 - y) / 864e5 < 60) d0.setFullYear(y.getFullYear() + 1); const h = round((d0 - y) / 36e5) + 15; G.sched = G.sched.filter((e) => abs(e.h - h) > 24 * 20); G.sched.push({ t: 'power', h, d: 22 + floor(12 * hash(seed, 8)), storm: 1 }); } // тайфун в конце лета: в Хабаровске без света остаются на сутки
-  return G;
+  almanac(G, hash); G.alm = 1; return G;
 }
 
 /* ───────── геометрия ───────── */
@@ -213,8 +216,8 @@ export function step(G) {
   if (V < 1) { G.h++; return out; }
   const prev = still(G), cfg = G.cfg; G.fd *= exp(-dt / 7);
   const S = surfaces(G, g), scale = g.A / 1025;
-  const lamp = E.lampOn ? (cfg.lamp ? 1 : 0) * (g.lampW / 6) / scale : 0;
-  const pump = cfg.filter !== 'none' && !G.broken && (E.power || (G.batt && h < G.batt)), flow = pump ? clamp(1.05 - b.clog, 0, 1) : 0;
+  const sea = G.sea || {}, lidCat = sea.cat > h && cfg.lid, lamp = E.lampOn ? (cfg.lamp ? 1 : 0) * (g.lampW / 6) / scale * (G.lampK || 1) * (lidCat ? 0.72 : 1) : 0;
+  const pump = cfg.filter !== 'none' && !G.broken && !(sea.still > h && E.t >= 9 && E.t < 20) && (E.power || (G.batt && h < G.batt)), flow = pump ? clamp(1.05 - b.clog, 0, 1) : 0;
   if (cfg.filter !== 'none' && !pump) G.offH++; else G.offH = 0;
 
   /* тепло и испарение */
@@ -231,6 +234,7 @@ export function step(G) {
   let Tn; { const C = V * 4186 + g.weight * 200, k = 1 - exp((-UA * 3600) / C); Tn = T + (E.local + P / UA - T) * k;
     G.heatOn = false;
     if (heatW && E.power) { const full = T + (E.local + (P + heatW) / UA - T) * k; if (stuck) { Tn = full; G.heatOn = true; } else if (Tn < G.set.heatT) { Tn = min(G.set.heatT, full); G.heatOn = true; } } }
+  if (sea.ice > h && E.t === 16 && Tn > 24.5) Tn -= hash(G.seed, floor(h / 24), 975) < 0.14 ? 3.2 : 1.5; if (sea.bottle > h && Tn < 21.4 && E.t % 2 === 0) Tn = min(22, Tn + 1.5); // бутылка со льдом, бутылки с горячей водой
   w.T = clamp(Tn, 1, 60);
   const V1 = V - ev; for (const k of ['tan', 'no2', 'no3', 'clm', 'gh', 'kh', 'cu', 'ins', 'tann']) w[k] *= V / V1; G.V = V1; // соли остаются, вода уходит
   const ph = pH(G);
@@ -294,7 +298,7 @@ export function step(G) {
   if (cfg.stone === 'lime') { const r = 0.035 * max(0, 8.3 - ph) * dt * (26 / V1); w.gh += r; w.kh += r; }
 
   /* газы */
-  const kl = (0.9 + (cfg.filter === 'sponge' ? 6.5 : 3.6) * flow + (G.cup && h < G.cup ? 2.2 : 0)) * (1 - 0.5 * b.film) * (lid ? 0.92 : 1), kd = (kl * g.A) / (V1 * 1000);
+  const kl = (0.9 + (cfg.filter === 'sponge' ? 6.5 : 3.6) * flow + (G.cup && h < G.cup ? 2.2 : 0)) * (1 - 0.5 * b.film) * (lid ? 0.92 : 1) * (lidCat ? 0.86 : 1), kd = (kl * g.A) / (V1 * 1000);
   const re = (o2use + resp * 1200) / V1, pr = ((dPl + ag) * 1200) / V1;
   { const s = o2sat(w.T), c = co2atm(w.T, E.heating ? 950 : 650), n = 4; for (let i = 0; i < n; i++) { w.o2 = clamp((w.o2 + (pr - re) / n + (kd / n) * s) / (1 + kd / n), 0.05, 22); w.co2 = clamp((w.co2 + (re * 1.15) / n + ((kd * 0.9) / n) * c) / (1 + (kd * 0.9) / n + co2dem / V1 / n / (w.co2 + 0.4)), 0.12, 60); } } // по 15 минут
 
@@ -355,7 +359,7 @@ export const moltEvery = (L, T) => (1.5 + 0.55 * L) / Q(2, T, 24);
 export const moltRisk = (gh) => 0.0008 + 0.42 * exp(-0.9 * gh) + (gh > 14 ? 0.003 * (gh - 14) : 0);
 function live(G, dt, ph, flow, out, S) {
   const w = G.w, T = w.T, cfg = G.cfg, C = [w.tan * nh3frac(ph, T), w.no2, w.clm, w.cu, w.ins];
-  const fr = plantFrac(G), hide = 1 + 3 * fr.moss + 0.8 * fr.stems + (cfg.cave ? 0.3 : 0) + 0.3 * min(1.5, cfg.leaves) + itemSum(cfg.items, geo(G)).hide, open = clamp(1 + 0.5 * (2 - hide), 0.8, 1.5), harm = findHarm(G); // open: на голом дне мальков гибнет больше
+  const fr = plantFrac(G), hide = 1 + 3 * fr.moss + 0.8 * fr.stems + (cfg.cave ? 0.3 : 0) + 0.3 * min(1.5, cfg.leaves) + itemSum(cfg.items, geo(G)).hide, open = clamp(1 + 0.5 * (2 - hide), 0.8, 1.5), harm = findHarm(G), litter = (1 - 0.24 * clamp(cfg.leaves - 0.3, 0, 1)) * (G.sea?.pond > G.h ? 0.80 : 1); // litter: под листьями и рядом с прудовыми рачками мальки сытее. open: на голом дне мальков гибнет больше
   let pred = 0, bigP = 0; for (const f of G.f) bigP += FISH[f.k].big || 0; for (const f of G.f) pred += FISH[f.k].pred * (f.L / 30) * clamp(1.6 - f.e, 0.6, 1.6);
   const suck = cfg.filter === 'internal' && !cfg.sponge ? 0.075 * flow : 0;
   const ac = ph < 6 ? 0.03 * pow(6 - ph, 1.5) : 0;
@@ -372,7 +376,7 @@ function live(G, dt, ph, flow, out, S) {
     hz(CI.o2, o2h * dt); hz(CI.temp, th * dt * (small ? 1.5 : 1)); hz(CI.shock, 0.02 * s.sh * dt * (small ? 1.5 : 1)); s.sh *= exp(-dt / 2.2);
     if (s.e < 0.12) hz(CI.starve, (0.12 - s.e) * 2.6 * dt);
     s.a = (s.a ?? max(0, age)) + ageF * dt; hz(CI.age, 7e-6 * exp(0.0165 * (s.k === 'a' ? s.a * 0.45 : s.a)) * dt);
-    if (small && s.k === 'n') { hz(CI.juv, (s.L < 5 ? 0.034 : 0.011) * (1 + 3 * min(1, bm)) * open * dt); if (harm.fry && s.L < 5) hz(CI.pred, harm.fry * dt); if (s.L < 6.5) { if (suck) hz(CI.filter, suck * dt); hz(CI.pred, ((pred * (30 / G.V) * (s.L < 5 ? 1 : 0.4)) / hide + 0.16 * max(0, G.b.pl - 0.12)) * dt); } }
+    if (small && s.k === 'n') { hz(CI.juv, (s.L < 5 ? 0.034 : 0.011) * (1 + 3 * min(1, bm)) * open * litter * dt); if (harm.fry && s.L < 5) hz(CI.pred, harm.fry * dt); if (s.L < 6.5) { if (suck) hz(CI.filter, suck * dt); hz(CI.pred, ((pred * (30 / G.V) * (s.L < 5 ? 1 : 0.4)) / hide + 0.16 * max(0, G.b.pl - 0.12)) * dt); } }
     if (bigP && s.L >= 6.5 && s.L < 20) hz(CI.pred, (bigP * (20 - s.L)) / 8 / (0.6 + 0.4 * hide) * dt);
     hz(CI.base, (0.00035 + (s.weak || 0) + (small ? 0 : harm.all)) * dt); hz(CI.no3, no3h * dt); hz(CI.acid, ac * (small ? 1.5 : 1) * dt); if (s.weak) s.weak *= exp(-dt / 6);
     // линька
@@ -484,12 +488,12 @@ export function buyFish(G, k, n, o) { for (let i = 0; i < n; i++) { addFish(G, k
 export function buyAmano(G, n) { for (let i = 0; i < n; i++) { const s = addShrimp(G, { kind: 'a', L: 30, b: G.h - 24 * 200, sh: 1 }); s.a = 90; G.N.in += wet(30) * NS; } G.cost.life += 300 * n; spend(G, 'other', 60); }
 
 /* ───────── распорядок: уход сам по расписанию ───────── */
-export function ration(G) { let d = 0; for (const s of G.s) d += need(s); for (const f of G.f) d += FISH[f.k].need * fwet(f.L) * 1.2 * (f.k === 'oto' ? 1 : 2.6); const e = G.s.length ? G.s.reduce((a, s) => a + s.e, 0) / G.s.length : 1; return max(0.01, (e > 0.85 ? 0.5 : 1.1) * d * Q(2.1, G.w.T, 24) * (G.care.feedEvery || 1)); } // примерно то, что съедят за 2–3 часа
+export function ration(G) { let d = 0; for (const s of G.s) d += need(s); for (const f of G.f) d += FISH[f.k].need * fwet(f.L) * 1.2 * (f.k === 'oto' ? 1 : 2.6); const e = G.s.length ? G.s.reduce((a, s) => a + s.e, 0) / G.s.length : 1; return max(0.01, (e > 0.85 ? 0.5 : 1.1) * d * Q(2.1, G.w.T, 24) * min(2.1, G.care.feedEvery || 1)); } // примерно то, что съедят за 2–3 часа
 export function routine(G) { // вызывается раз в сутки, вечером
   const c = G.care, d = dayNo(G), did = []; if (!c.on) return did; if (G.away && G.h < G.away.till) { if (G.away.mode === 'over') { feed(G, 0.8); G.min.feed -= 1; did.push('feed'); } else if (G.away.mode === 'portion' && d % 4 === 0) { feed(G, c.auto ? ration(G) * 2 : c.feedG); G.min.feed -= 1; did.push('feed'); } return did; }
   if (G.phase === 'cycle') { // запуск: корм пустому аквариуму, доливка и тесты
     if (c.ghost && d % 3 === 0) { feed(G, 0.25); G.lastFeed = G.h; did.push('feed'); } if (c.topoff !== 'none' && d % 7 === 0 && topOff(G, 'soft') > 0) did.push('top'); if (c.testEvery && d % c.testEvery === 0) { const k = Object.keys(G.cfg.tests).filter((x) => G.cfg.tests[x]); if (k.length) { doTest(G, k); did.push('test'); } } return did; }
-  if (G.nf == null) G.nf = G.h; if ((G.s.length || G.f.length) && c.feedEvery && d % c.feedEvery === 0) { feed(G, c.auto ? ration(G) : c.feedG); did.push('feed'); }
+  if (G.nf == null) G.nf = G.h; if ((G.s.length || G.f.length) && c.feedEvery && !G.af?.on && !(G.sea?.nofeed > G.h) && d % c.feedEvery === 0) { feed(G, c.auto ? ration(G) : c.feedG); did.push('feed'); }
   if (c.wcEvery && d % c.wcEvery === 0 && G.V > 1 && !(G.wcSkip && G.h < G.wcSkip)) { const C = CONDITIONERS[G.cfg.cond], R = G.recipe || { mlPerL: C.mlPerL, gPerL: G.cfg.mineral === 'none' ? 0 : c.g / 10 }; waterChange(G, c.wcPct, G.dbl && G.h < G.dbl ? { ...R, mlPerL: R.mlPerL * 2 } : R); did.push('wc'); }
   else if (c.topoff !== 'none' && d % 3 === 0 && topOff(G, c.topoff) > 0) did.push('top');
   if (G.flags.dish && G.b.foodN > 5) { const q = G.b.foodN * 0.45; G.b.foodN -= q; G.N.out += q; } // с блюдца остатки видно, и вечером их убирают
@@ -502,10 +506,12 @@ export function routine(G) { // вызывается раз в сутки, ве�
 
 /* ───────── события жизни: когда спросить ───────── */
 export function lifeEvents(G) { // после каждого часа: что случилось вокруг
+  if (G.sea?.Tm) for (const k in G.sea.Tm) { const m = G.sea.Tm[k]; m[0] = min(m[0], G.w.T); m[1] = max(m[1], G.w.T); }
   const out = [], h = G.h, d = dayNo(G), t = hod(h), e = G.sched.find((x) => x.t === 'power' && x.h === h);
   if (e && G.V > 1) { const life = G.stat.stocked != null; if (life && G.flags.batt && cfgPump(G)) { G.batt = h + e.d; out.push({ k: 'power', d: e.d, batt: 1 }); } else { const r = life ? airLeft(G, max(36, e.d)) : null, risky = r != null && r < e.d && !isAway(G) && (G.asked.dark || 0) < 4; if (risky) G.asked.dark = (G.asked.dark || 0) + 1; out.push(risky ? { k: 'ask', id: 'dark', d: e.d, r } : { k: 'power', d: e.d, r, storm: e.storm }); } }
   const e2 = G.sched.find((x) => x.t === 'power' && x.h + x.d === h); if (e2 && G.V > 1) { out.push({ k: 'powerBack', d: e2.d }); const part = siphonBack(G, X()); if (part) { G.V *= 1 - part; if (!isAway(G) && G.stat.stocked != null) { G.asked.hose = (G.asked.hose || 0) + 1; out.push({ k: 'ask', id: 'hose' }); } else out.push({ k: 'puddle', l: G.V * part }); } }
-  if (t === 12 && G.V > 1) { const u = (s) => hash(G.seed, d, s); dayFinds(G, X());
+  if (t === 9 && G.af?.on) out.push(...feederHour(G, X()));
+  if (t === 12 && G.V > 1) { const u = (s) => hash(G.seed, d, s); dayFinds(G, X()); out.push(...dayYear(G, X())); { const e = G.sched.find((x) => x.t === 'cold' && h >= x.h && h < x.h + 24); if (e && G.cfg.heater) out.push({ k: 'cold' }); }
     if (!G.cfg.lid && u(131) < 0.12) { const l = 0.2 + 0.5 * u(132); G.V = max(1, G.V - l); G.b.film = min(1, G.b.film + 0.1); out.push({ k: 'cat', l }); if (u(133) < 0.2 && G.s.length) { const s = G.s[floor(u(134) * G.s.length)]; if (s.L > 9) { s.H = s.th; s.z[CI.pred] += 5; } } }
     if (!G.cfg.loop && !G.flags.trip && G.h > 24 * 10 && u(135) < 0.012) { G.flags.trip = 1; G.trip = h + 7; out.push({ k: 'trip' }); }
     if (!G.cfg.level && !G.flags.leak && G.h > 24 * 20 && u(136) < 0.0012) { G.flags.leak = 1; out.push({ k: 'leak' }); }
@@ -526,8 +532,8 @@ const ASKS = [ // [имя, с какого дня после заселения,
   ['shell', 3, 4, (G) => G.ex.length > 0 && G.s.length > 2],
   ['plan', 0, 0, (G) => G.b.pl > 0.2, 60],
   ['fleas', 16, 10], ['newplants', 14, 40, (G) => G.cfg.plants !== 'none'], ['ferti', 24, 46, (G) => G.cfg.plants !== 'none'], ['betta', 20, 66, (G) => G.s.length > 4],
-  ['flush', 20, 60, (G) => { const m = dateAt(G).getMonth(); return m >= 2 && m <= 4; }], ['trip', 64, 18], ['pale', 50, 30, (G) => adults(G).length >= 18],
-  ['fumi', 20, 60, (G) => { const m = dateAt(G).getMonth(); return m >= 5 && m <= 7; }], ['surplus', 40, 10, (G) => adults(G).length >= 60 * (1 + 0.5 * (G.asked.surplus || 0)), 45], ['fleas2', 108, 12, (G) => G.asked.fleas],
+  ['flush', 20, 60, (G) => { const m = dateAt(G).getMonth(); return m >= 2 && m <= 4 && !G.flags.ro; }, 300], ['trip', 64, 18, null, 240], ['pale', 50, 30, (G) => adults(G).length >= 18],
+  ['fumi', 20, 60, (G) => { const m = dateAt(G).getMonth(); return m >= 5 && m <= 7; }, 300], ['surplus', 40, 10, (G) => adults(G).length >= 60 * (1 + 0.5 * (G.asked.surplus || 0)), 45], ['fleas2', 108, 12, (G) => G.asked.fleas, 190],
 ];
 function nextAsk(G, a) { // не чаще раза в пять–двенадцать дней, порядок и дни заданы номером попытки
   const gap = 5 + floor(8 * hash(G.seed, floor((G.askH || 0) / 24), 148)), soon = G.askH != null && G.h - G.askH < 24 * gap; if (soon && G.h - G.askH < 24) return null;
@@ -535,16 +541,19 @@ function nextAsk(G, a) { // не чаще раза в пять–двенадц�
   return null;
 }
 function onAsk(G, id) { // беда уже в аквариуме, когда о ней спрашивают
-  if (id === 'guests') { G.b.foodN += 2.6 * 56; G.N.in += 2.6 * 56; G.fd += 2.6; G.w.tan += 0.12; G.nf = G.h; } if (id === 'ich') G.fin.ich = 0.55; }
-ASKS.push(...RULES2); // находки идут после прежних вопросов: порядок старых не меняется
-const X_ = {}; const X = () => (X_.hash ? X_ : Object.assign(X_, { hash, dayNo, overfed, FISH, ITEMS, exact, adults, spend, waterChange, rinseFilter, doTest, feed, addShrimp, geo }));
+  if (id === 'lamp') G.lampK = 0.6; if (id === 'guests') { G.b.foodN += 2.6 * 56; G.N.in += 2.6 * 56; G.fd += 2.6; G.w.tan += 0.12; G.nf = G.h; } if (id === 'ich') G.fin.ich = 0.55; }
+ASKS.push(...RULES2, ...RULES3); // находки идут после прежних вопросов: порядок старых не меняется
+// пока подмены отложены из-за плохой воды в кране, срочную делают из запаса
+const stored = (G, p, r) => { const t = G.clTill; if (G.wcSkip > G.h) G.clTill = 0; waterChange(G, p, r); G.clTill = t; };
+const X_ = {}; const X = () => (X_.hash ? X_ : Object.assign(X_, { hash, dayNo, overfed, FISH, ITEMS, exact, adults, spend, waterChange: stored, rinseFilter, doTest, feed, addShrimp, addSnail, geo, env, date: dateAt, wet, brightness, hit: (s, c) => { s.z[CI[c]] += 5; } }));
 export const helpers = X;
 export function decide(G, id, opt) { const at = G.h, was = tally(G), r = decide_(G, id, opt), f = AFTER[id]?.[opt]; if (f) (G.fu ||= []).push({ id, v: opt, h: at, d: f.d, k: r || 0, k2: G.stat.causes.molt?.[0] || 0, ...was }); return r; }
 const tally = (G) => ({ n: G.s.length, a: adults(G).length, dead: Object.entries(G.stat.causes || {}).reduce((x, [k, y]) => x + (k === 'age' ? 0 : y[0]), 0), fry: Object.entries(G.stat.causes || {}).reduce((x, [k, y]) => x + (k === 'age' || k === 'juv' ? 0 : y[1]), 0), br: +brightness(G).toFixed(3), sn: G.sn.length, f: G.f.length, born: G.stat.born || 0 });
 export function aftermath(G) { // у каких решений пришёл срок рассказать, чем кончилось
   const out = []; if (!G.fu?.length || isAway(G)) return out; const i = G.fu.findIndex((q) => G.h - q.h >= q.d * 24 || (q.n > 0 && !G.s.length)); if (i < 0) return out; const q = G.fu.splice(i, 1)[0], f = AFTER[q.id][q.v], t = tally(G), x = exact(G); if (q.n > 0 && !G.s.length) return out;
-  const s = f.x({ G, F: G.fin || {}, x, t, was: q, days: Math.round((G.h - q.h) / 24), lost: Math.max(0, t.dead - q.dead), fry: Math.max(0, t.fry - q.fry), snails: Math.max(0, q.sn - t.sn), fish: Math.max(0, q.f - t.f) }); if (s) out.push({ k: 'after', id: q.id, v: q.v, x: s, bad: f.bad ? 1 : 0 }); return out; }
+  const s = f.x({ G, F: G.fin || {}, over: overfed(G), x, t, was: q, days: Math.round((G.h - q.h) / 24), lost: Math.max(0, t.dead - q.dead), fry: Math.max(0, t.fry - q.fry), snails: Math.max(0, q.sn - t.sn), fish: Math.max(0, q.f - t.f) }); if (s) out.push({ k: 'after', id: q.id, v: q.v, x: s, bad: f.bad ? 1 : 0 }); return out; }
 function decide_(G, id, opt) {
+  if (isSeason(id)) return decide3(G, id, opt, X());
   if (RULES2.some((r) => r[0] === id) || id === 'hose') return decide2(G, id, opt, X());
   if (id === 'fleas' || id === 'fleas2') { if (opt === 'careful') { spend(G, 'other', 15); return 0; } const p = G.cfg.lid ? 0.35 : 0.8; if (hash(G.seed, G.h, 151) < p) { const mg = 0.03 + 0.09 * hash(G.seed, G.h, 152); G.w.ins += (mg * 1000) / G.V; return mg; } return 0; }
   if (id === 'ferti') { if (opt === 'hydro') { const ml = round(G.V); G.w.cu += (100 * ml) / G.V; G.w.no3 += (48 * ml) / G.V; G.w.tan += (3 * ml) / G.V; G.N.in += 51 * ml; return ml; } if (opt === 'safe') { G.cost.run += 450; G.w.no3 += 25 / G.V; G.N.in += 25; G.fert = G.h + 24 * 45; } return 0; } // концентрат микроэлементов: около 100 мкг меди в 1 мл
@@ -557,14 +566,14 @@ function decide_(G, id, opt) {
   if (id === 'surplus') { if (opt === 'keep') return 0; const list = adults(G).sort((x, y) => hash(G.seed, x.i, 173) - hash(G.seed, y.i, 173)).slice(0, 25), ids = new Set(list.map((s) => s.i)); for (const s of list) G.N.out += wet(s.L) * NS; G.s = G.s.filter((s) => !ids.has(s.i)); G.given += list.length; if (opt === 'sell') { const p = round(40 + 70 * clamp(brightness(G), 0, 1)); G.earn += p * list.length; spend(G, 'other', 90); return p * list.length; } spend(G, 'other', 25); return 0; }
   if (id === 'plan') { if (opt === 'less') { G.care.feedEvery = 3; G.b.foodN *= 0.3; G.b.pl *= 0.6; } if (opt === 'trap') { G.cost.run += 300; G.b.pl *= 0.25; spend(G, 'clean', 20); } if (opt === 'med') { G.cost.run += 500; G.b.pl = 0; let k = 0; for (const s of G.sn) if (hash(G.seed, s.i, 174) < 0.8) { s.H = s.th; k++; } return k; } return 0; }
   if (id === 'dark') { const e = G.sched.find((x) => x.t === 'power' && G.h >= x.h && G.h < x.h + x.d), till = e ? e.h + e.d : G.h; if (opt === 'cup') { G.cup = till; spend(G, 'other', 6 * (till - G.h)); } if (opt === 'pump') { G.cost.gear += 1100; G.flags.batt = 1; G.batt = till; } return till - G.h; }
-  if (id === 'trip') { if (opt === 'home') return 0; G.away = { till: G.h + 24 * 14, mode: opt }; return 14; }
+  if (id === 'trip') { if (opt === 'home') return 0; if (opt === 'feeder') { if (!G.af) buyFeeder(G); G.af.on = true; } G.awayN = G.s.length; G.away = { till: G.h + 24 * 14, mode: opt }; return 14; }
 }
 /* старые сохранения: добавить поля, которых раньше не было */
-export function migrate(G) { const n = CAUSES.length; for (const x of [...(G.s || []), ...(G.f || [])]) { while (x.z && x.z.length < n) x.z.push(0); while (x.zp && x.zp.length < n) x.zp.push(0); } if (G.phase === 'cycle' && G.stat && G.stat.cf == null) { G.stat.cf = G.lastFeed != null || G.care?.on ? 1 : 0; G.stat.cfH = G.fillH || 0; } G.fd ??= 0; G.eaten ??= []; G.earn ??= 0; G.given ??= 0; G.fin ??= { cyclops: 0, worms: 0, hydra: 0, fuzz: 0, cyano: 0, scuta: 0, vorti: 0, ellob: 0, row: 0, strain: 0 }; G.book ??= {}; G.nm ??= {}; G.fav ??= []; G.gd ??= 0; G.flow ??= {}; G.nf ??= G.h; if (G.cfg) { G.cfg.items ??= []; G.cfg.slope ??= 'back'; G.cfg.bush ??= 'sides'; G.cfg.bg ??= 'none'; G.cfg.tone ??= 'day'; } for (const id of Object.keys(G.asked || {})) if (['shell', 'plan'].includes(id)) G.book[id] ??= G.h; G.v = VERSION; return G; }
+export function migrate(G) { const n = CAUSES.length; for (const x of [...(G.s || []), ...(G.f || [])]) { while (x.z && x.z.length < n) x.z.push(0); while (x.zp && x.zp.length < n) x.zp.push(0); } if (G.phase === 'cycle' && G.stat && G.stat.cf == null) { G.stat.cf = G.lastFeed != null || G.care?.on ? 1 : 0; G.stat.cfH = G.fillH || 0; } if (!G.alm && G.sched) { G.alm = 1; const last = max(G.h + 72, ...G.sched.map((e) => e.h + 24 * 30)); G.sched.push(...outages(G.seed, 24 * 365 * 6).filter((e) => e.h > last)); almanac(G, hash, G.h + 72); } G.fd ??= 0; G.eaten ??= []; G.earn ??= 0; G.given ??= 0; G.fin ??= { cyclops: 0, worms: 0, hydra: 0, fuzz: 0, cyano: 0, scuta: 0, vorti: 0, ellob: 0, row: 0, strain: 0 }; G.book ??= {}; G.nm ??= {}; G.fav ??= []; G.gd ??= 0; G.flow ??= {}; G.nf ??= G.h; if (G.cfg) { G.cfg.items ??= []; G.cfg.slope ??= 'back'; G.cfg.bush ??= 'sides'; G.cfg.bg ??= 'none'; G.cfg.tone ??= 'day'; } for (const id of Object.keys(G.asked || {})) if (['shell', 'plan'].includes(id)) G.book[id] ??= G.h; G.v = VERSION; return G; }
 export function cull(G) { const a = adults(G).sort((x, y) => x.red - y.red).slice(0, floor(adults(G).length * 0.25)), ids = new Set(a.map((s) => s.i)); for (const s of a) G.N.out += wet(s.L) * NS; G.s = G.s.filter((s) => !ids.has(s.i)); G.given += a.length; spend(G, 'other', 40); return a.length; } // отдать четверть самых бледных
 export function fixPump(G, how) { G.broken = 0; G.offH = 0; G.b.clog = min(G.b.clog, 0.2); if (how === 'new') G.cost.gear += 900; else { G.cost.run += 250; spend(G, 'other', 40); } }
 
 /* ───────── цели: к чему стремиться дальше ───────── */
 export function goals(G) { const st = G.stat, a = adults(G).length, days = st.stocked == null ? 0 : (G.h - st.stocked) / 24, b = brightness(G), g = (id, n, v, m, u = '') => ({ id, n, v: min(v, m), m, u, done: v >= m });
-  return [g('ready', 'Вода созрела', G.ready || st.stocked != null && !G.flags.early ? 1 : 0, 1), g('month', 'Месяц с креветками', floor(days), 30, 'дн.'), g('eggs', 'Первая икра', st.firstBerried ? 1 : 0, 1), g('fry', 'Первые мальки', st.firstBorn ? 1 : 0, 1), g('gen2', 'Внуки: икра у самок, выросших здесь', st.gen || 0, 2), g('fifty', 'Пятьдесят взрослых', a, 50), g('half', 'Полгода с креветками', floor(days), 180, 'дн.'), g('red', 'Яркая колония', round(b * 100), 80, '%'), g('earn', 'Колония окупила корм и минералы', round(G.earn), max(500, round(G.cost.run)), '₽'), g('year', 'Год', floor(days), 365, 'дн.'), g('garden', 'Сад без корма: полгода сам по себе', G.gd || 0, 180, 'дн.')]; }
+  return [g('ready', 'Вода созрела', G.ready || st.stocked != null && !G.flags.early ? 1 : 0, 1), g('month', 'Месяц с креветками', floor(days), 30, 'дн.'), g('eggs', 'Первая икра', st.firstBerried ? 1 : 0, 1), g('fry', 'Первые мальки', st.firstBorn ? 1 : 0, 1), g('gen2', 'Внуки: икра у самок, выросших здесь', st.gen || 0, 2), g('fifty', 'Пятьдесят взрослых', a, 50), g('half', 'Полгода с креветками', floor(days), 180, 'дн.'), g('red', 'Яркая колония', round(b * 100), 80, '%'), g('earn', 'Колония окупила корм и минералы', round(G.earn), max(500, round(G.cost.run)), '₽'), g('year', 'Год', floor(days), 365, 'дн.'), g('garden', 'Сад без корма: полгода сам по себе', G.gd || 0, 180, 'дн.'), g('calm', 'Отпуск без потерь', G.flags.calm ? 1 : 0, 1), g('seasons', 'Все времена года: разных событий', new Set((G.tl || []).map((x) => x.id)).size, 12)]; }
 export const clone = (G) => JSON.parse(JSON.stringify(G));

@@ -28,6 +28,7 @@ export function createSound() {
     drop() { const t = ac.currentTime + 0.24; tone(620, 1500, 0.07, 0.1, t); tone(1250, 900, 0.16, 0.025, t + 0.05); },
     pour(s = 2.3) { hiss(500, 1300, 0.8, s, 0.07, undefined, 0.25); const t = ac.currentTime; for (let i = 0; i < s * 20; i++) blob(t + 0.1 + R() * (s - 0.2), 1.7, 180 + (i / s) * 11); },
     siphon() { const t = ac.currentTime; if (t < gurT) return; gurT = t + 0.16; hiss(260 + R() * 160, 420 + R() * 200, 3, 0.24, 0.06, t, 0.04); for (let i = 0; i < 3; i++) blob(t + R() * 0.16, 1.5, 130); },
+    feeder() { const t = ac.currentTime; hiss(320, 300, 5, 1.7, 0.035, t, 0.08); for (let i = 0; i < 34; i++) tone(210 + 20 * R(), 190, 0.03, 0.012, t + i * 0.05, 'square', 0.002); for (let i = 0; i < 12; i++) tone(1700 + R() * 1200, 900, 0.02, 0.018, t + 0.5 + R() * 0.8, 'triangle', 0.002); },
     feed() { const t = ac.currentTime; for (let i = 0; i < 9; i++) tone(1500 + R() * 900, 900, 0.022, 0.022, t + 0.12 + R() * 0.4, 'triangle', 0.002); },
     good() { const t = ac.currentTime; [[523, 0], [784, 0.12], [1047, 0.26]].forEach(([f, d]) => { tone(f, f * 0.998, 0.7, 0.045, t + d); tone(f * 3.98, f * 3.9, 0.12, 0.007, t + d); }); },
     bad() { const t = ac.currentTime; tone(233, 226, 0.7, 0.07, t, 'sine', 0.03); tone(277, 262, 0.9, 0.045, t + 0.16, 'sine', 0.04); },
