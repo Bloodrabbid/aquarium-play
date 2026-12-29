@@ -146,10 +146,15 @@ export function createAssembly(X) {
     dock({ id: 'wipe', title: 'Почистить стекло', aux: '', line: 'Води щёткой по стеклу пальцем. Заднее стекло лучше не трогать: там пасутся креветки.', short: 1, back: () => { halt(); X.works(false); if (cv > 0.08) end(cv); else back(); }, body: box, hold: HOLD, sec: [['Быстро', () => { halt(); end(-1); }, 'Почистить за меня']], prim: ['Проведи по стеклу', () => primFn(), true] });
     use('wipe', null, { wipe(s, v) { cv = s; flow('rake', 0.25 + v * 0.75, 0.75); if ((tp += 1) % 5 === 0) { box.children[0].textContent = nf(s * 100) + ' %'; next(s > 0.8 ? 'Чисто' : s > 0.1 ? 'Хватит' : 'Проведи по стеклу', s > 0.1 ? fin : null); } } });
   }
+  function roots(back, cut, end, len) { // корни лианы: режутся на той высоте, где нажали
+    let n = 0; const box = el('<div class="cnt"><b></b><span>длина корней</span></div>'), show = () => { box.children[0].textContent = nf(len()) + ' см'; }, fin = () => { halt(); X.works(false); end(); }; show(); X.cam('tank'); X.paint();
+    dock({ id: 'roots', title: 'Подстричь корни', aux: '', line: 'Нажми на корни там, где резать. Всё, что ниже, уйдёт в сачок.', short: 1, back: () => { halt(); X.works(false); n ? end() : back(); }, body: box, hold: HOLD, prim: ['Где резать?', () => primFn(), true] });
+    use('trim', { roots: 1 }, { cut(p) { const d = cut(p.y); if (d < 0.5) return; sfx('snip'); buzz(10); n++; show(); next('Готово', fin); setLine(len() < 5 ? 'Корней почти не осталось.' : 'Можно срезать ещё выше.'); }, no() { setLine('Здесь корней нет. Они висят в заднем углу.'); sfx('no'); } });
+  }
   function trim(back, end) { // ножницы: каждое нажатие на куст срезает часть
     let n = 0; const need = 4, box = el('<div class="cnt"><b>0</b><span>срезов</span></div>'), fin = () => { halt(); X.works(false); end(n); }; X.works(true); X.cam('tank'); X.paint();
     dock({ id: 'trim', title: 'Подстричь', aux: '', line: 'Нажимай на кусты: срезанное всплывёт, его соберут сачком.', short: 1, back: () => { halt(); X.works(false); if (n) end(n); else back(); }, body: box, hold: HOLD, sec: [['Быстро', () => { halt(); while (n < need) { E.trim(G(), 1 / need); n++; } X.works(false); end(n); }, 'Подстричь за меня']], prim: ['Срежь лишнее', () => primFn(), true] });
     const t = use('trim', null, { cut() { sfx('snip'); buzz(8); if (n < need) E.trim(G(), 1 / need); n++; box.children[0].textContent = String(n); box.children[1].textContent = plural(n, 'срез', 'среза', 'срезов'); X.paint(); next(n >= need ? 'Готово' : 'Хватит', fin); if (n === need) setLine('Достаточно: больше половины куста за раз срезать не стоит.'); }, no() { setLine('Здесь стричь нечего. Нажми на куст или мох.'); sfx('no'); } }); void t;
   }
-  return { step, fast, done, wipe, trim, fillBucket, dropper, powder, pour, leave() { if (run || B()?.tool()) { halt(); B()?.unstone?.(); B()?.hide?.(null); } X.show(null); }, on: () => !!B()?.tool() };
+  return { step, fast, done, wipe, trim, roots, fillBucket, dropper, powder, pour, leave() { if (run || B()?.tool()) { halt(); B()?.unstone?.(); B()?.hide?.(null); } X.show(null); }, on: () => !!B()?.tool() };
 }

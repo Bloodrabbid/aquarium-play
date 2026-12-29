@@ -1048,7 +1048,7 @@ class Habitat {
     const t = state.tank || {}, h = state.hard || {}, p = state.plants || {}, g = state.gear || {};
     const r = (v) => Math.round((v || 0) * 8);
     this.rough = { quartz: 0.13, dark: 0.13, active: 0.12 }[t.soil] || 0; // loose grains lie on top of the ground surface
-    const key = [t.L, t.H, t.W, t.soil, t.soilDepth, h.wood, h.stone, h.cave, r(h.leaves), g.filter, r(p.moss), r(p.stems), r(p.floats), r(p.anubias)].join();
+    const key = [t.L, t.H, t.W, t.soil, t.soilDepth, h.wood, h.stone, h.cave, r(h.leaves), g.filter, r(p.moss), r(p.stems), r(p.floats), r(p.anubias), r(p.roots)].join();
     this.L = t.L || this.L; this.H = t.H || this.H; this.W = t.W || this.W;
     this.waterY = Math.max(3, (this.H - 2) * (t.water ?? 1));
     // where scene.js lays the dry almond leaves: x, z, radius (they would hide a shrimp in a macro shot)
