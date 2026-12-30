@@ -11,7 +11,7 @@
 // All lighting comes from the three.js lights of the scene, so blackout, flicker and day/night just work.
 
 import * as THREE from 'three';
-import { newMind, feel, choose, sayShrimp, sayFish, saySnail, fishNeeds, snailNeeds, needs, natureText } from './mind.js';
+import { nature, newMind, feel, choose, sayShrimp, sayFish, saySnail, fishNeeds, snailNeeds, needs, natureText } from './mind.js';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -1784,44 +1784,45 @@ class ShrimpColony {
 // Shells grow along a logarithmic spiral: at every step the tube gets bigger by a constant factor.
 // aPart: x = 0 shell, 1 body, 2 tentacle, 3 sole; y = kind (0 ramshorn, 1 melania, 2 nerite); z = growth 0..1; w = side.
 
-const SNAIL_KINDS = ['ramshorn', 'melania', 'nerite'];
+const SNAIL_KINDS = ['ramshorn', 'melania', 'nerite', 'helena'];
 const SHELLS = {
   //         whorls  growth/turn  coil radius  tube (radial, axial)  drop along the axis   mesh
   ramshorn: { n: 4.3, W: 2.0, R: 0.700, a: 0.330, b: 0.350, T: 0.10, rows: 118, cols: 15 },
   melania: { n: 9.0, W: 1.30, R: 0.420, a: 0.560, b: 0.640, T: 4.05, rows: 150, cols: 13 },
+  helena: { n: 6.2, W: 1.46, R: 0.400, a: 0.600, b: 0.700, T: 3.10, rows: 120, cols: 15 },
   nerite: { n: 2.6, W: 2.75, R: 0.330, a: 0.640, b: 0.700, T: 0.42, rows: 74, cols: 19 },
 };
 
 // far: 0 close, 1 middle distance, 2 a few dozen pixels
 function buildSnailGeometry(kind, far = 0) {
-  const b = new Builder(), k = SNAIL_KINDS.indexOf(kind), S = SHELLS[kind];
+  const b = new Builder(), k = SNAIL_KINDS.indexOf(kind), S = SHELLS[kind], long = kind === 'melania' || kind === 'helena';
   // the shell is turned so that its mouth looks down, then its mouth is put over the body at `at`; scale: 1 = listed size
   const place = {
     ramshorn: { s: 0.56, at: [0.10, 0.215, 0.0], yaw: 0.12, lean: 0.40, dip: -0.40 },
-    melania: { s: 0.198, at: [0.20, 0.125, 0.0] },
+    melania: { s: 0.198, at: [0.20, 0.125, 0.0] }, helena: { s: 0.225, at: [0.20, 0.140, 0.0] },
     nerite: { s: 0.56, at: [0.115, 0.055, 0.0], yaw: -0.55, lean: -0.42, dip: -0.42 },
   }[kind];
   const M = new THREE.Matrix4(), v = new THREE.Vector3(), rows = far === 2 ? 22 : far ? Math.round(S.rows * 0.42) : S.rows, cols = far === 2 ? 5 : far ? 8 : S.cols;
-  if (kind === 'melania') M.makeRotationZ(-0.30).multiply(new THREE.Matrix4().makeRotationY(-Math.PI / 2)); // spire points back and slightly up
+  if (long) M.makeRotationZ(-0.30).multiply(new THREE.Matrix4().makeRotationY(-Math.PI / 2)); // spire points back and slightly up
   else M.makeRotationY(place.yaw).multiply(new THREE.Matrix4().makeRotationX(place.lean)).multiply(new THREE.Matrix4().makeRotationZ(place.dip));
-  const end = kind === 'melania' ? 2.6 : 0;
+  const end = long ? 2.6 : 0;
   const mouth = new THREE.Vector3(S.R * Math.cos(end), S.R * Math.sin(end), -S.T).applyMatrix4(M);
-  if (far === 2 && kind === 'melania') b.grid(9, 7, (r, c) => { // whorls are too small to see: a stepped cone
+  if (far === 2 && long) b.grid(9, 7, (r, c) => { // whorls are too small to see: a stepped cone
     const turn = S.n * (r / 8), s = Math.pow(S.W, turn - S.n), ph = -c / 6 * TAU, rad = (S.R + S.a) * 0.92 * s;
     v.set(rad * Math.cos(ph), rad * Math.sin(ph), -S.T * s).applyMatrix4(M).sub(mouth).multiplyScalar(place.s);
     return [v.x + place.at[0], v.y + place.at[1], v.z + place.at[2], turn, c / 6, 0, k, r / 8, 0];
   }, { flip: true });
   else b.grid(rows + 1, cols + 1, (r, c) => {
     const lip = r === rows, f = Math.min(1, r / (rows - 1)), turn = S.n * (far === 2 ? Math.pow(f, 0.55) : f), s = Math.pow(S.W, turn - S.n);
-    const ang = end + (S.n - turn) * TAU, ph = c / cols * TAU, rib = kind === 'melania' ? 1 + 0.035 * Math.pow(Math.abs(Math.sin(turn * TAU * 2.2)), 2) : 1;
-    const open = (lip ? 0.86 : 1) * rib * (1 + { ramshorn: 0.07, melania: 0.04, nerite: 0.12 }[kind] * smooth(0.93, 1, f));
+    const ang = end + (S.n - turn) * TAU, ph = c / cols * TAU, rib = long ? 1 + (kind === 'helena' ? 0.05 : 0.035) * Math.pow(Math.abs(Math.sin(turn * TAU * 2.2)), 2) : 1;
+    const open = (lip ? 0.86 : 1) * rib * (1 + { ramshorn: 0.07, melania: 0.04, helena: 0.05, nerite: 0.12 }[kind] * smooth(0.93, 1, f));
     const rad = S.R * s + S.a * s * Math.cos(ph) * open;
     v.set(rad * Math.cos(ang), rad * Math.sin(ang), S.b * s * Math.sin(ph) * open - S.T * s).applyMatrix4(M).sub(mouth).multiplyScalar(place.s);
     return [v.x + place.at[0], Math.max(v.y + place.at[1], kind === 'nerite' ? 0.014 : -9), v.z + place.at[2], turn, c / cols, 0, k, f, 0];
   }, { flip: true });
 
   // soft body: a foot with a flat sole, a head, two tentacles
-  const L = { ramshorn: [0.50, -0.42, 0.135, 0.17], melania: [0.46, -0.02, 0.085, 0.10], nerite: [0.50, -0.38, 0.28, 0.11] }[kind]; // front, back, half width, height
+  const L = { ramshorn: [0.50, -0.42, 0.135, 0.17], melania: [0.46, -0.02, 0.085, 0.10], helena: [0.50, -0.06, 0.105, 0.12], nerite: [0.50, -0.38, 0.28, 0.11] }[kind]; // front, back, half width, height
   const fr = [25, 10, 6][far], fc = [15, 7, 5][far];
   b.grid(fr, fc, (r, c) => {
     const t = r / (fr - 1), x = lerp(L[1], L[0], t), q = c / (fc - 1) * Math.PI;
@@ -1834,14 +1835,15 @@ function buildSnailGeometry(kind, far = 0) {
     return [x, 0.003, (c / sc * 2 - 1) * w, t, c / sc * 2 - 1, 3, k, t, 0];
   });
   { // the body column fills the mouth of the shell
-    const [x, y, z] = place.at, q = { ramshorn: [0.21, 0.165, 0.165], melania: [0.105, 0.070, 0.082], nerite: [0.33, 0.16, 0.32] }[kind];
-    b.ellipsoid(x + (kind === 'melania' ? -0.01 : 0.03), y - 0.03, z, q[0], q[1], q[2], [8, 5, 3][far], [12, 7, 5][far], [1, k, 0.6, 0], (px, py, pz, nx, ny, nz) => [px, Math.max(0.004, py), pz, nx, ny, nz]);
+    const [x, y, z] = place.at, q = { ramshorn: [0.21, 0.165, 0.165], melania: [0.105, 0.070, 0.082], helena: [0.125, 0.085, 0.10], nerite: [0.33, 0.16, 0.32] }[kind];
+    b.ellipsoid(x + (long ? -0.01 : 0.03), y - 0.03, z, q[0], q[1], q[2], [8, 5, 3][far], [12, 7, 5][far], [1, k, 0.6, 0], (px, py, pz, nx, ny, nz) => [px, Math.max(0.004, py), pz, nx, ny, nz]);
   }
-  const tl = { ramshorn: 0.40, melania: 0.26, nerite: 0.24 }[kind];
+  const tl = { ramshorn: 0.40, melania: 0.26, helena: 0.24, nerite: 0.24 }[kind];
   const tr = [12, 5, 3][far], tc = [6, 4, 4][far]; for (const side of [-1, 1]) b.grid(tr, tc, (r, c) => {
     const t = r / (tr - 1), a = c / (tc - 1) * TAU, rad = (kind === 'ramshorn' ? 0.018 : 0.013) * (1 - 0.72 * t) + (r === 0 ? 0.004 : 0);
     return [L[0] - 0.05 + tl * t * 0.8, 0.06 + rad * Math.cos(a) + tl * (0.28 * t - 0.25 * t * t), side * (0.045 + tl * t * (0.55 - 0.1 * t) + rad * Math.sin(a)), t, c / (tc - 1), 2, k, t, side];
   }, { flip: side > 0 });
+  if (kind === 'helena') b.grid(tr, tc + 1, (r, c) => { const t = r / (tr - 1), a = c / tc * TAU, rad = 0.026 * (1 - 0.45 * t); return [L[0] - 0.13 + 0.17 * t, 0.12 + 0.20 * t + rad * Math.cos(a) * 0.7, rad * Math.sin(a), t, c / tc, 1, k, t, 0]; });
   if (!far) for (const side of [-1, 1]) b.ellipsoid(L[0] - 0.045, 0.082, side * 0.052, 0.013, 0.013, 0.013, 4, 6, [2, k, 5, side]);
   return b.build();
 }
@@ -1897,6 +1899,10 @@ const SNAIL_FRAG = /* glsl */`
       c *= mix(0.62, 1.0, smoothstep(0.0, 0.5, grow));
       cBump = vSize * 0.0035 * sin(round_ * 6.2832 * 13.0) * smoothstep(0.2, 0.6, grow);
       cRough = 0.42 + 0.2 * n.b; gThin = 0.15;
+    } else if (kind == 3) {     // helena: glossy gold cone wound with broad dark bands
+      float b = round_ + 0.03 * (n.r - 0.5), st = smoothstep(0.045, 0.085, abs(fract(b * 3.0 + 0.10) - 0.5) - 0.13);
+      c = mix(vec3(0.62, 0.42, 0.135), vec3(0.78, 0.60, 0.26), n.r * 0.6 + line * 0.4); c = mix(vec3(0.060, 0.022, 0.010), c, st); c *= mix(0.60, 1.0, smoothstep(0.0, 0.45, grow));
+      cBump = vSize * 0.0040 * sin(turn * 6.2832 * 4.0) * smoothstep(0.2, 0.7, grow); cRough = 0.24 + 0.15 * n.b; gThin = 0.12;
     } else {                    // zebra nerite: black zigzag stripes on old gold
       float zig = abs(fract(round_ * 5.0 + 0.2 * n.r) - 0.5) * 0.10 + (n.r - 0.5) * 0.12;
       float st = sin((turn + zig) * 6.2832 * 10.0 + (m.r - 0.5) * 1.6);
@@ -1909,7 +1915,7 @@ const SNAIL_FRAG = /* glsl */`
     float under = smoothstep(0.02, 0.35, vBody.y); c *= mix(0.45, 1.0, under);
     diffuseColor.rgb = c;
   } else {
-    vec3 body = kind == 0 ? vec3(0.34, 0.12, 0.075) : kind == 1 ? vec3(0.23, 0.20, 0.17) : vec3(0.25, 0.22, 0.15);
+    vec3 body = kind == 0 ? vec3(0.34, 0.12, 0.075) : kind == 1 ? vec3(0.23, 0.20, 0.17) : kind == 3 ? vec3(0.36, 0.34, 0.29) : vec3(0.25, 0.22, 0.15);
     vec4 n = texture2D(uNoise, vBody.xz * 1.6 + vBody.y + seed);
     body *= 0.70 + 0.5 * n.r; body = mix(body, body * 0.35, smoothstep(0.5, 0.9, texture2D(uNoise, vBody.xz * 3.0 + seed).g) * 0.6);
     if (part == 3) { body = mix(body * 1.4 + 0.05, vec3(0.30, 0.25, 0.20), 0.45); body *= 0.92 + 0.10 * sin(vBody.x * 60.0 - vA.y * 12.566) * vA.z; // wave running along the sole
@@ -1921,6 +1927,7 @@ const SNAIL_FRAG = /* glsl */`
 }
 `;
 
+const DIGS = (k) => k === 'melania' || k === 'helena';
 class SnailLife {
   constructor(habitat, parent, shared, calm) {
     this.h = habitat; this.calm = calm; this.map = new Map(); this.all = []; this.night = 0; this.focus = null; this.v = new THREE.Vector3();
@@ -1937,20 +1944,20 @@ class SnailLife {
     for (const s of state.snails || []) {
       let a = this.map.get(s.id);
       if (!a) { a = this.make(s); this.map.set(s.id, a); this.all.push(a); }
-      a.stamp = stamp; a.size = s.mm / 10;
+      a.stamp = stamp; a.size = s.mm / 10; a.hungry = clamp(s.hungry ?? 0.4);
     }
     for (let i = this.all.length - 1; i >= 0; i--) if (this.all[i].stamp !== stamp) { const a = this.all[i]; if (a.spot) a.spot.user = null; this.map.delete(a.id); this.all.splice(i, 1); }
     for (const a of this.all) { if (a.spot && !this.h.spots.includes(a.spot)) { a.spot = null; a.surface = 'soil'; } this.settle(a); }
   }
   make(s) {
     const rand = makeRng((hashId(s.id, 9) * 4294967296) >>> 0), h = this.h, kind = SNAIL_KINDS.includes(s.kind) ? s.kind : 'ramshorn';
-    const a = { id: s.id, kind, rand, seed: rand(), size: s.mm / 10, len: s.mm / 10, base: new THREE.Vector3(), pos: new THREE.Vector3(), fwd: new THREE.Vector3(1, 0, 0), up: new THREE.Vector3(0, 1, 0), tf: new THREE.Vector3(1, 0, 0), tu: new THREE.Vector3(0, 1, 0),
-      surface: 'soil', yaw: rand() * TAU, creep: rand(), go: 1, turn: 0, turnTo: 0, timer: rand() * 10, dig: kind === 'melania' ? 0.6 : 0, spot: null };
+    const a = { id: s.id, kind, n: nature(hashId(s.id, 9) * 1e6 | 0), hungry: 0.4, rest: 0, rand, seed: rand(), size: s.mm / 10, len: s.mm / 10, base: new THREE.Vector3(), pos: new THREE.Vector3(), fwd: new THREE.Vector3(1, 0, 0), up: new THREE.Vector3(0, 1, 0), tf: new THREE.Vector3(1, 0, 0), tu: new THREE.Vector3(0, 1, 0),
+      surface: 'soil', yaw: rand() * TAU, creep: rand(), go: 1, turn: 0, turnTo: 0, timer: rand() * 10, dig: DIGS(kind) ? 0.6 : 0, spot: null };
     const r = rand();
-    if (kind !== 'melania' && r < 0.55) { // on the glass; the front pane is where people see them best
+    if (s.glass) { a.surface = 'front'; a.u = -0.1; a.v = 0.45; } else if (!DIGS(kind) && r < 0.55) { // on the glass; the front pane is where people see them best
       a.surface = ['front', 'left', 'right', 'back'][r < 0.30 ? 0 : 1 + ((rand() * 3) | 0)];
       a.u = (rand() - 0.5) * 0.8; a.v = 0.25 + 0.6 * rand();
-    } else if (kind !== 'melania' && r < 0.75) { a.spot = h.find((p) => (p.kind === 'leaf' || p.kind === 'stone' || p.kind === 'wood' ? 1 : 0), a); if (a.spot) { a.spot.user = a; a.surface = 'spot'; } }
+    } else if (!DIGS(kind) && r < 0.75) { a.spot = h.find((p) => (p.kind === 'leaf' || p.kind === 'stone' || p.kind === 'wood' ? 1 : 0), a); if (a.spot) { a.spot.user = a; a.surface = 'spot'; } }
     if (a.surface === 'soil') h.inside((rand() - 0.5) * h.L, (rand() - 0.4) * h.W, 1.5, a.base);
     this.settle(a, true); a.fwd.copy(a.tf); a.up.copy(a.tu);
     return a;
@@ -1958,10 +1965,10 @@ class SnailLife {
   // Smells food on the ground and turns to it; pulls into the shell when somebody big bumps into its head.
   sense(a, dt) {
     if ((a.senseT = (a.senseT ?? a.rand()) - dt) > 0) { const c = a.eye; if (c) { if (c.eaten || c.held) a.eye = null; else { const dx = c.p.x - a.base.x, dz = c.p.z - a.base.z, d = Math.hypot(dx, dz); if (d < a.len * 0.75) { a.go = 0; a.eats = 1; c.k -= dt * 0.02; if (c.k < 0.2) c.eaten = true; } else { let q = Math.atan2(dz, dx) - a.yaw; q = Math.atan2(Math.sin(q), Math.cos(q)); a.yaw += clamp(q, -1, 1) * dt * 0.5; a.go = 1.5; a.eats = 0; a.timer = Math.max(a.timer, 1); } } } return; }
-    a.senseT = 0.7 + a.rand() * 0.6; a.eats = 0; if (a.surface === 'soil' && !a.eye && this.crumbs) a.eye = this.crumbs.nearest(a.base, false, 18); if (a.surface !== 'soil') a.eye = null;
-    if (!(a.hideT > 0) && a.centre) { this.v.copy(a.pos).addScaledVector(a.fwd, a.len * 0.5); for (const o of this.colony?.all || []) if (o.len > a.len * 0.9 && o.mid.distanceToSquared(this.v) < (o.len * 0.32) ** 2 && a.rand() < 0.3) { a.hideT = 2 + a.rand() * 4; break; } }
+    a.senseT = 0.7 + a.rand() * 0.6; a.eats = 0; if (a.surface === 'soil' && !a.eye && this.crumbs) a.eye = this.crumbs.nearest(a.base, false, 9 + 8 * a.n.greedy + 9 * a.hungry); if (a.surface !== 'soil') a.eye = null;
+    if (!(a.hideT > 0) && a.centre) { this.v.copy(a.pos).addScaledVector(a.fwd, a.len * 0.5); for (const o of this.colony?.all || []) if (o.len > a.len * 0.9 && o.mid.distanceToSquared(this.v) < (o.len * 0.32) ** 2 && a.rand() < 0.3) { a.hideT = (2 + a.rand() * 4) * (1.6 - a.n.bold); break; } }
   }
-  startle(p, r) { for (const a of this.all) if (!p || a.base.distanceTo(p) < (r || 8)) a.hideT = 3 + a.rand() * 5; }
+  startle(p, r) { for (const a of this.all) if (!p || a.base.distanceTo(p) < (r || 8)) a.hideT = (3 + a.rand() * 5) * (1.7 - a.n.bold); }
   // Puts the snail on its surface: position, normal and heading.
   settle(a) {
     const h = this.h, c = Math.cos(a.yaw), s = Math.sin(a.yaw);
@@ -1981,16 +1988,16 @@ class SnailLife {
   tick(dt) {
     for (const a of this.all) {
       a.timer -= dt; a.len += (a.size - a.len) * ease(0.5, dt);
-      const shy = a.kind === 'melania' && (this.lampOn || this.night < 0.6) && !a.eye;
-      if (a.timer < 0) { a.timer = 5 + a.rand() * 18; a.go = a.rand() < (shy ? 0.25 : 0.55 + 0.35 * this.night) ? 0.5 + a.rand() * 0.6 : 0; a.turnTo = (a.rand() - 0.5) * 1.4; }
+      const shy = DIGS(a.kind) && (this.lampOn || this.night < 0.6) && !a.eye;
+      if (a.timer < 0) { a.timer = 5 + a.rand() * 18; a.go = a.rand() < (shy ? 0.25 : 0.22 + 0.45 * a.hungry + 0.30 * this.night + 0.22 * a.n.lively) ? (0.5 + a.rand() * 0.6) * (0.75 + 0.5 * a.n.lively) : 0; if (!a.go) a.timer *= 1.5 - a.n.lively * 0.7; a.turnTo = (a.rand() - 0.5) * 1.4; }
       this.sense(a, dt); if (a.hideT > 0) { a.hideT -= dt; a.go = 0; } a.hide = (a.hide || 0) + ((a.hideT > 0 ? 1 : 0) - (a.hide || 0)) * ease(a.hideT > 0 ? 9 : 0.9, dt); if (a.hide > 0.3) a.go = 0;
       const v = a.go * (shy ? 0.02 : 0.085) * (0.5 + a.len * 0.5) * (this.calm ? 0.5 : 1);
       a.turn += (a.turnTo * (a.go > 0 ? 1 : 0.3) - a.turn) * ease(0.8, dt); a.creep += v * dt * 3.2; a.moving = a.go > 0 ? 1 : 0; a.yaw += a.turn * dt * 0.10 * (a.go > 0 ? 1 : 0);
-      a.dig += ((a.kind === 'melania' ? (shy ? 0.62 + 0.25 * a.seed : 0.10) : 0) - a.dig) * ease(0.15, dt);
+      a.dig += ((DIGS(a.kind) ? (shy ? 0.62 + 0.25 * a.seed : 0.10) : 0) - a.dig) * ease(0.15, dt);
       if (a.surface === 'soil') {
         const x = a.base.x + Math.cos(a.yaw) * v * dt, z = a.base.z + Math.sin(a.yaw) * v * dt; this.h.inside(x, z, 1.1, a.base);
         if (a.base.x !== x || a.base.z !== z) { // reached the glass: ramshorns and nerites climb it, melania turns round
-          if (a.kind !== 'melania' || !shy) {
+          if (!DIGS(a.kind) || !shy) {
             a.surface = a.base.x < x ? 'right' : a.base.x > x ? 'left' : a.base.z < z ? 'front' : 'back'; const side = a.base.x !== x;
             a.u = side ? a.base.z / (this.h.W / 2 - 1.2) : a.base.x / (this.h.L / 2 - 1.2); a.v = 0; a.yaw = Math.PI / 2;
           } else a.yaw += 2;
@@ -2308,7 +2315,7 @@ class FishLife {
   /* state → agents */
   update(state, moved) {
     const stamp = (this.stamp = (this.stamp || 0) + 1), g = state.gear || {}, first = !this.started; this.started = true;
-    const night = (state.time?.daylight ?? 1) < 0.35, off = g.lamp === false || g.lampOn === false; this.evening = night || off; this.dark = night && off;
+    const night = (state.time?.daylight ?? 1) < 0.35, off = g.lamp === false || g.lampOn === false; this.evening = night || off; this.dark = night && off; this.mealSoon = !!state.mealSoon && !this.dark;
     this.food = state.food || 0; if (moved) this.hides = null;
     for (const f of state.fish || []) {
       let a = this.map.get(f.id);
@@ -2328,11 +2335,20 @@ class FishLife {
     }
     if (this.played.size > 400) this.played = new Set([...this.played].slice(-100));
   }
+  // A knock on the glass, a net, a cat: the shoal closes up and darts, cories dash or freeze, a betta backs off. The bold calm down sooner.
+  startle(p, R = 14) {
+    for (const a of this.all) {
+      if (a.state !== 'ok' || a.hunt || (p && a.pos.distanceTo(p) > R + 6)) continue; a.fear = clamp(0.55 + 0.6 * (1 - a.n.bold)); a.root = 0; if (a.job === 'food') continue;
+      if (a.kind === 'neon') { a.spurt = 0.5 + 0.5 * a.rand(); a.offT = 0; if (p) { a.vel.add(_aim.copy(a.pos).sub(p).setLength(7)); } }
+      else if (a.kind === 'betta') { a.job = 'patrol'; a.timer = 5; a.watching = null; if (p) { a.goal.copy(a.pos).sub(p).setLength(9).add(a.pos); this.h.inside(a.goal.x, a.goal.z, 2.5, a.goal); a.goal.y = clamp(a.goal.y, this.h.groundAt(a.goal.x, a.goal.z) + 3, this.h.waterY - 3); } }
+      else if (a.mode === 'sit') { if (a.fear > 0.8 && a.kind !== 'ancistrus') this.move(a, 19); else { a.timer = Math.max(a.timer, 3 + 5 * a.fear); a.wait = Math.max(a.wait, 2 + 4 * a.fear); } }
+    }
+  }
   nearest(kind, prey) { let best = null, bd = 1e9; for (const a of this.all) if (a.kind === kind && a.state === 'ok' && !(a.hunt && a.hunt.real)) { const d = prey ? a.pos.distanceTo(prey.mid) : a.seed; if (d < bd) { bd = d; best = a; } } return best; }
 
   make(f) {
     const rand = makeRng((hashId(f.id, 21) * 4294967296) >>> 0), kind = FISH_KINDS.includes(f.kind) ? f.kind : 'neon', V = () => new THREE.Vector3(), L = FISH_LIFE[kind], h = this.h;
-    const a = { id: f.id, kind, L, w: L.w, rand, seed: rand(), size: f.mm / 10, len: f.mm / 10, hungry: f.hungry || 0, hungryTo: 0, pos: V(), fwd: new THREE.Vector3(1, 0, 0), up: UP.clone(), tf: new THREE.Vector3(1, 0, 0), tu: UP.clone(), draw: UP.clone(), vel: V(), foot: V(), claim: V(), claimed: false, centre: V(),
+    const a = { id: f.id, kind, n: nature(hashId(f.id, 21) * 1e6 | 0), fear: 0, L, w: L.w, rand, seed: rand(), size: f.mm / 10, len: f.mm / 10, hungry: f.hungry || 0, hungryTo: 0, pos: V(), fwd: new THREE.Vector3(1, 0, 0), up: UP.clone(), tf: new THREE.Vector3(1, 0, 0), tu: UP.clone(), draw: UP.clone(), vel: V(), foot: V(), claim: V(), claimed: false, centre: V(),
       to: V(), toUp: UP.clone(), toFwd: new THREE.Vector3(1, 0, 0), toOn: null, toSpot: null, on: null, skin: 0, goal: V(), hop: new Hop(), dodge: V(), give: V(), veer: V(), mark: V(), markT: 0, jam: false, push: 0, nav: null, spot: null, hunt: null, mode: 'swim', job: '', air: '', timer: rand() * 6, trip: 0, speed: 0, phase: rand(), swing: 0.3, bend: 0, spread: 1, pale: 0, roll: 0, tilt: 0, gulp: 0, blink: 0, flare: 0, blinkT: rand() * 6,
       off: new THREE.Vector3((rand() - 0.5) * 10, (rand() - 0.5) * 5, (rand() - 0.5) * 6.5), offT: 4 + rand() * 9, huntT: 12 + rand() * 25, airT: 20 + rand() * 60, sideways: rand() < 0.5 ? -1 : 1, side: rand() < 0.5 ? -1 : 1, state: f.state || 'ok', row: 0, rows: 0, turnBy: 0, wait: 0, stuck: 0, blocked: 0, root: 0, call: 0, goIn: 0, spurt: 0, come: 3 + rand() * 4, fed: 0, shown: 0, bites: 0, leave: 0, watching: null, placed: false };
     if (a.state !== 'ok') { h.inside((rand() - 0.5) * h.L * 0.7, (rand() - 0.3) * h.W * 0.7, 2.5, a.pos); a.pos.y = h.groundAt(a.pos.x, a.pos.z) + 1; h.keepOut(a.pos, this.R(a)); a.mode = 'sink'; if (a.state === 'dead') { a.pale = 1; a.roll = 1; } } else this.start(a);
@@ -2442,7 +2458,7 @@ class FishLife {
       if (a.hunt) a.hunt.prey.watched = null; a.hunt = { prey: k.prey, real: true, phase: 'stalk', t: 0, tries: 0, hold: 0, at: new THREE.Vector3() }; if (a.mode !== 'swim') { this.unseat(a); a.mode = 'swim'; } a.air = ''; this.kills.splice(i, 1);
     }
     for (const a of this.all) {
-      a.timer -= dt; if (a.press > 0) a.press -= dt; a.huntT -= dt; a.airT -= dt; a.offT -= dt; a.blinkT -= dt; a.len += (a.size - a.len) * ease(0.5, dt); a.hungry += (a.hungryTo - a.hungry) * ease(0.5, dt); _from.copy(a.pos);
+      a.timer -= dt; if (a.press > 0) a.press -= dt; a.huntT -= dt; a.airT -= dt; a.offT -= dt; a.blinkT -= dt; a.len += (a.size - a.len) * ease(0.5, dt); a.hungry += (a.hungryTo - a.hungry) * ease(0.5, dt); a.fear = Math.max(0, a.fear - dt * (0.05 + 0.10 * a.n.bold)); _from.copy(a.pos);
       o.swing = 0.12; o.beat = 0.7; o.bend = 0; o.spread = 0.8; o.tilt = 0; o.flare = 0; if (a.mode === 'swim' || a.mode === 'travel') a.tu.copy(UP);
       if (a.mode === 'sink') this.sink(a, dt, o);
       else if (a.hunt) this.huntTick(a, dt, o);
@@ -2526,6 +2542,7 @@ class FishLife {
   /* neon tetras: a loose shoal that hovers, drifts on, and snatches sinking crumbs */
   shoalTick(dt) {
     const s = this.shoal, h = this.h; let one = null; s.mid.set(0, 0, 0); s.n = 0; for (const a of this.all) if (a.kind === 'neon' && a.mode === 'swim') { s.mid.add(a.pos); s.n++; one = a; } if (!s.n) return; s.mid.multiplyScalar(1 / s.n); s.t -= dt; if (s.t > 0) return;
+    if (this.mealSoon && one.hungry > 0.22) { s.t = 3 + 3 * h.rand(); s.goal.set(h.food.x + (h.rand() - 0.5) * 3, h.waterY - 3.4, h.food.z + (h.rand() - 0.5) * 2.5); s.waits = true; return; } s.waits = false; // they know where and when it falls
     s.t = 7 + 9 * h.rand(); const lo = h.groundAt(0, 0) + (this.dark ? 2.5 : 5), hi = this.dark ? lo + 7 : h.waterY - 3; _goal.copy(s.goal);
     if (h.openPoint(one.pos, 1.1, s.goal, (p) => (p.y < lo || p.y > hi ? 0 : 0.2 + h.rand() + (h.solid(p) > 3 ? 1.4 : 0) + (p.z > -2 ? 0.7 : 0) + (p.distanceTo(_goal) > 7 ? 0.8 : 0)), 40, 1.0)) { _want.copy(s.goal).sub(s.mid).setY(0); if (_want.lengthSq() > 4) s.dir.copy(_want).normalize(); }
   }
@@ -2535,9 +2552,9 @@ class FishLife {
       c.by = a; o.spread = 0.6; const nose = _e.copy(a.pos).addScaledVector(a.fwd, a.len * 0.46).distanceTo(c.p); this.swim(a, c.p, 7 + 9 * smooth(0.5, 4, nose), dt, 0.2, 7); a.tf.copy(c.p).sub(a.pos).normalize();
       if (nose < 0.34 || a.pos.distanceTo(c.p) < a.len * 0.5) { c.eaten = true; a.gulp = 1; a.bites++; a.wait = 0.8 + a.rand() * 2.2; } return;
     }
-    a.wait -= dt; if (a.offT < 0) { a.offT = 6 + a.rand() * 10; const k = 4.2 + 0.45 * s.n; a.off.set((a.rand() - 0.5) * 2 * k, (a.rand() - 0.5) * k * 0.9, (a.rand() - 0.5) * k * 1.2); if (a.rand() < 0.22) a.spurt = 0.5 + a.rand() * 0.5; }
+    a.wait -= dt; if (a.offT < 0) { a.offT = 6 + a.rand() * 10; const k = (4.2 + 0.45 * s.n) * (1.35 - 0.7 * a.n.social) * (1 - 0.6 * a.fear) * (this.dark ? 1.25 : 1); a.off.set((a.rand() - 0.5) * 2 * k, (a.rand() - 0.5) * k * 0.9, (a.rand() - 0.5) * k * 1.2 + (a.n.bold - 0.5) * 3); if (!this.dark && a.rand() < 0.06 + 0.34 * a.n.lively) a.spurt = 0.5 + a.rand() * 0.5; }
     const g = a.goal.copy(s.goal).add(a.off); h.inside(g.x, g.z, 1.5, g); g.y = clamp(g.y + 0.4 * Math.sin(T * 0.7 + a.seed * 30), h.groundAt(g.x, g.z) + 1.4, h.waterY - 1.2); if (!h.free(g, this.R(a) + 0.3)) h.keepOut(g, this.R(a) + 0.6); h.offLeaves(g, this.RS(a) + 0.35);
-    const d = a.pos.distanceTo(g), slow = (this.dark ? 0.5 : 1) * (a === this.focus ? 0.6 : 1); a.spurt = Math.max(0, a.spurt - dt);
+    const d = a.pos.distanceTo(g), slow = (this.dark ? 0.38 : 0.82 + 0.36 * a.n.lively) * (a === this.focus ? 0.6 : 1); a.spurt = Math.max(0, a.spurt - dt);
     this.swim(a, g, (d > 7 ? 6 : a.L.cruise) * (0.75 + 0.5 * Math.max(0, Math.sin(T * 0.9 + a.seed * 40))) * slow + (a.spurt > 0 ? 9 : 0), dt, 3.5, 2.2); o.spread = 0.65 + 0.35 * Math.sin(T * 0.5 + a.seed * 20);
     if (a.vel.length() < 0.9) { const w = 0.5 * Math.sin(T * 0.31 + a.seed * 50); a.tf.set(s.dir.x * Math.cos(w) - s.dir.z * Math.sin(w), 0.04, s.dir.x * Math.sin(w) + s.dir.z * Math.cos(w)).normalize(); } // hovering side by side
   }
@@ -2545,9 +2562,9 @@ class FishLife {
   /* pygmy cories: hop together, sit, root in the gravel, dash up for air */
   groupTick(dt) {
     const g = this.group, h = this.h; let n = 0; g.mid.set(0, 0, 0); for (const a of this.all) if (a.kind === 'cory' && a.state === 'ok') { g.mid.add(a.pos); n++; } g.n = n; if (!n) return; g.mid.multiplyScalar(1 / n); g.t -= dt;
-    const fed = !this.dark && this.crumbs.list.length > 0; if (fed && !g.fed) { g.goal.set(h.food.x, 0, h.food.z); g.t = 14; g.call++; g.rush = true; } g.fed = fed; if (g.t > 0) return;
-    g.t = 8 + 12 * h.rand(); g.rush = false;
-    for (let k = 0; k < 30; k++) { const an = h.rand() * TAU, d = 5 + h.rand() * 9; h.inside(g.mid.x + Math.cos(an) * d, g.mid.z + Math.sin(an) * d, 3, _goal); h.soil(_goal.x, _goal.z, _goal, _push); if (_push.y > 0.85 && h.bare(_goal.x, _goal.z, 4) && h.leafyAt(_goal.x, _goal.y + 0.4, _goal.z) > 1.2 && (!fed || Math.hypot(_goal.x - h.food.x, _goal.z - h.food.z) < 6)) { g.goal.copy(_goal); g.call++; break; } }
+    const fed = !this.dark && this.crumbs.list.length > 0; if (fed && !g.fed) { g.goal.set(h.food.x, 0, h.food.z); g.t = 14; g.call++; g.rush = true; } g.fed = fed; if (this.mealSoon && !fed && !g.early && g.t > 0) { g.t = 0; g.early = true; } if (!this.mealSoon) g.early = false; if (g.t > 0) return;
+    g.t = 8 + 12 * h.rand(); g.rush = false; const early = this.mealSoon && !fed;
+    for (let k = 0; k < 30; k++) { const an = h.rand() * TAU, d = 5 + h.rand() * 9; if (early) h.inside(h.food.x + (h.rand() - 0.5) * (4 + k * 0.4), h.food.z + (h.rand() - 0.5) * (4 + k * 0.4), 3, _goal); else h.inside(g.mid.x + Math.cos(an) * d, g.mid.z + Math.sin(an) * d, 3, _goal); h.soil(_goal.x, _goal.z, _goal, _push); if (_push.y > 0.85 && h.bare(_goal.x, _goal.z, 4) && h.leafyAt(_goal.x, _goal.y + 0.4, _goal.z) > 1.2 && (!fed || Math.hypot(_goal.x - h.food.x, _goal.z - h.food.z) < 6)) { g.goal.copy(_goal); g.call++; break; } }
   }
   sit(a, dt, o) {
     const T = this.time, h = this.h, g = this.group; o.swing = 0.04; o.beat = 0.5; o.spread = 0.5 + 0.4 * Math.sin(T * 0.23 + a.seed * 12); o.bend = 0.25 * Math.sin(T * 0.5 + a.seed * 30); a.wait -= dt;
@@ -2559,7 +2576,7 @@ class FishLife {
         a.root = Math.max(0, a.root - dt); o.tilt = 0.36 + 0.10 * Math.sin(T * 7 + a.seed * 9); o.swing = 0.35; o.beat = 3.2;
         if (c) { c.by = a; a.tf.copy(c.p).sub(a.foot); if (_e.copy(a.pos).addScaledVector(a.fwd, a.len * 0.42).distanceTo(c.p) < 0.55) { c.nib += dt * 3; if (c.nib > 1) { c.eaten = true; a.gulp = 1; } } else if (!this.creep(a, 1.6, dt)) { a.blocked += dt; if (a.blocked > 1.5) { a.blocked = 0; c.by = null; this.move(a); return; } } }
         else { a.tf.applyAxisAngle(a.tu, dt * 0.9 * Math.sin(T * 0.8 + a.seed * 20)); if (!this.creep(a, 0.8, dt)) a.root = 0; }
-      } else if (a.timer < 0) { a.timer = 4 + a.rand() * 9; if (a.rand() < 0.55) a.root = 1.5 + a.rand() * 3; else if (a.rand() < 0.3) { this.move(a); return; } }
+      } else if (a.timer < 0) { a.timer = (4 + a.rand() * 9) * (1.35 - 0.7 * a.n.lively) * (this.dark ? 2.4 : 1); if (a.rand() < (this.dark ? 0.12 : 0.30 + 0.25 * a.n.greedy + 0.35 * a.hungry)) a.root = 1.5 + a.rand() * 3; else if (a.rand() < (this.dark ? 0.08 : 0.18 + 0.26 * a.n.lively)) { this.move(a); return; } }
     } else if (a.kind === 'ancistrus' && this.ancistrus(a, dt, o)) return;
     else if (a.kind === 'oto' || (this.evening && a.job !== 'food')) this.graze(a, dt, o);
     if (a.mode !== 'sit') return;
@@ -2581,7 +2598,7 @@ class FishLife {
     const T = this.time, slow = (a.kind === 'oto' ? 0.55 : 0.32) * (this.calm ? 0.6 : 1); o.bend = 0.45 * Math.sin(T * 2.6 + a.seed * 30); o.swing = 0.10; o.beat = 1.1; a.gulp = Math.max(a.gulp, 0.35 + 0.35 * Math.sin(T * 9)); if (a.wait > 0) return;
     if (a.turnBy > 0) { const s = Math.min(a.turnBy, dt * slow / (0.30 * a.len)); a.turnBy -= s; a.tf.applyAxisAngle(a.tu, s * a.sideways); if (a.on !== 'leaf' && !this.creep(a, slow * 0.9, dt)) a.blocked += dt; if (a.turnBy <= 0) { a.sideways *= -1; a.row = 1.6 + a.rand() * 3.2; a.rows++; a.wait = a.rand() < 0.3 ? 0.5 + a.rand() * 1.5 : 0; } }
     else { a.row -= slow * dt; if (a.on !== 'leaf' && !this.creep(a, slow, dt)) a.row = 0; if (a.row <= 0) a.turnBy = Math.PI * (0.9 + 0.2 * a.rand()); }
-    if ((a.timer < 0 && a.rows > 1) || a.rows > 5 || a.blocked > 2.5) { a.blocked = 0; this.move(a); }
+    if ((a.timer < 0 && a.rows > 1) || a.rows > (a.hungry > 0.5 ? 2 : 3 + 4 * (1 - a.n.lively)) || a.blocked > 2.5) { a.blocked = 0; this.move(a); }
   }
   // Hidden by day, out in the evening; comes to food slowly and drives the others away from it. True = it has left its seat.
   ancistrus(a, dt, o) {
@@ -2613,7 +2630,8 @@ class FishLife {
     const h = this.h, T = this.time, r = a.rand, c = !this.dark && a.bites < 4 ? this.crumbs.nearest(a.pos, true, 11, a) : null; o.spread = 0.55 + 0.25 * Math.sin(T * 0.4 + a.seed * 9); a.wait -= dt; if (!this.crumbs.list.length) a.bites = 0;
     if (c) { c.by = a; this.swim(a, c.p, 8, dt, 0.2, 5); a.tf.copy(c.p).sub(a.pos).normalize(); if (a.pos.distanceTo(c.p) < a.len * 0.52) { c.eaten = true; a.gulp = 1; a.bites++; } return; }
     if (!a.job || a.timer < 0) {
-      const k = r(); a.nav = null; a.shown = 0; a.wait = 0; a.job = '';
+      const k = r() * (1.35 - 0.7 * a.n.bold); a.nav = null; a.shown = 0; a.wait = 0; a.job = ''; if (this.mealSoon && a.hungry > 0.25 && a.airT > 0) { a.job = 'wait'; a.timer = 5 + r() * 4; a.goal.set(h.food.x + (r() - 0.5) * 4, h.waterY - this.R(a) - 1.6, h.food.z + (r() - 0.5) * 3); h.inside(a.goal.x, a.goal.z, 2.5, a.goal); }
+      else
       if (a.airT < 0) { a.airT = 50 + r() * 60; a.job = 'air'; a.goal.set(a.pos.x + (r() - 0.5) * 8, h.waterY - this.R(a) * 0.7, a.pos.z + (r() - 0.5) * 6); h.inside(a.goal.x, a.goal.z, 2.5, a.goal); a.timer = 7; }
       else if (k < 0.42) { let best = null, bs = 0; for (const s of this.colony.all) if (!s.prey && s.mode !== 'race' && s.len > 0.9 && h.leafy(s.mid) > this.RS(a)) { const v = (0.3 + r()) / (4 + s.mid.distanceTo(a.pos)); if (v > bs) { bs = v; best = s; } } a.watching = best; if (best) { a.job = 'visit'; a.timer = 9 + r() * 5; } }
       else if (k < 0.60 && !this.dark) { a.job = 'show'; a.timer = 13; a.goal.set((r() - 0.5) * h.L * 0.6, lerp(h.groundAt(0, 0) + 5, h.waterY - 5, r()), h.W / 2 - a.len * 0.55 - 0.5); }
@@ -3328,8 +3346,8 @@ export function createCreatures({ scene, groundAt, perches, tankSize, quality = 
     focusInfo(id, type = 'shrimp') { if (type === 'cat') return cat.mode === 'none' ? null : { centre: cat.focusPoint(), fwd: cat.facing(), up: UP, len: 13 }; const a = animals[type]?.map.get(id); return a ? { centre: a.centre, fwd: a.f0 || a.fwd, up: a.u0 || a.up, len: a.len } : null; },
     // the empty shell or the dead shrimp that lies nearest to the front pane
     lying(kind) { let b = null; const l = kind === 'shell' ? colony.shells : colony.all.filter((a) => a.state === 'dead'); for (const a of l) { const p = kind === 'shell' ? a.base : a.pos; if (!b || p.z > b.p.z) b = { p, len: a.len || 2 }; } return b; },
-    mindOf(id, type = 'shrimp') { const a = animals[type]?.map.get(id); if (!a) return null; if (type === 'shrimp') return { say: sayShrimp(a, !a.fem), needs: needs(a.mind), nature: natureText(id, !a.fem), act: a.mind.act }; const t = performance.now() / 1000; if (type !== 'fish') return { say: saySnail(a, snails.night, t), needs: snailNeeds(a, snails.night) }; let n = 0, near = 99, big = 0; for (const o of animals.fish.all) { if (o.kind === a.kind) { n++; if (o !== a) near = Math.min(near, o.pos.distanceTo(a.pos) / a.len); } else if (o.kind === 'betta') big = 1; } const c = { n, near, big, dark: animals.fish.dark, high: (a.pos.y - habitat.groundAt(a.pos.x, a.pos.z)) / a.len, t }; return { say: sayFish(a, c), needs: fishNeeds(a, c) }; },
-    startle(point, radius) { colony.startle(point, radius); snails.startle(point, Math.min(radius || 6, 7)); },
+    mindOf(id, type = 'shrimp') { const a = animals[type]?.map.get(id); if (!a) return null; if (type === 'shrimp') return { say: sayShrimp(a, !a.fem), needs: needs(a.mind), nature: natureText(id, !a.fem), act: a.mind.act }; const t = performance.now() / 1000; if (type !== 'fish') return { say: saySnail(a, snails.night, t), needs: snailNeeds(a, snails.night), nature: natureText(a.n, false, ['bold', 'lively', 'greedy']) }; let n = 0, near = 99, big = 0; for (const o of animals.fish.all) { if (o.kind === a.kind) { n++; if (o !== a) near = Math.min(near, o.pos.distanceTo(a.pos) / a.len); } else if (o.kind === 'betta') big = 1; } const c = { n, near, big, dark: animals.fish.dark, soon: animals.fish.mealSoon && a.hungry > 0.22, high: (a.pos.y - habitat.groundAt(a.pos.x, a.pos.z)) / a.len, t }; return { say: sayFish(a, c), needs: fishNeeds(a, c), nature: natureText(a.n, true, a.kind === 'betta' || a.kind === 'ancistrus' ? ['bold', 'lively', 'greedy'] : ['bold', 'lively', 'social', 'greedy']) }; },
+    startle(point, radius) { colony.startle(point, radius); snails.startle(point, Math.min(radius || 6, 7)); fish.startle(point, radius); },
     feedAt,
     dispose() { drawer.dispose(); snails.dispose(); fish.dispose(); crumbs.dispose(); leaves.dispose(); cat.dispose(); proxies.dispose(); shadows.dispose(); shared.uNoise.value.dispose(); root.removeFromParent(); },
     pickables() { return proxies.list(); },

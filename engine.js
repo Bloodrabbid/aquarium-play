@@ -8,8 +8,9 @@ import { child, moveOld, score, col, want, fits, buyLine } from './genes.js';
 import { ITEMS, itemSum } from './items.js';
 import { RULES2, dayFinds, findHarm, decide2, siphonBack, AFTER as AFTER2 } from './finds.js';
 import { RULES3, AFTER3, decide3, dayYear, almanac, coldBy, isSeason, feederHour, buyFeeder } from './seasons.js';
+import { RULES5, AFTER5, decide5, dayLater, isLater, acTo } from './later.js';
 import { RULES4, AFTER4, decide4, dayVine, isVine, vineHour, vineSurf, vineHide, vineSip, vineWeek, inTank } from './vine.js';
-const AFTER = { ...AFTER2, ...AFTER3, ...AFTER4 };
+const AFTER = { ...AFTER2, ...AFTER3, ...AFTER4, ...AFTER5 };
 export const VERSION = 3;
 const { exp, log, log10, max, min, abs, round, floor, ceil, sqrt, sin, cos, PI, pow } = Math;
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -64,7 +65,7 @@ export function env(G, h = G.h) {
   const out = byMonth(OUT_T, d) + 4 * dayNoise(G, h, 11) + 4 * daySin;
   const outMean = byMonth(OUT_T, d) + 4 * dayNoise(G, h, 11), slow = byMonth(OUT_T, d) + 5.4 * (0.22 * dayNoise(G, h, 11) + 0.3 * dayNoise(G, h - 24, 11) + 0.28 * dayNoise(G, h - 48, 11) + 0.2 * dayNoise(G, h - 72, 11)); // стены прогреваются и остывают дня три
   let room = heating ? 23 + 0.9 * dayNoise(G, h, 12) + 0.5 * daySin : clamp(slow + 6, 17.5, 31.5) + 0.8 * daySin;
-  room -= coldBy(G, h);
+  room = acTo(G, room - coldBy(G, h), h);
   const rh = heating ? clamp(0.29 + 0.05 * dayNoise(G, h, 13), 0.2, 0.45) : 0.62 + 0.1 * dayNoise(G, h, 13);
   const decl = 23.4 * sin((2 * PI * ((d.getMonth() * 30.4 + d.getDate()) - 80)) / 365), half = 6 + 1.7 * (decl / 23.4) * 1.0;
   const sunUp = clamp(cos(((t - 13) / (2 * half)) * PI), 0, 1), clear = clamp(0.62 + 0.55 * dayNoise(G, h, 14), 0.08, 1);
@@ -144,8 +145,10 @@ export function geo(G) {
   const side = (2 * (t.L + t.W) * (t.H - 2)) / 1e4, top = A / 1e4;
   return { ...t, A, depth, full, side, top, weight: full + (A * depth * 1.5) / 1000 + t.glass + hard * 1.2 };
 }
+const DK = 3.2, JK = 0.5; // тесная колония: самки носят реже, мальков выживает меньше. Половина силы при трёх креветках на литр
+const LFILM = 0.045; // г налёта в сутки на мокрых камнях под водопадом: сюда вода всё время приносит крошки листьев
 function surfaces(G, g) { // где растёт налёт, м²
-  return g.side * 0.9 + g.top * (G.cfg.soil === 'none' ? 1 : 2.4) + (G.cfg.wood ? 0.14 : 0) + (G.cfg.stone !== 'none' ? 0.08 : 0) + (G.cfg.cave ? 0.03 : 0) + itemSum(G.cfg.items, g).surf + 0.06 * G.cfg.leaves + 0.11 * G.p.moss + 0.05 * G.p.stems + 0.03 * G.p.floats + 0.04 * G.p.anub + vineSurf(G);
+  return g.side * 0.9 + g.top * (G.cfg.soil === 'none' ? 1 : 2.4) + (G.cfg.wood ? 0.14 : 0) + (G.cfg.stone !== 'none' ? 0.08 : 0) + (G.cfg.cave ? 0.03 : 0) + itemSum(G.cfg.items, g).surf + 0.06 * G.cfg.leaves + 0.11 * G.p.moss + 0.05 * G.p.stems + 0.03 * G.p.floats + 0.04 * G.p.anub + vineSurf(G) + (G.land ? 0.34 : 0); // у большого мира ещё каменная кладка и ступени водопада
 }
 const PL = { // растения: рост в сутки, предел г сухой массы на 30 л, свет/тень
   moss: { mu: 0.066, cap: 6, k: 0.42, r: 0.0042 }, stems: { mu: 0.075, cap: 9, k: 1.0 }, floats: { mu: 0.1, cap: 3, k: 0.7 }, anub: { mu: 0.021, cap: 5, k: 0.35, r: 0.0042 },
@@ -213,7 +216,7 @@ export const FISH = {
 };
 const fwet = (L) => 1.15e-5 * L * L * L;
 export function addFish(G, k, o = {}) { const id = G.id++; G.f.push({ i: id, k, L: FISH[k].L * (0.9 + 0.2 * hash(G.seed, id, 41)), e: o.e ?? 0.45 + 0.4 * hash(G.seed, id, 42), H: 0, th: -log(max(1e-6, hash(G.seed, id, 43))), t0: G.h, D: [0, 0, 0, 0, 0], z: new Array(CAUSES.length).fill(0) }); }
-export function addSnail(G, k, mm) { const id = G.id++; G.sn.push({ i: id, k, L: mm ?? { r: 9, m: 12, n: 18 }[k] * (0.8 + 0.4 * hash(G.seed, id, 51)), e: 1, H: 0, th: -log(max(1e-6, hash(G.seed, id, 52))), D: 0 }); }
+export function addSnail(G, k, mm) { const id = G.id++; G.sn.push({ i: id, k, L: mm ?? { r: 9, m: 12, n: 18, h: 19 }[k] * (0.8 + 0.4 * hash(G.seed, id, 51)), e: 1, H: 0, th: -log(max(1e-6, hash(G.seed, id, 52))), D: 0 }); }
 const need = (s) => 0.011 * pow(wet(s.L), 0.8);     // г сухого корма в сутки при 24 °C
 
 /* ───────── один час жизни ───────── */
@@ -281,13 +284,13 @@ export function step(G) {
     const r = G.p[n] * (q.r || 0.0055) * Q(2, T, 24) * dt; G.p[n] -= r; resp += r; b.mulmN += r * 30; }
   if (E.lampOn || E.sun > 0.05) G.p.health = clamp(G.p.health + ((nF * cF * 1.35 > 0.62 || (G.fert > h && nF > 0.2) ? 1 : 0.25) - G.p.health) * 0.135 * dt, 0, 1);
   let ag = b.alg * 1.7 * (aI / (aI + 1.1)) * ((w.tan * 1.6 + w.no3) / (w.tan * 1.6 + w.no3 + 0.5)) * Q(1.8, T, 24) * max(0, 1 - b.alg / aCap) * dt * (G.set.lightH > 8 ? 1 + 0.12 * (G.set.lightH - 8) : 1);
-  let bg = b.bio * 0.3 * (1 + 0.35 * min(2, max(0, cfg.leaves - 0.22))) * Q(2, T, 24) * max(0, 1 - b.bio / bCap) * dt; ag *= 0.8 + 0.2 * shade; // листья кормят плёнку, тень тормозит водоросли
+  let bg = b.bio * 0.3 * (1 + 0.35 * min(2, max(0, cfg.leaves - 0.22))) * Q(2, T, 24) * max(0, 1 - b.bio / bCap) * dt; if (G.land) bg += LFILM * max(0, 1 - b.bio / bCap) * min(1, 0.4 + cfg.leaves) * dt; ag *= 0.8 + 0.2 * shade; // листья кормят плёнку, тень тормозит водоросли
   // азот на рост: налёт берёт половину из органики, остальное — из воды; не хватает — рост пропорционально меньше
   let nb = bg * 45, fromM = min(nb * 0.5, b.mulmN * 0.2), want = dPl * 30 + ag * 50 + nb - fromM, upT = min(want * 0.75, w.tan * V1 * 0.25), upN = min(want - upT, w.no3 * V1 * 0.4);
   if (upT + upN < want) upT = min(want - upN, w.tan * V1 * 0.25);
   const phi = want > 0 ? (upT + upN) / want : 1; if (phi < 1) { dPl *= phi; ag *= phi; bg *= phi; fromM *= phi; }
   for (const n in PL) G.p[n] += gp[n] * min(1, phi);
-  b.mulmN -= fromM; b.bio = max(0, b.bio + bg); const ad = b.alg * 0.05 * dt; b.alg = max(0, b.alg + ag - ad); b.mulmN += ad * 50; const co2dem = (dPl + ag) * 1500;
+  b.mulmN -= fromM; b.bio = max(0, b.bio + bg); const ad = b.alg * 0.05 * dt; b.alg = max(0, b.alg + ag - ad); b.mulmN += ad * 50; const co2dem = (dPl + ag) * 950;   // часть углерода растения берут из грунта и из своего же ночного дыхания
   if (b.bio < 0.004) { G.N.in += (0.004 - b.bio) * 45; b.bio = 0.004; } if (b.alg < 0.002) { G.N.in += (0.002 - b.alg) * 50; b.alg = 0.002; } // споры и пыль из воздуха
   const gg = b.gw * 1.9 * clamp((aI - 0.9) / 1.6, 0, 1) * ((w.tan * 2 + w.no3) / (w.tan * 2 + w.no3 + 2)) * dt; b.gw = clamp(b.gw + gg * (1 - b.gw) - b.gw * (0.22 + 0.02 * (G.p.floats + G.p.stems)) * dt, 0.0005, 1);
   const den = w.no3 * V1 * (1 - exp(-(0.004 + 0.004 * max(0, g.depth - 2)) * dt)); // денитрификация в грунте
@@ -311,7 +314,7 @@ export function step(G) {
   /* газы */
   const kl = (0.9 + (cfg.filter === 'sponge' ? 6.5 : 3.6) * flow + (G.land ? 0.9 + 6.4 * flow : 0) + (G.cup && h < G.cup ? 2.2 : 0)) * (1 - 0.5 * b.film) * (lid ? 0.92 : 1) * (lidCat ? 0.86 : 1), kd = (kl * g.A) / (V1 * 1000);
   const re = (o2use + resp * 1200) / V1, pr = ((dPl + ag) * 1200) / V1;
-  { const s = o2sat(w.T), c = co2atm(w.T, E.heating ? 950 : 650), n = 4; for (let i = 0; i < n; i++) { w.o2 = clamp((w.o2 + (pr - re) / n + (kd / n) * s) / (1 + kd / n), 0.05, 22); w.co2 = clamp((w.co2 + (re * 1.15) / n + ((kd * 0.9) / n) * c) / (1 + (kd * 0.9) / n + co2dem / V1 / n / (w.co2 + 0.4)), 0.12, 60); } } // по 15 минут
+  { const s = o2sat(w.T), c = co2atm(w.T, E.heating ? 950 : 650), n = 4; for (let i = 0; i < n; i++) { w.o2 = clamp((w.o2 + (pr - re) / n + (kd / n) * s) / (1 + kd / n), 0.05, 22); w.co2 = clamp((w.co2 + (re * 1.15) / n + ((kd * 1.35) / n) * c) / (1 + (kd * 1.35) / n + co2dem / V1 / n / (w.co2 + 0.4)), 0.12, 60); } } // по 15 минут
 
   /* прочее в воде */
   w.clm *= exp(-(0.5 + 0.6 * b.bio) * dt); w.cu = max(0, w.cu * exp(-0.035 * dt)); w.ins *= exp(-0.06 * dt); w.tann += (cfg.wood ? (cfg.soaked ? 0.012 : 0.06) * exp(-h / 900) : 0) * dt * (26 / V1) + 0.004 * cfg.leaves * dt; w.tann *= exp(-0.012 * dt);
@@ -334,7 +337,7 @@ function eat(G, S, T, dt, out) {
   const b = G.b, q = Q(2.1, T, 24); let exc = 0, o2 = 0, ca = 0;
   let A = 0, J = 0, R = 0, M = 0, NE = 0, FA = 0, FF = 0;
   for (const s of G.s) { s.q = need(s) * q; if (s.L > 7) A += s.q * clamp(1 + (1 - s.e) * 6, 0.15, 3); else J += s.q * clamp(1 + (1 - s.e) * 5, 0.15, 2.5); }
-  for (const s of G.sn) { s.q = 0.0011 * pow(s.L / 10, 2.3) * q; if (s.k === 'r') R += s.q; else if (s.k === 'm') M += s.q; else NE += s.q * 1.5; }
+  for (const s of G.sn) { s.q = 0.0011 * pow(s.L / 10, 2.3) * q; if (s.k === 'r') R += s.q; else if (s.k === 'm') M += s.q; else if (s.k === 'h') s.q = 0; else NE += s.q * 1.5; }
   for (const f of G.f) { f.q = FISH[f.k].need * fwet(f.L) * q * 1.2; if (FISH[f.k].diet === 'algae') FA += f.q * clamp(1 + (1 - f.e) * 5, 0.2, 3); else FF += f.q * clamp(1 + (1 - f.e) * 5, 0.2, 3); }
   const tot = A + J + R + M + NE + FA + FF; if (tot <= 0) return { exc: 0, o2: 0, ca: 0 };
   // сначала корм
@@ -356,8 +359,8 @@ function eat(G, S, T, dt, out) {
   for (const s of G.s) { const act = clamp(1 + (1 - s.e) * (s.L > 7 ? 6 : 5), 0.15, 3), ratio = (s.L > 7 ? r.A : r.J) * act, tau = 5 + 0.55 * s.L; s.e = clamp(s.e + ((min(5, ratio) - 1) * dt * q) / tau, 0, 1.15);
     const Li = s.k === 'a' ? 48 : s.x === 'f' ? 29 : 23.5; if (s.e > 0.35 && !s.eg) { const L0 = s.L, kg = 0.0094 * (T < 28 ? Q(1.75, T, 24) : 1.25 * max(0.3, 1 - (T - 28) * 0.12)) * clamp(s.e, 0, 1); s.L += (Li - s.L) * kg * dt * (s.k === 'a' ? 0.4 : 1); dN += (wet(s.L) - wet(L0)) * NS; } o2 += wet(s.L) * 0.42 * q; }
   const full = { r: r.R, m: r.M, n: r.NE }; const born = [];
-  for (const s of G.sn) { const y = full[s.k]; s.e = clamp(s.e + ((y - 0.45) * dt) / 14, 0, 1); const Lm = { r: 17, m: 24, n: 22 }[s.k]; const L0 = s.L; if (s.e > 0.4) s.L += (Lm - s.L) * 0.011 * dt * y * clamp((G.w.gh - 1.5) / 3, 0.05, 1); const sh = (l) => 0.055 * pow(l / 10, 3); ca += (sh(s.L) - sh(L0)) * 1000 / 17.85 * 0.25; dN += (pow(s.L, 3) - pow(L0, 3)) * 2.2e-4 * 10; o2 += pow(s.L / 10, 3) * 0.05 * q;
-    if (s.k !== 'n' && s.L > (s.k === 'r' ? 8 : 12) && s.e > 0.75 && G.sn.length + born.length < 160) { const p = (s.k === 'r' ? 0.16 : 0.07) * (s.e - 0.7) * 3.3 * y * dt; if (hash(G.seed, s.i, G.h, 61) < p) born.push(s.k); } }
+  for (const s of G.sn) { const y = full[s.k] ?? 0.45; s.e = clamp(s.e + ((y - 0.45) * dt) / 14, 0, 1); const Lm = { r: 17, m: 24, n: 22, h: 24 }[s.k]; const L0 = s.L; if (s.e > 0.4) s.L += (Lm - s.L) * 0.011 * dt * y * clamp((G.w.gh - 1.5) / 3, 0.05, 1); const sh = (l) => 0.055 * pow(l / 10, 3); ca += (sh(s.L) - sh(L0)) * 1000 / 17.85 * 0.25; dN += (pow(s.L, 3) - pow(L0, 3)) * 2.2e-4 * 10; o2 += pow(s.L / 10, 3) * 0.05 * q;
+    if (s.k !== 'n' && s.k !== 'h' && s.L > (s.k === 'r' ? 8 : 12) && s.e > 0.75 && G.sn.length + born.length < 160) { const p = (s.k === 'r' ? 0.16 : 0.07) * (s.e - 0.7) * 3.3 * y * dt; if (hash(G.seed, s.i, G.h, 61) < p) born.push(s.k); } }
   for (const k of born) { addSnail(G, k, 1.5); G.flags.snailBorn = 1; }
   for (const f of G.f) { const y = FISH[f.k].diet === 'algae' ? r.FA : r.FF, act = clamp(1 + (1 - f.e) * 5, 0.2, 3); f.e = clamp(f.e + ((min(16, y * act) - 1) * dt) / (12 + f.L * 0.12), 0, 1.1); if (f.e > 0.5) { const L0 = f.L; f.L += (FISH[f.k].Lmax - f.L) * 0.0055 * dt; dN += (fwet(f.L) - fwet(L0)) * 25; } o2 += fwet(f.L) * 0.3 * q; }
   b.resN += eN * 0.75 - dN; b.mulmN += eN * 0.25; if (b.resN > 0) { exc = b.resN * 0.3; b.resN -= exc; }
@@ -377,7 +380,7 @@ function live(G, dt, ph, flow, out, S) {
   const o2h = w.o2 < 2.6 ? min(1.5, 3.2 * pow(2.6 - w.o2, 2)) : 0;
   const th = T > 29 ? 0.0008 * exp(0.9 * (T - 31)) : T < 12 ? 0.015 * pow(12 - T, 1.7) : 0;
   const male = G.s.some((s) => s.x === 'm' && s.k === 'n' && s.L > 13), no3h = max(0, w.no3 - 40) * 0.0006;
-  const bm = G.s.reduce((a, s) => a + wet(s.L), 0) / G.V, crowd = G.land ? max(0.1, clamp(G.b.bio / (0.006 * (G.s.length + 6)), 0, 1) * clamp(1.6 - G.s.filter((s) => s.L >= 7).length / 50)) : 1 / (1 + pow(bm / 0.19, 2)); // в закрытом мире самки носят икру реже, когда налёта мало
+  const bm = G.s.reduce((a, s) => a + wet(s.L), 0) / G.V, big7 = G.s.reduce((a, s) => a + (s.L >= 7 ? 1 : 0.55), 0), dens = big7 / G.V, crowd = G.land ? clamp(0.3 + G.b.bio / (0.006 * (G.s.length + 6))) / (1 + pow(big7 / 55, 2)) : 1 / (1 + pow(dens / DK, 2)); // в закрытом мире самки носят икру реже, когда налёта мало
   const mineral = w.gh - (G.care.shells === 'out' ? 1 : 0); // съеденный панцирь возвращает кальций
   const babies = [], dead = [], ageF = Q(1.8, T, 23), inc = incubation(T);
   for (const s of G.s) {
@@ -387,7 +390,7 @@ function live(G, dt, ph, flow, out, S) {
     hz(CI.o2, o2h * dt); hz(CI.temp, th * dt * (small ? 1.5 : 1)); hz(CI.shock, 0.02 * s.sh * dt * (small ? 1.5 : 1)); s.sh *= exp(-dt / 2.2);
     if (s.e < 0.12) hz(CI.starve, (0.12 - s.e) * 2.6 * dt);
     s.a = (s.a ?? max(0, age)) + ageF * dt; hz(CI.age, 7e-6 * exp(0.0165 * (s.k === 'a' ? s.a * 0.45 : s.a)) * dt);
-    if (small && s.k === 'n') { hz(CI.juv, (s.L < 5 ? 0.034 : 0.011) * (1 + 3 * min(1, bm)) * open * litter * dt); if (harm.fry && s.L < 5) hz(CI.pred, harm.fry * dt); if (s.L < 6.5) { if (suck) hz(CI.filter, suck * dt); hz(CI.pred, ((pred * (30 / G.V) * (s.L < 5 ? 1 : 0.4)) / hide + 0.16 * max(0, G.b.pl - 0.12)) * dt); } }
+    if (small && s.k === 'n') { hz(CI.juv, (s.L < 5 ? 0.034 : 0.011) * (1 + 3 * min(1, bm)) * (G.land ? 1 + 5 * pow(big7 / 65, 3) : (1 + JK * pow(dens / DK, 3)) * (1 + 0.45 * (G.inb || 0))) * open * litter * dt); if (harm.fry && s.L < 5) hz(CI.pred, harm.fry * dt); if (s.L < 6.5) { if (suck) hz(CI.filter, suck * dt); hz(CI.pred, ((pred * (30 / G.V) * (s.L < 5 ? 1 : 0.4)) / hide + 0.16 * max(0, G.b.pl - 0.12)) * dt); } }
     if (bigP && s.L >= 6.5 && s.L < 20) hz(CI.pred, (bigP * (20 - s.L)) / 8 / (0.6 + 0.4 * hide) * dt);
     hz(CI.base, (0.00035 + (s.weak || 0) + (small ? 0 : harm.all)) * dt); hz(CI.no3, no3h * dt); hz(CI.acid, ac * (small ? 1.5 : 1) * dt); if (s.weak) s.weak *= exp(-dt / 6);
     // линька
@@ -449,7 +452,7 @@ export function arranged(G, n, wood) { // переставили предмет�
 export function rinseFilter(G, how) { G.b.clog = 0.06; if (how === 'tap') { G.b.af *= 0.22; G.b.nf *= 0.18; } else { G.b.af *= 0.93; G.b.nf *= 0.93; } spend(G, 'clean', 10); }
 export function scrape(G, share = 1) { const a = G.b.alg * 0.65 * share; G.b.alg -= a; G.b.mulmN += a * 50 * 0.6; G.N.out += a * 50 * 0.4; spend(G, 'clean', 8); }
 export function trim(G, share = 1) { /* редкое не стригут */ let m = 0; const fr = plantFrac(G); for (const n of ['moss', 'stems', 'floats', 'anub']) { const f = { moss: 0.35, stems: 0.5, floats: 0.6, anub: 0.1 }[n] * clamp((fr[n] - { moss: 0.45, stems: 0.3, floats: 0.2, anub: 0.5 }[n]) / 0.35, 0, 1); m += G.p[n] * f * share; G.p[n] *= 1 - f * share; } G.N.out += m * 30; spend(G, 'clean', 15 * share); }
-export function catchSnails(G) { let k = 0; G.sn = G.sn.filter((s, i) => { const go = s.k !== 'n' && hash(G.seed, s.i, G.h, 161) < 0.6; if (go) { k++; G.N.out += pow(s.L, 3) * 2.2e-4 * 10; } return !go; }); spend(G, 'clean', 10); return k; }
+export function catchSnails(G) { let k = 0; G.sn = G.sn.filter((s, i) => { const go = s.k !== 'n' && s.k !== 'h' && hash(G.seed, s.i, G.h, 161) < 0.6; if (go) { k++; G.N.out += pow(s.L, 3) * 2.2e-4 * 10; } return !go; }); spend(G, 'clean', 10); return k; }
 export function skim(G) { G.N.out += G.b.foodN * 0.8; G.b.foodN *= 0.2; spend(G, 'feed', 2); }
 
 /* подмена воды целиком: слить, приготовить, залить */
@@ -522,7 +525,7 @@ export function lifeEvents(G) { // после каждого часа: что с
   if (e && G.V > 1) { const life = G.stat.stocked != null; if (life && G.flags.batt && cfgPump(G)) { G.batt = h + e.d; out.push({ k: 'power', d: e.d, batt: 1 }); } else { const r = life ? airLeft(G, max(36, e.d)) : null, risky = r != null && r < e.d && !isAway(G) && (G.asked.dark || 0) < 4; if (risky) G.asked.dark = (G.asked.dark || 0) + 1; out.push(risky ? { k: 'ask', id: 'dark', d: e.d, r } : { k: 'power', d: e.d, r, storm: e.storm }); } }
   const e2 = G.sched.find((x) => x.t === 'power' && x.h + x.d === h); if (e2 && G.V > 1) { out.push({ k: 'powerBack', d: e2.d }); const part = siphonBack(G, X()); if (part) { G.V *= 1 - part; if (!isAway(G) && G.s.length) { G.asked.hose = (G.asked.hose || 0) + 1; out.push({ k: 'ask', id: 'hose' }); } else out.push({ k: 'puddle', l: G.V * part }); } }
   if (t === 9 && G.af?.on) out.push(...feederHour(G, X()));
-  if (t === 15 && G.V > 1) { const u = (s) => hash(G.seed, d, s); dayFinds(G, X()); out.push(...dayYear(G, X()), ...dayVine(G, X())); { const e = G.sched.find((x) => x.t === 'cold' && h >= x.h && h < x.h + 24); if (e && G.cfg.heater) out.push({ k: 'cold' }); }
+  if (t === 15 && G.V > 1) { const u = (s) => hash(G.seed, d, s); dayFinds(G, X()); dayLater(G, X()); out.push(...dayYear(G, X()), ...dayVine(G, X())); { const e = G.sched.find((x) => x.t === 'cold' && h >= x.h && h < x.h + 24); if (e && G.cfg.heater) out.push({ k: 'cold' }); }
     if (!G.cfg.lid && u(131) < 0.12) { const l = 0.2 + 0.5 * u(132); G.V = max(1, G.V - l); G.b.film = min(1, G.b.film + 0.1); out.push({ k: 'cat', l }); if (u(133) < 0.2 && G.s.length) { const s = G.s[floor(u(134) * G.s.length)]; if (s.L > 9) { s.H = s.th; s.z[CI.pred] += 5; } } }
     if (!G.cfg.loop && !G.flags.trip && G.h > 24 * 10 && u(135) < 0.012) { G.flags.trip = 1; G.trip = h + 7; out.push({ k: 'trip' }); }
     if (!G.cfg.level && !G.flags.leak && G.h > 24 * 20 && u(136) < 0.0012) { G.flags.leak = 1; out.push({ k: 'leak' }); }
@@ -548,12 +551,13 @@ const ASKS = [ // [имя, с какого дня после заселения,
 ];
 function nextAsk(G, a) { // не чаще раза в пять–двенадцать дней, порядок и дни заданы номером попытки
   const gap = 5 + floor(8 * hash(G.seed, floor((G.askH || 0) / 24), 148)), soon = G.askH != null && G.h - G.askH < 24 * gap; if (soon && G.h - G.askH < 24) return null;
-  for (let i = 0; i < ASKS.length; i++) { const [id, day, spread, ok, rep, urgent] = ASKS[i]; if (soon && !urgent) continue; if (a < 0 && day > -99) continue; if (a >= 0 && !G.s.length) continue; if (G.asked[id] && !(rep && G.h - (G.askAt?.[id] || 0) > rep * 24)) continue; if (a < day + spread * hash(G.seed, 146, i)) continue; if (ok && !ok(G, X())) continue; (G.askAt ||= {})[id] = G.h; onAsk(G, id); return id; }
+  for (const i of a > 320 ? ORDER2 : ORDER) { const [id, day, spread, ok, rep, urgent] = ASKS[i]; if (soon && !urgent) continue; if (a < 0 && day > -99) continue; if (a >= 0 && !G.s.length) continue; if (G.asked[id] && !(rep && G.h - (G.askAt?.[id] || 0) > rep * 24)) continue; if (a < day + spread * hash(G.seed, 146, i)) continue; if (ok && !ok(G, X())) continue; (G.askAt ||= {})[id] = G.h; onAsk(G, id); return id; }
   return null;
 }
 function onAsk(G, id) { // беда уже в аквариуме, когда о ней спрашивают
-  if (id === 'lamp') G.lampK = 0.6; if (id === 'guests') { G.b.foodN += 2.6 * 56; G.N.in += 2.6 * 56; G.fd += 2.6; G.w.tan += 0.12; G.nf = G.h; } if (id === 'ich') G.fin.ich = 0.55; }
-ASKS.push(...RULES2, ...RULES3, ...RULES4); // находки идут после прежних вопросов: порядок старых не меняется
+  if (id === 'lamp') G.lampK = 0.6; if (id === 'hitch') { addSnail(G, 'r', 4); G.sn.at(-1).gl = 1; } if (id === 'blood') G.inb = max(G.inb || 0, 0.7); if (id === 'beard') (G.sea ||= {}).beard = G.h + 24 * 400; if (id === 'toy') G.b.film = min(1, G.b.film + 0.5); if (id === 'guests') { G.b.foodN += 2.6 * 56; G.N.in += 2.6 * 56; G.fd += 2.6; G.w.tan += 0.12; G.nf = G.h; } if (id === 'ich') G.fin.ich = 0.55; }
+const nOld = ASKS.push(...RULES2, ...RULES3, ...RULES4); ASKS.push(...RULES5); const ORDER = ASKS.map((_, i) => i), ORDER2 = [...ORDER.filter((i) => ASKS[i][5]), ...ORDER.slice(nOld), ...ORDER.filter((i) => i < nOld && !ASKS[i][5])];   // на второй год сначала то, чего ещё не было
+// // находки идут после прежних вопросов: порядок старых не меняется
 // пока подмены отложены из-за плохой воды в кране, срочную делают из запаса
 const stored = (G, p, r) => { const t = G.clTill; if (G.wcSkip > G.h) G.clTill = 0; waterChange(G, p, r); G.clTill = t; };
 const X_ = {}; function X() { return (X_.hash ? X_ : Object.assign(X_, { hash, dayNo, overfed, FISH, ITEMS, exact, adults, spend, waterChange: stored, rinseFilter, doTest, feed, addShrimp, addSnail, geo, env, date: dateAt, wet, brightness, buyLine, hit: (s, c) => { s.z[CI[c]] += 5; } })); }
@@ -564,7 +568,7 @@ export function aftermath(G) { // у каких решений пришёл ср
   const out = []; if (!G.fu?.length || isAway(G)) return out; const i = G.fu.findIndex((q) => G.h - q.h >= q.d * 24 || (q.n > 0 && !G.s.length)); if (i < 0) return out; const q = G.fu.splice(i, 1)[0], f = AFTER[q.id][q.v], t = tally(G), x = exact(G); if (q.n > 0 && !G.s.length) return out;
   const s = f.x({ G, F: G.fin || {}, over: overfed(G), x, t, was: q, days: Math.round((G.h - q.h) / 24), lost: Math.max(0, t.dead - q.dead), fry: Math.max(0, t.fry - q.fry), snails: Math.max(0, q.sn - t.sn), fish: Math.max(0, q.f - t.f) }); if (s) out.push({ k: 'after', id: q.id, v: q.v, x: s, bad: f.bad ? 1 : 0 }); return out; }
 function decide_(G, id, opt) {
-  if (isSeason(id)) return decide3(G, id, opt, X()); if (isVine(id)) return decide4(G, id, opt, X());
+  if (isLater(id)) return decide5(G, id, opt, X()); if (isSeason(id)) return decide3(G, id, opt, X()); if (isVine(id)) return decide4(G, id, opt, X());
   if (RULES2.some((r) => r[0] === id) || id === 'hose') return decide2(G, id, opt, X());
   if (id === 'fleas' || id === 'fleas2') { if (opt === 'careful') { spend(G, 'other', 15); return 0; } const p = G.cfg.lid ? 0.35 : 0.8; if (hash(G.seed, G.h, 151) < p) { const mg = 0.03 + 0.09 * hash(G.seed, G.h, 152); G.w.ins += (mg * 1000) / G.V; return mg; } return 0; }
   if (id === 'ferti') { if (opt === 'hydro') { const ml = round(G.V); G.w.cu += (100 * ml) / G.V; G.w.no3 += (48 * ml) / G.V; G.w.tan += (3 * ml) / G.V; G.N.in += 51 * ml; return ml; } if (opt === 'safe') { G.cost.run += 450; G.w.no3 += 25 / G.V; G.N.in += 25; G.fert = G.h + 24 * 45; } return 0; } // концентрат микроэлементов: около 100 мкг меди в 1 мл

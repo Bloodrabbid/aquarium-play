@@ -64,7 +64,7 @@ export function createSaver(A) {
   const age = (d) => (d > 60 ? N(Math.round(d / 30), 'месяц', 'месяца', 'месяцев') : N(Math.max(1, Math.round(d)), 'день', 'дня', 'дней'));
   function who(id, type) {
     const g = G(); if (type === 'crab') { const c = g.land?.crab.find((q) => q.i === id); return c ? `${c.L < 15 ? 'Крабик' : c.x === 'f' ? 'Крабиха' : 'Краб'}, ${nf(c.L * 0.84)} мм` : 'Микрокраб'; }
-    if (type === 'fish') { const f = g.f.find((q) => q.i === id); return f ? E.FISH[f.k].ru.replace(/^./, (c) => c.toUpperCase()) : ''; } if (type === 'snail') { const s = g.sn.find((q) => q.i === id); return s ? { r: 'Катушка', m: 'Мелания', n: 'Неритина' }[s.k] : ''; }
+    if (type === 'fish') { const f = g.f.find((q) => q.i === id); return f ? E.FISH[f.k].ru.replace(/^./, (c) => c.toUpperCase()) : ''; } if (type === 'snail') { const s = g.sn.find((q) => q.i === id); return s ? { r: 'Катушка', m: 'Мелания', n: 'Неритина', h: 'Хелена' }[s.k] : ''; }
     const s = g.s.find((q) => q.i === id); return s ? `${g.nm?.[id] || (s.k === 'a' ? 'Амано' : s.L < 9 ? 'Малёк' : s.x === 'f' ? 'Самка' : 'Самец')}, ${nf(s.L)} мм, ${age((g.h - s.b) / D)}` : '';
   }
   function crowd() { const g = G(), n = g.s.filter((s) => s.L >= 9).length, j = g.s.length - n, c = g.land ? g.land.crab.filter((q) => q.L >= 15).length : 0; return [n ? N(n, 'креветка', 'креветки', 'креветок') : '', j > 2 ? N(j, 'малёк', 'малька', 'мальков') : '', g.f.length ? N(g.f.length, 'рыба', 'рыбы', 'рыб') : '', c ? N(c, 'краб', 'краба', 'крабов') : ''].filter(Boolean).join(', '); }

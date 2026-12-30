@@ -156,5 +156,12 @@ export function createAssembly(X) {
     dock({ id: 'trim', title: 'Подстричь', aux: '', line: 'Нажимай на кусты: срезанное всплывёт, его соберут сачком.', short: 1, back: () => { halt(); X.works(false); if (n) end(n); else back(); }, body: box, hold: HOLD, sec: [['Быстро', () => { halt(); while (n < need) { E.trim(G(), 1 / need); n++; } X.works(false); end(n); }, 'Подстричь за меня']], prim: ['Срежь лишнее', () => primFn(), true] });
     const t = use('trim', null, { cut() { sfx('snip'); buzz(8); if (n < need) E.trim(G(), 1 / need); n++; box.children[0].textContent = String(n); box.children[1].textContent = plural(n, 'срез', 'среза', 'срезов'); X.paint(); next(n >= need ? 'Готово' : 'Хватит', fin); if (n === need) setLine('Достаточно: больше половины куста за раз срезать не стоит.'); }, no() { setLine('Здесь стричь нечего. Нажми на куст или мох.'); sfx('no'); } }); void t;
   }
-  return { step, fast, done, wipe, trim, roots, fillBucket, dropper, powder, pour, leave() { if (run || B()?.tool()) { halt(); B()?.unstone?.(); B()?.hide?.(null); } X.show(null); }, on: () => !!B()?.tool() };
+  /* ───────── переставить тяжёлое в живом аквариуме: те же корягу, камни и грот снова берут рукой ───────── */
+  let lifted = false;
+  function redo(k, end) {
+    const g = c(), was = { woodT: g.woodT, stoneT: g.stoneT, caveT: g.caveT }, fin = (ok) => { halt(); B()?.unstone?.(); lifted = false; if (!ok) Object.assign(g, was); X.cam('tank'); X.paint(); end(ok); }, o = { aux: '', back: () => fin(false), go: () => fin(true) };
+    lifted = true; X.cam('bench'); X.paint(); if (k !== 'wood') return S[k](o);
+    g.woodT = { ...(was.woodT || { x: 0, f: 0 }) }; hang('wood', { title: 'Коряга', o, line: 'Держи корягу пальцем и опускай. Мох и анубиас переедут вместе с ней.', opts: { heavy: 0.5, slackX: B().at().hL * 0.22 }, set: (d) => { g.woodT = { x: +((g.woodT.x || 0) + B().unitX(d.x)).toFixed(3), f: g.woodT.f }; }, turn: () => { g.woodT = { x: 0, f: g.woodT.f ? 0 : 1 }; } });
+  }
+  return { step, fast, done, wipe, trim, roots, redo, get lifted() { return lifted; }, fillBucket, dropper, powder, pour, leave() { lifted = false; if (run || B()?.tool()) { halt(); B()?.unstone?.(); B()?.hide?.(null); } X.show(null); }, on: () => !!B()?.tool() };
 }

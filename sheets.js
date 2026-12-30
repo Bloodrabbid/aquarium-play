@@ -51,7 +51,7 @@ function drawChart(fig, A) {
 export function bindSheet(name, el, A) {
   el.onclick = (e) => {
     const b = e.target.closest('button'); if (!b || b.disabled) return; const d = b.dataset; if (d.x) return A.extras.act(d.x, d.id, el);
-    if (d.go) { if (d.go === 'title') return A.title(); if (d.go === 'tv') return A.tv(); return A.sheet(d.go); }
+    if (d.go) { if (d.go === 'title') return A.title(); if (d.go === 'tv') return A.tvOn(); return A.sheet(d.go); }
     if (d.sw) { if (d.sw === 'sound') A.sound(!A.getOpt('sound')); else A.setOpt(d.sw, !A.getOpt(d.sw)); b.setAttribute('aria-checked', !!A.getOpt(d.sw)); }
     if (d.cp != null) A.loadCheckpoint(+d.cp);
     if (d.care != null) { A.G.care.on = !A.G.care.on; b.setAttribute('aria-checked', A.G.care.on); A.save(); }
