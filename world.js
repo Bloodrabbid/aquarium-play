@@ -21,8 +21,9 @@ export const green = (L) => Object.keys(GREEN).reduce((a, k) => a + (L.g[k] || 0
 export const share = (L, k) => clamp((L.g[k] || 0) / GREEN[k].cap);
 
 /* ───────── построить ───────── */
+const LEACH = 240;                // мг азота, которые свежая почва и камни отдают воде в первые недели
 export function newLand(o = {}) {
-  return { v: 1, side: o.side || 'left', g: { moss: 0, fern: 0, ivy: 0, brom: 0, orch: 0, bego: 0 }, pl: [], lit: 0, min: 40, org: 2300, mold: 0.004, sp: 0, iso: 0, crab: [], mini: [], hum: 0.8, cond: 0.2, vent: 0.12, id: 1, h0: 0, calm: 0, best: 0, bl: {}, f: {}, asked: {}, lost: 0 };
+  return { v: 1, side: o.side || 'left', g: { moss: 0, fern: 0, ivy: 0, brom: 0, orch: 0, bego: 0 }, pl: [], lit: 0, min: 40, org: 2300, mold: 0.004, sp: 0, iso: 0, crab: [], mini: [], hum: 0.8, cond: 0.2, vent: 0.12, id: 1, h0: 0, calm: 0, best: 0, bl: {}, f: {}, asked: {}, lost: 0, leach: LEACH };
 }
 export function plantAt(G, k, p, q0, X) { const L = G.land, q = GREEN[k], f = (v) => +v.toFixed(2); L.pl.push({ k, p: p ? [f(p.x), f(p.y), f(p.z)] : null, q: q0 ? [f(q0.x), f(q0.y), f(q0.z)] : null, n: L.id++, h: G.h }); L.g[k] += q.b; G.N.in += q.b * NP; G.cost.gear += q.p; touch(G); X?.spend(G, 'other', 6); }
 export function addLitter(G, g = 25) { G.land.lit += g; G.N.in += g * NL; G.cost.run += 60; touch(G); }
@@ -40,7 +41,7 @@ export function airOver(G, t) { const L = G.land, c = L.cool; if (c && G.h >= c.
 export function landHour(G, q, X) {
   const L = G.land, { dt } = q, out = { t: 0, n: 0, dead: 0, ev: 0 }; if (!L) return out; L.o2d = min(L.o2d ?? 99, G.w.o2); if ((10 + G.h) % 24 === 11) { L.o2n = L.o2d; L.o2d = 99; } const F = L.f, k5 = exp(-dt / 5), flow = (n, v) => { F[n] = (F[n] || 0) * k5 + v * (1 - k5) / dt; };
   // влага: под закрытой крышкой вода ходит по кругу, щель выпускает её в комнату
-  const to = clamp(0.985 - 0.42 * L.vent - 0.10 * (1 - clamp(green(L) / 60)) - (q.power ? 0 : 0.03), 0.4, 0.99); L.hum += (to - L.hum) * dt * 5; out.ev = (0.003 + 0.6 * L.vent) * dt * (1.1 - L.hum * 0.4); L.lost += out.ev;
+  const to = clamp(0.985 - 0.42 * L.vent - 0.10 * (1 - clamp(green(L) / 60)) - (q.power ? 0 : 0.03), 0.4, 0.99); L.hum += (to - L.hum) * dt * 5; out.ev = ((L.tight ? 0.0006 : 0.003) + 0.6 * L.vent) * dt * (1.1 - L.hum * 0.4); L.lost += out.ev;
   L.cond = clamp(L.cond + ((L.hum - 0.72) * (q.lamp > 0 ? 0.6 : 2.2) - L.cond * (q.lamp > 0 ? 1.6 : 0.5) - L.vent * 3 * L.cond) * dt * 3, 0, 1);
   const wet = clamp((L.hum - 0.5) / 0.4), warm = clamp(Math.pow(2, (q.T - 24) / 10), 0.5, 1.4), I = q.lamp * 1.5 + q.sun * 0.25;
   // растения
@@ -61,7 +62,7 @@ export function landHour(G, q, X) {
   for (const c of L.crab) {
     const m = c.L / 25 * slow, need = 0.045 * (c.L / 25) * (0.45 + 0.55 * slow) * dt, eI = min(L.iso * 0.02 * dt, 0.20 * m * dt * L.iso * L.iso / (L.iso * L.iso + 4200) * (1.6 - c.e)), eS = min(L.sp * 0.02 * dt, 30 * m * dt * L.sp / (L.sp + 2600)), eL = min(L.lit * 0.01, 0.009 * m * dt * lq); L.iso -= eI; L.sp -= eS; L.lit -= eL; const N = eI * NI + eS * NS + eL * NL; waste += N; flow('crab', N);
     const got = eI * 0.17 + eS * 0.0009 + eL * 3.0 + 0.013 * m * dt; c.e = clamp(c.e + (got - need) / max(0.2, c.L / 25) * 1.25, 0, 1); c.hs = (c.hs || 0) * exp(-dt / 6);
-    const Z = { hunger: c.e < 0.12 ? 0.05 : 0, dry: L.hum < 0.62 ? 0.06 : 0, heat: 0.011 * max(0, q.T - 29), cold: 0.0035 * max(0, 20 - q.T) + 0.02 * max(0, 17.5 - q.T), small: c.L < 9 ? 0.028 * (L.sp < 400 ? 3 : 1) * clamp(L.crab.length / 9, 0.3, 4) : 0, age: (G.h - c.b) / D > 900 ? 0.01 : 0, fight: c.L >= 15 && big.length > 7 ? 0.006 * (big.length - 7) : 0, molt: 0.0002 }, z = (c.Z ||= {}); let h = 0; for (const k in Z) { h += Z[k]; if (Z[k]) z[k] = (z[k] || 0) + Z[k] * dt; } c.H = (c.H || 0) + h * dt; if (c.H > 1.2 * -Math.log(max(1e-4, X.hash(G.seed, c.i, 21)))) { gone = c; continue; }
+    const Z = { hunger: c.e < 0.12 ? 0.05 : 0, dry: L.hum < 0.62 ? 0.06 : 0, heat: 0.011 * max(0, q.T - 29), cold: 0.0035 * max(0, 20 - q.T) + 0.02 * max(0, 17.5 - q.T), small: c.L < 9 ? 0.028 * (L.sp < 400 ? 3 : 1) * clamp(L.crab.length / 9, 0.3, 4) : 0, age: (G.h - c.b) / D > 900 ? 0.01 : 0, fight: c.L >= 15 && big.length > 7 ? 0.006 * (big.length - 7) : 0, molt: 0.0002, water: 0.03 * max(0, G.w.tan * 1.29 + G.w.no2 * 3.28 - 0.8) }, z = (c.Z ||= {}); let h = 0; for (const k in Z) { h += Z[k]; if (Z[k]) z[k] = (z[k] || 0) + Z[k] * dt; } c.H = (c.H || 0) + h * dt; if (c.H > 1.2 * -Math.log(max(1e-4, X.hash(G.seed, c.i, 21)))) { gone = c; continue; }
     if (c.L < 25) { const g = 0.055 * (1 - c.L / 26) * clamp(c.e * 1.5) * dt * warm * slow * (c.L < 10 ? 2 : 1), dN = 78 * Math.pow(c.L / 25, 2) / 25 * g; if (L.min > dN) { L.min -= dN; c.L += g; } }
     c.m += dt / (12 + c.L * 1.4); if (c.m >= 1) { c.m = 0; c.hid = G.h + D * 4; }                                         // перед линькой закапывается и несколько дней не выходит
     if (c.x === 'f' && c.L >= 18 && males && L.hum > 0.74 && q.T > 21 && !c.eg && c.e > 0.55 && (G.h - (c.lay || -1e6)) > D * 45 && X.hash(G.seed, c.i, G.h, 22) < 0.03 * dt * 4) { c.eg = 0.001; c.lay = G.h; }
@@ -69,6 +70,7 @@ export function landHour(G, q, X) {
   }
   if (gone) { L.crab.splice(L.crab.indexOf(gone), 1); L.min += crabN(gone); if (gone.L > 12) { L.died = { h: G.h, L: gone.L, x: gone.x, why: Object.entries(gone.Z || {}).filter(([k]) => k !== 'small').sort((a, b) => b[1] - a[1])[0]?.[0] || 'molt' }; } }
   if (L.born && L.born.h === G.h) { for (let i = 0; i < L.born.n; i++) { const c = { i: 7e6 + L.id++, x: X.hash(G.seed, L.id, 24) < 0.5 ? 'm' : 'f', L: 3, e: 0.8, b: G.h, eg: 0, m: X.hash(G.seed, L.id, 25), c: floor(X.hash(G.seed, L.id, 26) * 3), g: 1 }; const n = crabN(c); if (L.min < n) break; L.min -= n; L.crab.push(c); } L.babies = (L.babies || 0) + L.born.n; }
+  if (L.leach > 1) { const q = min(L.org, L.leach * 0.075 * dt); L.leach -= q; L.org -= q; out.t -= q; }                      // свежая почва первое время отдаёт аммоний
   L.min += waste * 0.7; out.t -= waste * 0.3;                                                                               // часть отходов крабов попадает в воду
   for (let i = L.mini.length - 1; i >= 0; i--) { const c = L.mini[i], a = (G.h - c.b) / D; if (a > 400 + 160 * X.hash(G.seed, c.i, 27) || (G.w.tan > 0.6 || G.w.cu > 0.05) && X.hash(G.seed, c.i, G.h, 28) < 0.03) L.mini.splice(i, 1); }
   // дождь с крышки вымывает из почвы лишнее
@@ -135,9 +137,9 @@ export const LASK = {
     { v: 'trim', n: 'Подстричь и оставить внутри', d: 'Срезанное станет листовым опадом и вернётся в почву. Мокрицы будут рады.', r: 'Обрезки лежат на берегу. Из круговорота ничего не ушло.' },
     { v: 'out', n: 'Подстричь и вынести', d: 'Светлее сразу. Но вместе с листьями из мира уйдёт азот, и расти станет медленнее.', r: 'Полный пакет зелени. Внутри снова видно заднюю стенку.' },
     { v: 'leave', n: 'Не трогать', d: 'Лес сам найдёт равновесие. Нижние листья опадут, водным растениям станет темно.', r: 'Внизу зелёные сумерки.' }] },
-  level: { t: 'Воды стало меньше', line: 'По стеклу видно старую границу: вода опустилась на четыре сантиметра. Она ушла через щель в крышке.', opts: [
+  level: { t: 'Воды стало меньше', line: (G) => `По стеклу видно старую границу: вода опустилась на четыре сантиметра. ${G.land.vent > 0.05 ? 'Она ушла через щель в крышке.' : 'Крышка закрыта, но там, где выходит провод насоса, пар всё равно находит дорогу. За месяцы набежало семь литров.'}`, opts: (G) => [
     { v: 'top', n: 'Долить обратного осмоса', d: 'Соли остались внутри, поэтому доливают чистую воду. Счёт дней начнётся заново.', r: 'Уровень вернулся, водопад зашумел ровнее.' },
-    { v: 'shut', n: 'Закрыть щель', d: 'Больше уходить не будет. Стекло запотеет, а ушедшее не вернётся.', r: 'Крышка легла плотно. Через час по стеклу побежали первые капли.' },
+    G.land.vent > 0.05 ? { v: 'shut', n: 'Закрыть щель', d: 'Больше уходить не будет. Стекло запотеет, а ушедшее не вернётся.', r: 'Крышка легла плотно. Через час по стеклу побежали первые капли.' } : { v: 'shut', n: 'Замазать место у провода', d: '200 ₽ за герметик. Больше уходить не будет, но и ушедшее не вернётся.', r: 'Полоска силикона легла вокруг провода. К вечеру стекло запотело доверху.' },
     { v: 'leave', n: 'Оставить', d: 'Креветкам пока хватает. Но соли копятся, а насос скоро начнёт хватать воздух.', r: 'Мелководье стало шире. Насос иногда хлюпает.' }] },
   weak: { t: 'Водопад ослаб', line: 'Струя стала вдвое тоньше. Губка насоса забилась илом, и вода в бухте перемешивается хуже.', opts: [
     { v: 'rinse', n: 'Промыть губку в воде из бухты', d: 'Десять минут с открытой крышкой, счёт дней начнётся заново. Бактерии останутся живы.', r: 'Из губки вышло облако ила. Водопад снова шумит.' },
@@ -212,13 +214,13 @@ const LATER = {
   breath: { d: 25, wait: (G, f) => (G.s.length < f.s * 0.8 ? 'Душных ночей оказалось много.' : 'Обошлось: ночи стали прохладнее, дышать легче.') + lostS(G, f), light: (G, f) => `Ночью кислорода ${num(G.land.o2n ?? G.w.o2)} мг/л. Лампа помогает мало: растений в бухте немного.${lostS(G, f)}` },
   hot: { d: 38, fan: (G, f) => `С вентилятором выше ${num(G.land.cool?.max || G.w.T)} °C не поднималось. Воды в бухте осталось ${num(G.V)} л, её пора долить.${lostC(G, f)}`, dark: (G, f) => `В сумерках было прохладнее на градус-другой. Цветов за лето не прибавилось.${lostC(G, f)}`, ice: (G, f) => `Бутылка со льдом сглаживала жару днём, ночью всё возвращалось.${lostS(G, f)}${lostC(G, f)}`, wait: (G, f) => (crabs(G) < f.c ? 'Жара оказалась долгой.' : 'Жару пересидели в воде.') + lostC(G, f) },
   chill: { d: 30, wrap: (G, f) => `Под пледом было теплее градуса на два. Крабы выходили, хоть и ненадолго.${lostC(G, f)}`, wait: (G, f) => (crabs(G) < f.c ? 'Холод затянулся.' : 'Крабы пересидели холод в норах и снова вышли.') + lostC(G, f) },
-  fight: { d: 18, leave: (G, f) => (crabs(G) < f.c ? 'Раненый самец не выжил.' : 'Клешня отрастает: она пока вдвое меньше и светлее.') },
-  shed: { d: 14, dig: (G, f) => (crabs(G) < f.c ? 'Мягкого краба нашли соседи. Свежая линька и есть то время, когда его нельзя тревожить.' : 'Панцирь у него затвердел, но прячется он теперь дальше прежнего.') },
+  fight: { d: 18, leave: (G, f) => (G.land.died?.h > f.h && G.land.died.why === 'wound' ? 'Раненый самец не выжил.' : 'Клешня отрастает: она пока вдвое меньше и светлее.') },
+  shed: { d: 14, dig: (G, f) => (G.land.died?.h > f.h && G.land.died.why === 'wound' ? 'Мягкого краба нашли соседи. Свежая линька и есть то время, когда его нельзя тревожить.' : 'Панцирь у него затвердел, но прячется он теперь дальше прежнего.') },
   fungi: { d: 20, spray: (G, f) => `Мокриц было ${Math.round(f.i)}, стало ${Math.round(G.land.iso)}. Грибы вернутся, а уборщикам нужны месяцы.${lostS(G, f)}${lostC(G, f)}` },
   nursery: { d: 60, leave: (G) => { const n = G.land.crab.filter((c) => c.L < 15).length; return n ? `Из малышей на берегу ${n === 1 ? 'остался один' : 'осталось ' + n}. Другим не хватило еды или укрытий.` : 'Из малышей не выжил никто: спрятаться от взрослых не удалось.'; }, box: () => 'Шесть подросших крабиков вернулись на берег. В коробке остались их панцири, по пять на каждого.', spring: (G) => `Подростков на берегу ${G.land.crab.filter((c) => c.L < 15).length}. Ногохвосток ${Math.round(G.land.sp / 100) * 100}.` },
   escape: { d: 45, keep: (G, f) => (crabs(G) < f.c ? 'Второй раз Вася нашёл краба только через неделю, уже сухого.' : 'Пока все на месте. Одного видели у самой щели.') },
   gift: { d: 30, quar: () => 'За месяц на листьях показалась тля, её смыли под душем. Чистый папоротник переехал на берег.', now: (G, f) => `Мокриц было ${Math.round(f.i)}, стало ${Math.round(G.land.iso)}: листья чем-то обработали. Зато азота в почве теперь с запасом.${lostC(G, f)}` },
-  sprout: { d: 75, leave: () => 'Это оказался клён. Он упёрся в крышку и сбросил листья. Мокрицы довольны, а росток начал сначала.', pot: () => 'На подоконнике стоит клён в три листа. Он пережил зиму в отдельной квартире, как и ты.' },
+  sprout: { d: 75, leave: () => 'Это оказался клён. Он упёрся в крышку и сбросил листья. Мокрицы довольны, а росток начал сначала.', pot: () => 'На подоконнике стоит клён в три листа. Для леса маловато, для подоконника в самый раз.' },
   keiki: { d: 90, cut: () => 'Детка пустила новый корень в кору. Через год зацветёт.', leave: () => 'Детка сама зацепилась за корягу. Мать в этом году не цвела.' },
   glass: { d: 32, light: () => 'Плёнка побледнела и сходит клочьями. Лампа снова горит одиннадцать часов.', leave: () => 'Креветки проели в зелени окна. Новая плёнка нарастает примерно с той же скоростью.' },
   slug: { d: 30, leave: () => 'Слизня больше не видно. На земле лежит пустая корочка, крабы разобрались сами.', bait: (G, f) => `Гранулы достались не только слизню.${lostC(G, f)} Мокриц осталось ${Math.round(G.land.iso)}.` },
@@ -229,7 +231,7 @@ export function landDecide(G, id, v, X) {
   if (id === 'crowd' && v === 'give') { const l = L.crab.filter((c) => c.L >= 15 && !c.eg).sort((a, b) => (a.x === 'm' ? 0 : 1) - (b.x === 'm' ? 0 : 1)).slice(0, 4); let m = L.crab.filter((c) => c.L >= 15 && c.x === 'm').length; for (const c of l) { if (c.x === 'm' && m-- <= 1) continue; L.crab.splice(L.crab.indexOf(c), 1); G.N.out += crabN(c); G.earn += 500; } touch(G); }
   if (id === 'jungle' && v !== 'leave') { for (const k in GREEN) { const c = L.g[k] * (k === 'moss' ? 0.15 : 0.38); L.g[k] -= c; if (v === 'trim') { L.lit += c * NP / NL * 0.8; L.min += c * NP * 0.2; } else G.N.out += c * NP; } touch(G); X.spend(G, 'clean', 30); }
   if (id === 'level' && v === 'leave') L.asked.level = G.h + 120 * D;
-  if (id === 'level') { if (v === 'top') topWorld(G, X); if (v === 'shut') L.vent = 0; }
+  if (id === 'level') { if (v === 'top') topWorld(G, X); if (v === 'shut') { if (L.vent <= 0.05) { L.tight = 1; G.cost.gear += 200; } L.vent = 0; } }
   if (id === 'bare' && v === 'add') addLitter(G, 40);
   const ad = L.crab.filter((c) => c.L >= 15), hurt = (c, k) => { if (c) { c.H = (c.H || 0) + k; (c.Z ||= {}).wound = (c.Z.wound || 0) + k; } }, b = G.b, n0 = G.s.length; let move = null;
   if ((id === 'weak' || id === 'breath') && (v === 'rinse' || v === 'tap')) { b.clog = 0.06; b.mulmN *= 0.75; if (v === 'tap') { b.af *= 0.25; b.nf *= 0.2; } touch(G); X.spend(G, 'clean', 10); } if (id === 'weak' && v === 'leave') L.lazy = G.h + 60 * D;

@@ -10,7 +10,7 @@ export function createBreed(A) { // A: доступ к игре, как в extra
     box.innerHTML = `<p class="cen">${cs.map(([k, o]) => `<span>${dot(k)}${GN.COL[k].n.toLowerCase()} ${nf(o.n)}${o.r ? `, из них рили ${nf(o.r)}` : ''}</span>`).join('')}</p>` + (l.length > 1 ? `<div class="gb">${l.map((g) => `<div><b>${Math.round(g.ok * 100)} %</b><i><u style="height:${Math.max(3, g.ok * 100)}%;background:color-mix(in srgb, ${c} ${Math.round(18 + 82 * Math.min(1, Math.max(0, (g.d - 0.35) / 0.6)))}%, var(--soft))"></u></i><small>${g.g ? g.g + '-е' : 'первые'}</small><small class="dn">цвет ${Math.round(g.d * 100)}</small></div>`).join('')}</div>` : ''); return box;
   }
   function home(line) {
-    const g = G(), w = GN.want(g), n = adults().length; A.cam('tank'); g.line ||= { want: 'red' }; dock({ id: 'breed', title: 'Отбор цвета', aux: (GN.COL[w].n + (g.line?.rili ? ' рили' : '')).toLowerCase(), line: line || (GN.gens(g).length > 1 && !g.line?.seen ? '«Цвет» под столбиком: насколько он плотный, из ста. ' : '') + GN.path(g), back: () => A.sheet('deeds'), body: chart(),
+    const g = G(), w = GN.want(g), n = adults().length; A.cam('tank'); g.line ||= { want: 'red' }; dock({ id: 'breed', title: 'Отбор цвета', aux: (GN.COL[w].n + (g.line?.rili ? ' рили' : '')).toLowerCase(), line: line || (GN.gens(g).length > 1 && !g.line?.seen ? '«Цвет» под столбиком: насколько он плотный, из ста. ' : '') + GN.path(g), back: A.tank, body: chart(),
       sec: [['Линия', lineP], ['Купить цвет', shopP]], prim: ['В лоток', tray, n < 6] }); g.line.seen = 1;
   }
   function lineP() {

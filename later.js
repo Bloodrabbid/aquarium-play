@@ -5,10 +5,10 @@ const pl = (n, a, b, c) => { const m = n % 100, k = n % 10; return `${n} ${m > 1
 const shr = (n) => pl(n, 'креветка', 'креветки', 'креветок'), big = (G) => G.s.filter((s) => s.L >= 9).length, lost = (q, ok = '') => (q.lost > 2 ? ` Потери за это время: ${shr(q.lost)}.` : ok), S_ = (G) => (G.sea ||= {});
 
 export const ASK5 = {
-  hitch: { t: 'Кто-то приехал с растениями', line: 'По стеклу ползёт улитка с рисовое зёрнышко. В чеке её не было: икра приехала на листьях.', opts: [
+  hitch: { t: 'Кто-то приехал зайцем', line: (G) => `По стеклу ползёт улитка с рисовое зёрнышко. В чеке её не было: икра приехала ${G.cfg.plantSrc === 'store' ? 'на листьях' : 'на чужой губке'}.`, opts: [
     { v: 'leave', n: 'Пусть живёт', d: 'Это катушка. Она доест гниющий лист и крошки, а запуск переносит легче креветок.', r: 'Первый житель. Ползёт вверх по стеклу со скоростью минутной стрелки.' },
     { v: 'more', n: 'Подсадить ей компанию', d: '150 ₽ за пять штук. Их отходы тоже кормят бактерий. Через полгода катушек будут десятки.', r: 'Пять катушек расползлись по стёклам. Аквариум больше не пустой.' },
-    { v: 'out', n: 'Вынуть пинцетом', d: 'Минута. Но икра на листьях прозрачная, и сколько её там, не видно.', r: 'Улитка сидит в банке на кухне и ест огурец.' }] },
+    { v: 'out', n: 'Вынуть пинцетом', d: 'Минута. Но икра прозрачная, и сколько её осталось, не видно.', r: 'Улитка сидит в банке на кухне и ест огурец.' }] },
   sponge2: { t: 'Губка рассыпается', line: 'Губке фильтра больше года. Она стала рыхлой, и крошки поролона плавают у дна. А живёт в ней половина всех бактерий.', opts: [
     { v: 'both', n: 'Поставить новую рядом со старой', d: '350 ₽. Месяц в аквариуме постоят обе. За это время бактерии переселятся.', r: 'Две губки стоят бок о бок. Креветки сразу забрались на новую.' },
     { v: 'half', n: 'Заменить половину', d: '350 ₽. Половина бактерий останется, вторая вырастет недели за три.', r: 'Нижняя половина старая, верхняя новая. Пузыри идут ровно.' },
@@ -50,7 +50,7 @@ export const ASK5 = {
 };
 // [имя, с какого дня после заселения, разброс, условие, повтор через дней]
 export const RULES5 = [
-  ['hitch', -99, 0, (G, X) => G.phase === 'cycle' && G.cfg.plants !== 'none' && !G.sn.length && G.h - (G.fillH || 0) > D * (8 + 5 * X.hash(G.seed, 990)) && G.h - (G.fillH || 0) < D * 26],
+  ['hitch', -99, 0, (G, X) => { const d = (G.h - (G.fillH || 0)) / D; return G.phase === 'cycle' && d > 8 + 5 * X.hash(G.seed, 990) && d < 26 && (G.sn.length ? G.sn.length < 7 && G.cfg.plantSrc === 'store' : !!G.flags.seeded); }],
   ['snails', 120, 0, (G) => G.sn.length > 34 && !G.sn.some((s) => s.k === 'h'), 260], ['toy', 300, 120, () => true, 9999], ['sponge2', 335, 50, (G) => G.cfg.filter === 'sponge' && !G.broken, 520], ['beard', 365, 60, (G) => G.p.stems + G.p.anub > 1, 460],
   ['shop2', 380, 50, (G) => big(G) >= 45, 9999], ['blood', 400, 60, (G) => (G.stat.gen || 0) >= 3 && big(G) >= 12, 600], ['split', 330, 0, (G, X) => { const d = X.date(G), m = (d.getMonth() + 1) * 100 + d.getDate(); return m >= 618 && m <= 810 && G.w.T > 25.6 && !G.set.fan; }, 9999],
   ['wood2', 460, 70, (G) => !!G.cfg.wood, 700], ['leak2', 520, 90, () => true, 9999],
@@ -60,7 +60,7 @@ export const isLater = (id) => id in ASK5;
 export function decide5(G, id, opt, X) {
   const S = S_(G), b = G.b, gear = (n) => { G.cost.gear += n; }, t = (m, c = 'other') => X.spend(G, c, m), u = (n) => X.hash(G.seed, G.h, n), wc = (p) => { if (G.recipe) X.waterChange(G, p, G.recipe); };
   const take = (n, by) => { const l = X.adults(G).sort(by || ((p, q) => X.hash(G.seed, p.i, 973) - X.hash(G.seed, q.i, 973))).slice(0, n), ids = new Set(l.map((s) => s.i)); for (const s of l) G.N.out += X.wet(s.L) * 20; G.s = G.s.filter((s) => !ids.has(s.i)); G.given += l.length; return l.length; };
-  if (id === 'hitch') { if (opt === 'more') { for (let i = 0; i < 5; i++) X.addSnail(G, 'r'); G.cost.life += 150; t(20); } if (opt === 'out') { G.sn = []; t(2, 'clean'); S.hitch = G.h + D * 9; } }
+  if (id === 'hitch') { if (opt === 'more') { for (let i = 0; i < 5; i++) X.addSnail(G, 'r'); G.cost.life += 150; t(20); } if (opt === 'out') { G.sn = G.sn.filter((q) => !q.gl); t(2, 'clean'); S.hitch = G.h + D * 9; } }
   if (id === 'sponge2') { gear(350); b.clog = 0.04; if (opt === 'half') { b.af *= 0.55; b.nf *= 0.5; } if (opt === 'swap') { b.af *= 0.08; b.nf *= 0.06; b.pl *= 0.6; } t(opt === 'both' ? 25 : 10, 'clean'); }
   if (id === 'beard') { if (opt === 'spot') { G.cost.run += 80; t(70, 'clean'); S.beard = 0; b.alg *= 0.6; for (const s of G.s) if (X.hash(G.seed, s.i, 975) < 0.18) s.sh += 0.9; } if (opt === 'cut') { G.p.stems *= 0.72; G.p.anub *= 0.7; t(30, 'clean'); S.beard = G.h + D * 50; } if (opt === 'less') { S.calm ||= { till: G.h + D * 32, light: G.set.lightH, every: G.care.feedEvery }; G.set.lightH = 6; G.care.feedEvery = max(3, G.care.feedEvery || 0); } if (opt === 'leave') S.beard = G.h + D * 120; }
   if (id === 'blood') { if (opt === 'buy') { G.inb = 0; for (let i = 0; i < 6; i++) { const s = X.addShrimp(G, { L: i % 3 ? 21 : 18, sex: i % 3 ? 'f' : 'm', e: 0.85, sh: 0.6, b: G.h - D * 95 }); G.N.in += X.wet(s.L) * 20; } G.stat.bought += 6; G.cost.life += 900; t(60); if (u(976) < 0.3) (G.fin ||= {}).scuta = max(G.fin.scuta || 0, 0.12); else if (u(977) < 0.25) (G.fin ||= {}).ellob = max(G.fin.ellob || 0, 0.12); } if (opt === 'cull') { G.inb = 0.5; take(floor(big(G) * 0.25), (p, q) => p.red * 10 + p.L - q.red * 10 - q.L); t(60); } if (opt === 'leave') G.inb = 1; }
@@ -86,7 +86,7 @@ export function dayLater(G, X) {
 export const acTo = (G, room, h) => { const a = G.sea?.ac; return a && h < a.till && room > a.to ? a.to : room; };   // кондиционер держит комнату не теплее этого
 
 export const AFTER5 = {
-  hitch: { out: { d: 10, x: (q) => (q.G.sea?.hitch2 ? 'На стекле ещё одна, поменьше. Икры на листьях было больше.' : 'Больше никого. Похоже, она была одна.') } },
+  hitch: { out: { d: 10, x: (q) => (q.G.sea?.hitch2 ? 'На стекле ещё одна, поменьше. Икры было больше.' : q.t.sn ? 'По стеклу ползёт следующая. Всех уже не выловить.' : 'Больше никого. Похоже, она была одна.') } },
   sponge2: { both: { d: 32, x: () => 'Старая губка вынута. Бактерии уже живут в новой, вода этого не заметила.' }, half: { d: 22, x: (q) => (q.x.no2 > 0.15 ? `Половины не хватило: нитриты поднялись до ${num(q.x.no2, 2)} мг/л.` : 'Новая половина потемнела и заселилась.') + lost(q) }, swap: { d: 12, bad: 1, x: (q) => (q.x.no2 > 0.15 || q.x.nh4 > 0.2 ? `Аквариум словно запустили заново: аммоний ${num(q.x.nh4, 2)}, нитриты ${num(q.x.no2, 2)} мг/л.` : 'Повезло: хватило бактерий на грунте и растениях.') + lost(q) } },
   beard: { spot: { d: 12, x: (q) => `Щетина порозовела, и креветки её доели. Живую они не едят.${lost(q)}` }, cut: { d: 45, x: () => 'На новых листьях её пока нет, а трубка фильтра всё такая же мохнатая.' }, less: { d: 34, x: () => 'Новой щетины почти нет, старая посерела. Растения за месяц вытянулись.' }, leave: { d: 60, x: () => 'Щетина заняла все старые листья. Мальки в ней прячутся, а анубиас под ней желтеет.' } },
   blood: { buy: { d: 75, x: (q) => (q.F.scuta > 0.1 || q.F.ellob > 0.1 ? 'Мальки от новеньких крепкие. Но вместе с ними, похоже, приехали и паразиты: приглядись к головам и брюшкам.' : 'Первые мальки от новеньких крепкие, и выживает их заметно больше.') }, cull: { d: 75, x: () => 'Мальки пошли покрупнее. Но родня осталась роднёй.' }, leave: { d: 90, x: (q) => `За три месяца родилось ${q.t.born - q.was.born}, а взрослых сейчас ${q.t.a}. Слабых мальков стало больше.` } },
