@@ -11,6 +11,7 @@
 // All lighting comes from the three.js lights of the scene, so blackout, flicker and day/night just work.
 
 import * as THREE from 'three';
+import { newMind, feel, choose, sayShrimp, sayFish, saySnail, needs, natureText } from './mind.js';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -591,6 +592,7 @@ vec3 camL = (transpose(mat3(instanceMatrix)) * (cameraPosition - instanceMatrix[
 float pxL = uPx;                      // body-length units per pixel, times distance (also in body lengths)
 vec3 cPos = position, cNor = normal;
 float fem = iA.z, seed = iA.w, swim = iB.y;
+float gPack = iB.w, gPick = mod(gPack, 32.0) / 31.0, gGroom = mod(floor(gPack / 32.0), 32.0) / 31.0, gHold = mod(floor(gPack / 1024.0), 32.0) / 31.0, gMode = floor(gPack / 32768.0), gSide = gMode > 2.5 ? 1.0 : -1.0, gPart = mod(gMode, 3.0), gRub = 0.5 - 0.5 * cos(uTime * 3.1 + iA.w * 9.0);
 float limp = clamp(iD.z, 0.0, 1.0), twitch = clamp(iD.z - 1.0, 0.0, 1.0);
 float young = smoothstep(13.0, 3.0, vMm);
 int part = int(aPart.x + 0.5);
@@ -666,10 +668,18 @@ if (part == 0 || part == 1) {                                   // shell and fle
     vec3 M = inBody(vec3(0.338 + 0.004 * fk, 0.124 - 0.004 * fk, 0.008 * side));
     vec3 rest = inBody(vec3(0.352 + 0.014 * fk, 0.066 - 0.012 * fk, (0.020 + 0.012 * fk) * side));
     rest += vec3(jit.x * 0.012, sin(uTime * 1.3 + own * 30.0) * 0.003, 0.0);
-    float work = iB.w * (1.0 - swim) * (1.0 - limp);
+    float work = gPick * (1.0 - swim) * (1.0 - limp) * (1.0 - gGroom) * (1.0 - gHold);
     F = mix(rest, mix(G, M, toMouth), work);
     F.y += work * sin(3.1416 * smoothstep(0.30, 0.98, f)) * 0.010;
     hand = mix(vec3(-0.010, 0.032, 0.006 * side), mix(vec3(-0.012, 0.031, 0.004 * side), vec3(0.018, -0.028, 0.010 * side), toMouth), work);
+    if (gHold > 0.01) { vec3 q = inBody(vec3(0.352 + 0.006 * fk, 0.112 + 0.010 * sin(uTime * 5.0 + fk * 2.0 + side), 0.013 * side)); F = mix(F, q, gHold); hand = mix(hand, vec3(-0.004, -0.026, 0.012 * side), gHold); }   // turns a crumb over in all four claws
+    if (gGroom > 0.01) {
+      vec3 q, hq; float gr = gGroom * (1.0 - swim) * (1.0 - limp);
+      if (gPart < 0.5) { q = inBody(mix(vec3(0.398, 0.146, 0.034 * gSide), vec3(0.492, 0.078, 0.060 * gSide), clamp(gRub + 0.12 * (fk - 1.5), 0.0, 1.0)) + vec3(0.0, 0.0, 0.005 * side)); hq = vec3(-0.012, -0.024, 0.006 * side); }
+      else if (gPart < 1.5) { q = k == 2 ? inBody(vec3(mix(0.10, 0.165, fract(gRub + 0.5 * step(0.0, side))), 0.066, 0.014 * side)) : F; hq = k == 2 ? vec3(0.026, -0.012, 0.004 * side) : hand; }
+      else { q = k == 2 ? inBody(vec3(mix(0.165, 0.225, gRub), 0.122, 0.052 * side)) : F; hq = k == 2 ? vec3(0.016, -0.020, 0.014 * side) : hand; }
+      F = mix(F, q, gr); hand = mix(hand, hq, gr);
+    }
   } else {
     knee = 0.42; wrist = 0.70;
     F = inBody(FOOT[0] * mir + vec3(0.0, sin(uTime * 2.1 + side + seed * 9.0) * 0.004, sin(uTime * 1.4 + side * 2.0) * 0.003));
@@ -711,6 +721,7 @@ if (part == 0 || part == 1) {                                   // shell and fle
     P3 = mix(vec3(-0.42, 0.10 + 0.22 * o2, 0.34 + 0.16 * o1), vec3(0.45, 0.16 + 0.25 * o2, 0.62), fwd);
     P2 = mix(P2, vec3(0.20, 0.30, 0.22), swim); P3 = mix(P3, vec3(-0.62, 0.24, 0.26), swim);
     P2 += vec3(0.03, 0.05, 0.04) * sway; P3 += vec3(0.08 * sway2, 0.09 * sway, 0.10 * sway2);
+    float rub = gGroom * step(gPart, 0.5) * step(0.0, side * gSide) * (1.0 - swim); P1 = mix(P1, vec3(0.455, 0.102, 0.050), rub); P2 = mix(P2, vec3(0.560, 0.040, 0.085), rub); P3 = mix(P3, vec3(0.700, 0.120 + 0.05 * gRub, 0.24), rub); // pulled down through the claws
   } else {
     float inner = which - 1.0;
     P0 = vec3(0.428, 0.192, 0.018); r = mix(0.0022, 0.0018, inner);
@@ -751,14 +762,15 @@ const SHRIMP_FRAG = /* glsl */`
 {
   int part = int(vPart.x + 0.5);
   bool amano = vA.y > 2.0;
-  float red = vA.x, hue = amano || vA.y < -5.0 ? 0.0 : vA.y, fem = vA.z, seed = vA.w, ghost = vC.w, dead = vC.z;
+  float red = vA.x, code = -vA.y, cls = floor((code + 2.5) * 0.1), hue = amano || code > 2.0 ? 0.0 : vA.y, fem = vA.z, seed = vA.w, ghost = vC.w, dead = vC.z;
   float young = smoothstep(13.0, 3.5, vMm);
   vec2 off = vec2(seed * 7.13, seed * 3.71);
   float nv0 = abs(dot(normalize(vNormal), normalize(vViewPosition)));
   float cm = vMm * 0.1;
   // red pigment is an absorbing layer: thin = coral, thick = deep cherry
   vec3 absorb = vec3(LOD >= 2 ? 0.52 : 0.42, 3.05, 3.35) + vec3(0.05, -0.9, -0.3) * max(hue, 0.0) + vec3(0.25, 0.3, -0.7) * max(-hue, 0.0);
-  if (vA.y < -15.0) absorb = vec3(1.25, 1.75, 2.35); else if (vA.y < -5.0) absorb = vec3(3.5, 1.45, 0.42);   // wild brown, blue
+  if (cls > 0.5) absorb = cls < 1.5 ? vec3(3.5, 1.45, 0.42) : cls < 2.5 ? vec3(1.25, 1.75, 2.35) : cls < 3.5 ? vec3(0.10, 0.42, 3.6) : cls < 4.5 ? vec3(0.16, 1.35, 3.7) : cls < 5.5 ? vec3(2.5, 0.75, 2.2) : cls < 6.5 ? vec3(1.75, 2.75, 3.0) : vec3(4.6, 4.7, 4.3);   // blue, wild, yellow, orange, green, chocolate, black
+  bool rl = code > 3.0 && mod(code + 2.5, 10.0) > 4.9;
   float strength = amano ? 0.0 : red * mix(0.80, 1.0, fem) * (1.0 - 0.80 * young);
   vec3 tissue = vec3(0.74, 0.64, 0.54);
   float D = 0.0, A = 1.0;
@@ -787,6 +799,7 @@ const SHRIMP_FRAG = /* glsl */`
     float stripe = step(0.66, fract(seed * 13.7)) * (1.0 - smoothstep(0.003, 0.011, abs(vTex.y + (n2.r - 0.5) * 0.008))) * smoothstep(0.30, 0.2, vBody.x);
     D *= 1.0 - 0.72 * stripe * (0.5 + 0.5 * n1.r);
     tissue = mix(tissue * mix(0.46, 1.0, clamp(D * 1.2, 0.0, 1.0)), vec3(0.86, 0.72, 0.58), max(stripe, pale * 0.5 * cover));
+    if (rl) { float e1 = vBody.x + (n1.r - 0.5) * 0.10 + (n2.r - 0.5) * 0.05, mid = smoothstep(0.015, -0.035, e1) * smoothstep(-0.29, -0.23, e1); D *= 1.0 - 0.95 * mid; tissue = mix(tissue, vec3(0.80, 0.74, 0.66), mid * 0.7); } // rili: a clear waist between a coloured head and tail
     D *= mix(0.86, 1.25, 1.0 - nv0);
     // organs that show through: dark stomach, yellow-green saddle
     float gut = smoothstep(1.0, 0.2, length(vec2((vBody.x - 0.262) / 0.052, (abs(vTex.y) - 0.035) / 0.075)));
@@ -1020,7 +1033,7 @@ class ShrimpDrawer {
   write(b, it) {
     b.matrix(it.pos, it.fwd, it.up, it.len);
     b.set(0, it.red, it.amano ? 5 : it.hue, it.amano ? 0.55 : it.fem, it.seed);
-    b.set(1, it.gait, it.swim, it.curl, it.pick);
+    b.set(1, it.gait % 64, it.swim, it.curl, Math.round(clamp(it.pick, 0, 1) * 31) + 32 * Math.round((it.groom || 0) * 31) + 1024 * Math.round((it.holdK || 0) * 31) + 32768 * ((it.groomAt || 0) + ((it.groomSide || 1) > 0 ? 3 : 0)));
     b.set(2, it.saddle, it.berried, it.milky, it.ghost);
     b.set(3, it.pitch - it.tilt, it.lift, it.limp, it.turn);
     b.n++;
@@ -1077,7 +1090,7 @@ class Habitat {
   seatOnLeaves() {
     if (!this.soft) return; for (const s of this.spots) if (s.kind === 'leaf') { _q.copy(s.pos); _q.y += 0.9; const d = this.leafy(_q, _n); if (d > 1.9 || _n.y < 0.45) continue; s.pos.copy(_q).addScaledVector(_n, -d); s.up.copy(_n); }
   }
-  inside(x, z, m, out) { out.x = clamp(x, -this.L / 2 + m, this.L / 2 - m); out.z = clamp(z, -this.W / 2 + m, this.W / 2 - m); }
+  inside(x, z, m, out) { out.x = clamp(x, -this.L / 2 + m, this.L / 2 - m); out.z = clamp(z, -this.W / 2 + m, this.W / 2 - m); if (this.zone) out.z = clamp(out.z, this.zone[0] + m, this.zone[1] - m); }
   // Point on the soil and its normal.
   soil(x, z, pos, up) {
     let lift = this.rough; if (lift) for (const q of this.stones) if (Math.abs(q.x - x) < 1.3 && Math.abs(q.z - z) < 1.3) { lift = 0; break; } // bare rock has no loose grains
@@ -1100,6 +1113,13 @@ class Habitat {
   }
 
   /* distance to wood, stones, cave, gear (and to the bag or the siphon while they are in the tank: always asked live) */
+  // biofilm: grazed bare under the feet, grows back in a few minutes of screen time
+  cell(x, z) { return clamp(((x / this.L + 0.5) * 24) | 0, 0, 23) + 24 * clamp(((z / this.W + 0.5) * 14) | 0, 0, 13); }
+  filmAt(x, z) { const q = this.lawn ||= Float32Array.from({ length: 336 }, () => 0.35 + 0.6 * this.rand()); return q[this.cell(x, z)]; }
+  lush(s) { return s.film ??= 0.3 + 0.65 * this.rand(); }
+  film(a) { return a.spot ? this.lush(a.spot) : this.filmAt(a.base.x, a.base.z); }
+  eatFilm(a, dt) { const e = dt * 0.012 * (0.4 + 0.3 * a.len); if (a.spot) { this.lush(a.spot); return (a.spot.film = Math.max(0.03, a.spot.film - e * 1.6)); } this.filmAt(0, 0); const i = this.cell(a.base.x, a.base.z); return (this.lawn[i] = Math.max(0.05, this.lawn[i] - e * 0.5)); }
+  regrow(dt) { const g = dt * 0.0035; for (const s of this.spots) if (s.film != null && !s.user) s.film = Math.min(1, s.film + g); if (this.lawn) for (let i = 0; i < 336; i++) this.lawn[i] = Math.min(1, this.lawn[i] + g * 0.7); }
   solid(p, normal) { return this.sdf ? this.sdf(p.x, p.y, p.z, normal) : 1000; }
   solidAt(x, y, z) { return this.sdf ? this.sdf(x, y, z) : 1000; }
   // Height of the ground under a point. groundAt() gives the top of a stone, so below an overhang the lowest height nearby counts.
@@ -1275,9 +1295,11 @@ class Shrimp {
     this.len = 1; this.red = 0.8; this.hue = 0; this.fem = 1; this.gait = this.rand(); this.swim = 0; this.curl = 0; this.pick = 0;
     this.saddle = 0; this.berried = 0; this.milky = 0; this.ghost = 0; this.pitch = 0; this.lift = 0; this.limp = 0; this.turn = 0;
     this.roll = 0; this.side = this.rand() < 0.5 ? -1 : 1; this.state = 'ok'; this.shade = 1; this.gather = false; this.jam = false; this.wait = 0;
+    this.mind = newMind(id, this.rand()); this.groom = 0; this.groomTo = 0; this.groomAt = 0; this.hold = null; this.holdK = 0; this.film = 0.5; this.sated = 1;
   }
 }
 
+const TINT = { blue: 1, wild: 2, yellow: 3, orange: 4, green: 5, choco: 6, black: 7 };
 class ShrimpColony {
   constructor(habitat, calm, crowd) {
     this.h = habitat; this.calm = calm; this.crowd = crowd; this.map = new Map(); this.all = crowd.shrimp; this.remains = []; this.baits = []; this.mating = false; this.bride = null; this.shells = []; this.shellCount = 0; this.moultSpots = [];
@@ -1287,7 +1309,7 @@ class ShrimpColony {
   /* state → agents */
   update(state) {
     const moved = this.h.update(state), first = !this.started, seen = (this.stamp = (this.stamp || 0) + 1);
-    this.stress = state.stress || 0; this.food = state.food || 0; this.mating = !!state.mating?.on; this.bride = this.mating ? state.mating.female ?? null : null; const hunted = state.hunted || [];
+    this.stress = state.stress || 0; this.food = state.food || 0; this.night = 1 - (state.time?.daylight ?? 1); this.mealSoon = !!state.mealSoon; this.mating = !!state.mating?.on; this.bride = this.mating ? state.mating.female ?? null : null; const hunted = state.hunted || [];
     let fresh = 0; for (const s of state.shrimp || []) if (!this.map.has(s.id) && s.mm >= 6) fresh++;
     const released = !first && fresh > 0 && fresh <= 24 && this.all.length <= fresh; // a first stocking; after a jump in time everybody is already sitting
     for (const s of state.shrimp || []) {
@@ -1296,7 +1318,7 @@ class ShrimpColony {
         a = new Shrimp(s.id); a.len = s.mm / 10; this.map.set(s.id, a); this.all.push(a);
         this.place(a, s, first || !released);
       }
-      a.stamp = seen; a.prey = false; a.size = s.mm / 10; a.redTo = s.red ?? 0.8; a.hue = s.tint === 'blue' ? -10 : s.tint === 'wild' ? -20 : s.hue || 0; a.fem = s.sex === 'm' ? 0 : 1;
+      a.stamp = seen; a.prey = false; a.size = s.mm / 10; a.redTo = s.red ?? 0.8; a.hue = TINT[s.tint] || s.rili ? -10 * (TINT[s.tint] || 0) - (s.rili ? 5 : 0) : s.hue || 0; a.fem = s.sex === 'm' ? 0 : 1; a.sated = s.e ?? 1;
       a.berried = s.berried || 0; a.saddleTo = s.saddle ? 1 : 0; a.amano = s.kind === 'amano' ? 1 : 0; a.racer = !a.fem && !a.amano && s.mm > 12 && hashId(s.id, 13) < (this.calm ? 0.3 : 0.88);
       if (first) { a.red = a.redTo; a.saddle = a.saddleTo; }
       if (a.state !== s.state) {
@@ -1315,7 +1337,7 @@ class ShrimpColony {
     this.started = true;
   }
 
-  remove(a) { if (a === this.focus) this.setFocus(null); this.leave(a); if (this.map.get(a.id) === a) this.map.delete(a.id); const i = this.all.indexOf(a); if (i >= 0) { this.all[i] = this.all[this.all.length - 1]; this.all.pop(); } }
+  remove(a) { if (a.hold) { a.hold.by = null; a.hold = null; } if (a === this.focus) this.setFocus(null); this.leave(a); if (this.map.get(a.id) === a) this.map.delete(a.id); const i = this.all.indexOf(a); if (i >= 0) { this.all[i] = this.all[this.all.length - 1]; this.all.pop(); } }
   leave(a) { if (a.spot && a.spot.user === a) a.spot.user = null; a.spot = null; }
   take(a, spot) { this.leave(a); a.spot = spot; spot.user = a; }
 
@@ -1398,7 +1420,7 @@ class ShrimpColony {
     for (const a of this.all) if (a.limp < 0.5 && a !== this.focus && a.mode !== 'flick' && (!point || a.base.distanceTo(point) < radius) && a.rand() < 0.8) this.flick(a, a.rand() * 0.25);
   }
   flick(a, delay = 0) {
-    this.leave(a); a.mode = 'flick'; a.timer = -delay; a.vel.set(0, 0, 0); a.bait = null; a.kicks = 1 + ((a.rand() * 2.4) | 0); a.goal.copy(a.f0).multiplyScalar(-(5 + 4 * a.rand())).addScaledVector(a.u0, 5 + 3 * a.rand());
+    this.leave(a); this.drop(a); if (a.mind) { a.mind.fear = Math.min(1, a.mind.fear + 0.5 * (1.2 - a.mind.n.bold)); (a.mind.scare ||= new THREE.Vector3()).copy(a.base); a.mind.scare.k = 1; } a.mode = 'flick'; a.timer = -delay; a.vel.set(0, 0, 0); a.bait = null; a.kicks = 1 + ((a.rand() * 2.4) | 0); a.goal.copy(a.f0).multiplyScalar(-(5 + 4 * a.rand())).addScaledVector(a.u0, 5 + 3 * a.rand());
   }
 
   // Chooses the next thing to do.
@@ -1440,20 +1462,44 @@ class ShrimpColony {
     a.gather = a.jam = false;
     if (this.baits.length && a.len > 0.7 && !a.crowd && r() < 0.5 && this.goPick(a)) return;
     a.bait = null;
-    const k = r(), wild = this.calm ? 0.4 : 1;
-    if (k < 0.50) { a.mode = 'graze'; a.timer = (3 + r() * 10) * (1 - 0.7 * this.stress); a.pickTo = r() < 0.88 ? 1 : 0; return; }
-    if (onSoil && k < 0.93) { const an = Math.atan2(a.f0.z, a.f0.x) + (r() - 0.5) * 2.6, d = 0.8 + r() * r() * 7; this.walkTo(a, a.base.x + Math.cos(an) * d, a.base.z + Math.sin(an) * d); return; }
-    if (!onSoil && k < 0.92) { // climb to a neighbouring perch
-      const s = this.seek((p) => { const d = p.pos.distanceTo(a.base); return d < 4 && d > 0.3 && p.kind !== 'glass' && p.kind !== 'soil' ? (4.5 - d) * (p.up.dot(a.u0) + 1.1) : 0; }, a, 60);
-      if (s) { this.take(a, s); this.goTo(a, s.pos, s.up, false); } else { a.mode = 'graze'; a.timer = 3 + r() * 8; }
-      return;
+    this.think(a);
+  }
+  // The strongest urge wins: food here, food elsewhere, a crumb to steal, fear, tiredness, dirty antennae, plain curiosity.
+  think(a) {
+    const h = this.h, r = a.rand, onSoil = !a.spot, m = a.mind; a.film = h.film(a);
+    if (a.hold) { m.act = 'crumb'; a.mode = 'feast'; a.timer = 5 + r() * 6; a.step = 9; return; }
+    const crumb = a.len > 0.9 && a.cool > -1e9 ? this.crumbs?.nearest(a.mid, false, 9, a) : null, feast = a.len > 0.7 ? this.eaters(a) : null;
+    let act = choose(m, { film: a.film, onSoil, crumb, feast, bait: false, shade: a.spot?.kind === 'moss' || a.base.z < 0, mealSoon: this.mealSoon, wild: this.calm ? 0.35 : 1 }, r);
+    const graze = (t, pick = 1) => { a.mode = 'graze'; a.timer = t; a.pickTo = pick; };
+    if (act === 'groom') { a.groomAt = r() < 0.55 ? 0 : r() < 0.6 || a.berried ? 1 : 2; a.groomSide = r() < 0.5 ? -1 : 1; a.groomTo = 1; graze(3.5 + r() * 5, 0); a.step = 99; return; }
+    if (act === 'rest') { graze(6 + r() * 12, 0); a.step = 5 + r() * 6; return; }
+    if (act === 'crumb') { if (onSoil && crumb.p.distanceTo(a.mid) < 7) { crumb.by = a; a.eye = crumb; this.walkTo(a, crumb.p.x, crumb.p.z); return; } h.soil(crumb.p.x, crumb.p.z, _b, _c); if (this.goTo(a, _b, _c, true)) { this.leave(a); crumb.by = a; a.eye = crumb; return; } act = 'move'; }
+    if (act === 'join') { const f = feast; h.inside(f.base.x + (r() - 0.5) * 4, f.base.z + (r() - 0.5) * 4, 1, _a); if (onSoil && _a.distanceTo(a.base) < 9 && !h.blocked(_a.x, _a.z, a.len)) { this.walkTo(a, _a.x, _a.z); return; } h.soil(_a.x, _a.z, _b, _c); if (h.bare(_a.x, _a.z, a.len) && this.goTo(a, _b, _c, true)) { this.leave(a); return; } act = 'move'; }
+    if (act === 'wait') { const p = m.meal; h.inside(p.x + (r() - 0.5) * 7, p.z + (r() - 0.5) * 6, 1, _a); if (_a.distanceTo(a.base) < 5 && onSoil) { graze(4 + r() * 6); return; } h.soil(_a.x, _a.z, _b, _c); if (h.bare(_a.x, _a.z, a.len) && this.goTo(a, _b, _c, true)) { this.leave(a); return; } act = 'move'; }
+    if (act === 'hide') { const from = m.scare; if (a.spot && a.spot.kind !== 'glass' && (!from || a.base.distanceTo(from) > 9)) { graze(5 + r() * 8, r() < 0.5 ? 1 : 0); return; } const s = this.seek((p) => (p.kind === 'moss' ? 1 : p.kind === 'wood' ? 0.5 : p.kind === 'leaf' ? 0.3 : 0.02) * (p.pos.z < 0 ? 1 : 0.5) * (from ? clamp(Math.hypot(p.pos.x - from.x, p.pos.z - from.z) / 16, 0.1, 1) : 1) / (1 + 0.03 * p.pos.distanceTo(a.base)), a, 40); if (s && this.flyTo(a, s)) return; graze(4 + r() * 5, 0); return; }
+    if (act === 'graze') { graze((4 + r() * 11) * (1 - 0.7 * this.stress) * (0.6 + 0.8 * a.film)); return; }
+    if (act === 'move') { // to where more has grown
+      if (onSoil && r() < 0.72) { let bx = 0, bz = 0, bv = -1; for (let k = 0; k < 6; k++) { const an = Math.atan2(a.f0.z, a.f0.x) + (r() - 0.5) * 3.2, d = 0.8 + r() * r() * 8, x = a.base.x + Math.cos(an) * d, z = a.base.z + Math.sin(an) * d, v = h.filmAt(x, z) + r() * 0.25 - d * 0.02; if (v > bv) { bv = v; bx = x; bz = z; } } this.walkTo(a, bx, bz); return; }
+      const near = !onSoil && r() < 0.6, s = near ? this.seek((p) => { const d = p.pos.distanceTo(a.base); return d < 4 && d > 0.3 && p.kind !== 'glass' && p.kind !== 'soil' ? (4.5 - d) * (p.up.dot(a.u0) + 1.1) * h.lush(p) : 0; }, a, 60) : this.seek((p) => { const d = p.pos.distanceTo(a.base); return d > 2 && p.kind !== 'glass' && p.kind !== 'soil' && p.up.y > -0.1 ? (p.kind === 'moss' ? 1.5 : 1) * h.lush(p) / (1 + 0.06 * d) : 0; }, a, 36);
+      if (s && near) { this.take(a, s); this.goTo(a, s.pos, s.up, false); return; } if (s && this.flyTo(a, s)) return; if (!onSoil && r() < 0.5) { this.dropToSoil(a); return; } graze(3 + r() * 6); return;
     }
-    if (k < 0.93 + 0.07 * wild) { // a short swim
-      const s = r() < 0.72 ? this.seek((p) => { const d = p.pos.distanceTo(a.base); return d > 3 && p.kind !== 'glass' && p.kind !== 'soil' && p.up.y > -0.1 ? (p.kind === 'moss' ? 1.6 : 1) / (1 + 0.05 * d) : 0; }, a) : null;
-      if (!this.flyTo(a, s)) this.dropToSoil(a);
-      return;
+    const s = r() < 0.72 ? this.seek((p) => { const d = p.pos.distanceTo(a.base); return d > 6 && p.kind !== 'glass' && p.kind !== 'soil' && p.up.y > -0.1 ? (p.kind === 'moss' ? 1.6 : 1) * (0.4 + h.lush(p)) : 0; }, a) : null; // a swim across the tank
+    if (!this.flyTo(a, s)) this.dropToSoil(a);
+  }
+  eaters(a) { let b = null, bd = 16; for (const o of this.all) if (o !== a && o.mode === 'feast' && !o.hold) { const d = o.base.distanceTo(a.base); if (d < bd && d > 2.5) { bd = d; b = o; } } return b; }
+  // takes the crumb and carries it off to eat alone; a bold hungry neighbour may snatch it
+  grab(a, c) { const m = a.mind, r = a.rand; c.by = a; c.held = true; a.hold = c; a.eye = null; m.act = 'crumb'; m.hun *= 0.8; let near = 0; for (const o of this.all) if (o !== a && o.mid.distanceToSquared(a.mid) < 16) near++; if (near && r() < 0.35 + 0.5 * (1 - m.n.bold)) { const s = this.seek((p) => { const d = p.pos.distanceTo(a.base); let q = p.kind === 'glass' || p.kind === 'soil' || d < 5 ? 0 : 1 / (1 + 0.05 * d); if (q) for (const o of this.all) if (o !== a && o.base.distanceToSquared(p.pos) < 9) q *= 0.4; return q; }, a, 30); if (this.flyTo(a, s, 8)) return; } a.mode = 'feast'; a.timer = 7 + r() * 8; a.step = 99; }
+  drop(a) { if (a.hold) { a.hold.by = null; a.hold.held = false; a.hold = null; } }
+  minds(dt) { // urges grow slowly, twice a second is enough
+    this.mindT = (this.mindT || 0) + dt; if (this.mindT < 0.5) return; const d = this.mindT, h = this.h; this.mindT = 0; h.regrow(d); const big = this.crowd.fish, smell = this.crumbs && this.crumbs.list.some((c) => c.ground && !c.held && !c.eaten);
+    for (const a of this.all) {
+      if (a.state === 'dead' || !a.mind) continue; let threat = this.stress * 0.4; for (const f of big) if (f.kind === 'betta' || (f.kind === 'neon' && a.len < 1.1)) { const q = f.pos.distanceTo(a.mid); if (q < 9 && f.state !== 'dead') threat = Math.max(threat, (1 - q / 9) * (f.kind === 'betta' ? 1 : 0.6)); }
+      const busy = a.mode === 'feast' ? 'feast' : WET.has(a.mode) ? 'swim' : a.groomTo ? 'groom' : a.mind.act === 'rest' ? 'rest' : a.mode === 'graze' && a.pickTo ? 'graze' : 'idle'; if (busy === 'graze') a.film = h.eatFilm(a, d);
+      feel(a.mind, d, { e: a.sated, busy, film: a.film, night: this.night, threat, brood: a.berried ? 1 : 0, tiny: a.len < 0.8 ? 1 : 0, calm: this.calm });
+      if (a.mode === 'feast' && this.food > 0.02 && !a.hold && !a.bait && Math.hypot(a.base.x - h.food.x, a.base.z - h.food.z) < 6) { const q = a.mind.meal ||= { x: 0, z: 0, k: 0 }; q.x = h.food.x; q.z = h.food.z; q.k = Math.min(1, q.k + d * 0.05); a.mind.act = 'table'; } if (a.bait && a.mode === 'feast') a.mind.act = 'bait';
+      if (smell && a.mode === 'graze' && !a.hold && a.timer > 1.5 && a.len > 0.9 && a.mind.act !== 'crumb' && a.rand() < 0.25 + 0.4 * a.mind.hun && this.crumbs.nearest(a.mid, false, 8, a)) a.timer = a.rand() * 1.5; // smells it
+      if (a.hold && a.mode === 'feast') { for (const o of this.all) if (o !== a && !o.hold && o.mode === 'graze' && o.len > a.len * 0.8 && o.mind.n.bold > 0.6 && o.mind.hun > 0.5 && o.mid.distanceToSquared(a.mid) < 6 && o.rand() < 0.05) { const c = a.hold; this.drop(a); this.grab(o, c); this.jump(a, o.mid); break; } }
     }
-    a.mode = 'graze'; a.timer = 2;
   }
 
   // Nervous swimming along the glass near the surface.
@@ -1485,9 +1531,9 @@ class ShrimpColony {
   /* one step */
   tick(dt) {
     this.time += dt; const h = this.h, T = this.time;
-    if (this.focus && this.time < this.poseTill && !['pose', 'lie', 'moult'].includes(this.focus.mode)) this.stage(this.focus); this.listBaits();
+    if (this.focus && this.time < this.poseTill && !['pose', 'lie', 'moult'].includes(this.focus.mode)) this.stage(this.focus); this.listBaits(); this.minds(dt);
     for (const a of this.all) {
-      a.timer -= dt; a.cool -= dt; if (a.press > 0) a.press -= dt;
+      if (h.zones) h.zone = h.zones[a.side || 0]; a.timer -= dt; a.cool -= dt; if (a.press > 0) a.press -= dt;
       a.len += (a.size - a.len) * ease(0.6, dt); a.red += (a.redTo - a.red) * ease(0.5, dt); a.saddle += (a.saddleTo - a.saddle) * ease(0.6, dt);
       let swimTo = 0, pickTo = 0, pitchTo = 0.05, curlTo = 0, rollTo = 0, limpTo = 0, turnTo = 0, rate = 5, shadeTo = 1;
       const wob = Math.sin(T * 0.7 + a.seed * 50);
@@ -1509,7 +1555,9 @@ class ShrimpColony {
           turnTo = clamp(_a.crossVectors(a.f0, a.tf).dot(a.u0) * 1.2, -0.6, 0.6);
           if (Math.abs(turnTo) > 0.05) a.gait += dt * 0.7 * Math.abs(turnTo);
           if (a.creep > 0 && !a.spot && a.mode === 'graze') { const v = Math.min(a.creep, dt * 0.45 * a.len / 2.5); a.creep -= v; this.moveOnSoil(a, a.f0, v); }
-          if (a.timer < 0) this.decide(a);
+          if (a.eye && !a.hold && a.mode === 'graze') { const c = a.eye; a.eye = null; if (!c.eaten && !c.held && c.p.distanceTo(a.mid) < a.len * 0.9 + 0.4) this.grab(a, c); else if (c.by === a) c.by = null; }
+          if (a.hold && (a.hold.eaten || a.mode === 'graze')) { if (a.hold.eaten) { a.hold = null; a.timer = 0; } else { a.mode = 'feast'; a.timer = 7 + a.rand() * 8; a.step = 99; } }
+          if (a.timer < 0) { a.groomTo = 0; this.decide(a); }
           break;
         case 'walk': {
           pitchTo = 0.05; pickTo = 0.25; const dx = a.goal.x - a.base.x, dz = a.goal.z - a.base.z, d = Math.hypot(dx, dz);
@@ -1562,6 +1610,9 @@ class ShrimpColony {
           rollTo = 1; limpTo = a.state === 'dead' ? 1 : 1.0; curlTo = a.state === 'dead' ? 0.13 : 0.05 + 0.04 * Math.max(0, Math.sin(T * 1.9 + a.seed * 9)); rate = 1; shadeTo = 1;
           if (a.timer < 0) this.decide(a);
           break;
+        case 'held': { // in the net: hangs, kicks now and then
+          swimTo = 0.35; shadeTo = 0; rate = 5; a.gait += dt * 5; a.base.lerp(a.grab, ease(16, dt)); a.dodge.set(0, 0, 0); a.tu.copy(UP); a.tf.copy(a.f0).setY(0).normalize(); a.kick = (a.kick ?? 1) - dt; if (a.kick < 0) a.kick = 0.5 + a.rand() * 1.4; curlTo = a.kick < 0.16 ? 0.7 : 0.12; a.claim.copy(a.base);
+          break; }
         default: this.decide(a);
       }
       const rare = !this.calm && a.cool < 0 && a.mode === 'graze' && a.len > 0.8;
@@ -1569,7 +1620,7 @@ class ShrimpColony {
       if (a.mode === 'swim' && a.state === 'dead') { swimTo = 0.2; }
 
       if (rate > 0) steerFrame(a.f0, a.u0, a.tf, a.tu, ease(rate, dt));
-      const k5 = ease(5, dt), k3 = ease(3, dt);
+      const k5 = ease(5, dt), k3 = ease(3, dt); if (a.mode !== 'graze') a.groomTo = 0; a.groom += (a.groomTo - a.groom) * k3; a.holdK += ((a.hold ? 1 : 0) - a.holdK) * k5; if (a.groomTo) pitchTo = a.groomAt === 1 ? 0.0 : 0.04;
       a.swim += (swimTo - a.swim) * k5; a.pick += (pickTo - a.pick) * k3; a.pitch += (pitchTo - a.pitch) * k3; a.turn += (turnTo - a.turn) * k3; a.shade += (shadeTo - a.shade) * k5;
       if (curlTo > -1) a.curl += (curlTo - a.curl) * k5;
       a.roll += (rollTo - a.roll) * ease(1.6, dt); a.limpV = (a.limpV ?? a.limp) + (limpTo - (a.limpV ?? 0)) * ease(1.5, dt);
@@ -1578,7 +1629,7 @@ class ShrimpColony {
       a.close = a === this.focus; if (a.mode !== 'swim' && a.mode !== 'climb' && a.mode !== 'home' && !(a.mode === 'walk' && a.bait)) a.claim.copy(a.base);
       this.conform(a, dt); this.pose(a); this.centreOf(a, a.mode === 'pose' ? ease(5, dt) : ease(a === this.focus ? 8 : 20, dt));
     }
-    this.separate(dt);
+    h.zone = null; this.separate(dt);
     for (let i = this.remains.length - 1; i >= 0; i--) { const r = this.remains[i]; r.to -= dt / 14; r.k += (r.to - r.k) * ease(1.2, dt); r.len = r.full * Math.max(0.01, r.k); this.pose(r); if (r.k < 0.06) this.remains.splice(i, 1); }
   }
   // The body follows the shape of what it stands on: at a bend it tilts and rises on its legs (the feet stay planted),
@@ -1805,17 +1856,19 @@ const SNAIL_VERT = /* glsl */`
 vPart = aPart; vTex = uv; vA = iA; vBody = position; vSize = length(instanceMatrix[0].xyz);
 vec3 cPos = position, cNor = normal;
 int part = int(aPart.x + 0.5);
+float hid = max(0.0, -iA.z), going = max(0.0, iA.z);
 if (part >= 1) {
+  cPos.x = mix(cPos.x, cPos.x * 0.34 - 0.03, hid); cPos.z *= 1.0 - 0.25 * hid; cPos.y = mix(cPos.y, cPos.y * 0.72 + 0.03, hid);   // pulled into the shell
   float front = smoothstep(0.1, 0.5, cPos.x);
   cPos.z += iA.w * 0.10 * front * front;                                    // the head looks into the turn
-  cPos.x += 0.018 * sin(iA.y * 6.2832 + cPos.x * 5.0) * iA.z * smoothstep(-0.1, 0.4, cPos.x);
-  if (part == 1) cPos.z *= 1.0 + 0.05 * sin(cPos.x * 16.0 - iA.y * 6.2832) * iA.z;
+  cPos.x += 0.018 * sin(iA.y * 6.2832 + cPos.x * 5.0) * going * smoothstep(-0.1, 0.4, cPos.x);
+  if (part == 1) cPos.z *= 1.0 + 0.05 * sin(cPos.x * 16.0 - iA.y * 6.2832) * going;
 }
 if (part == 2 && aPart.z < 2.0) {                                            // tentacles feel around
   float t = aPart.z; float s = uTime * 0.9 + iA.x * 40.0 + aPart.w * 1.3;
-  cPos += vec3(-0.03 * sin(s * 0.7), 0.05 * sin(s), 0.06 * sin(s * 0.8 + 1.0)) * t * t;
+  cPos += vec3(-0.03 * sin(s * 0.7), 0.05 * sin(s), 0.06 * sin(s * 0.8 + 1.0)) * t * t * (1.0 - hid);
 }
-if (part == 0) { cPos.y += 0.008 * sin(iA.y * 6.2832); cPos.x += 0.012 * sin(iA.y * 6.2832) * iA.z; }
+if (part == 0) { cPos.y += 0.008 * sin(iA.y * 6.2832); cPos.x += 0.012 * sin(iA.y * 6.2832) * going - 0.02 * hid; cPos.y -= 0.05 * hid; }
 `;
 const SNAIL_FRAG_PARS = /* glsl */`
 uniform sampler2D uNoise;
@@ -1902,6 +1955,13 @@ class SnailLife {
     this.settle(a, true); a.fwd.copy(a.tf); a.up.copy(a.tu);
     return a;
   }
+  // Smells food on the ground and turns to it; pulls into the shell when somebody big bumps into its head.
+  sense(a, dt) {
+    if ((a.senseT = (a.senseT ?? a.rand()) - dt) > 0) { const c = a.eye; if (c) { if (c.eaten || c.held) a.eye = null; else { const dx = c.p.x - a.base.x, dz = c.p.z - a.base.z, d = Math.hypot(dx, dz); if (d < a.len * 0.75) { a.go = 0; a.eats = 1; c.k -= dt * 0.02; if (c.k < 0.2) c.eaten = true; } else { let q = Math.atan2(dz, dx) - a.yaw; q = Math.atan2(Math.sin(q), Math.cos(q)); a.yaw += clamp(q, -1, 1) * dt * 0.5; a.go = 1.5; a.eats = 0; a.timer = Math.max(a.timer, 1); } } } return; }
+    a.senseT = 0.7 + a.rand() * 0.6; a.eats = 0; if (a.surface === 'soil' && !a.eye && this.crumbs) a.eye = this.crumbs.nearest(a.base, false, 18); if (a.surface !== 'soil') a.eye = null;
+    if (!(a.hideT > 0) && a.centre) { this.v.copy(a.pos).addScaledVector(a.fwd, a.len * 0.5); for (const o of this.colony?.all || []) if (o.len > a.len * 0.9 && o.mid.distanceToSquared(this.v) < (o.len * 0.32) ** 2 && a.rand() < 0.3) { a.hideT = 2 + a.rand() * 4; break; } }
+  }
+  startle(p, r) { for (const a of this.all) if (!p || a.base.distanceTo(p) < (r || 8)) a.hideT = 3 + a.rand() * 5; }
   // Puts the snail on its surface: position, normal and heading.
   settle(a) {
     const h = this.h, c = Math.cos(a.yaw), s = Math.sin(a.yaw);
@@ -1920,8 +1980,9 @@ class SnailLife {
   tick(dt) {
     for (const a of this.all) {
       a.timer -= dt; a.len += (a.size - a.len) * ease(0.5, dt);
-      const shy = a.kind === 'melania' && (this.lampOn || this.night < 0.6);
-      if (a.timer < 0) { a.timer = 5 + a.rand() * 18; a.go = a.rand() < (shy ? 0.25 : 0.8) ? 0.5 + a.rand() * 0.6 : 0; a.turnTo = (a.rand() - 0.5) * 1.4; }
+      const shy = a.kind === 'melania' && (this.lampOn || this.night < 0.6) && !a.eye;
+      if (a.timer < 0) { a.timer = 5 + a.rand() * 18; a.go = a.rand() < (shy ? 0.25 : 0.55 + 0.35 * this.night) ? 0.5 + a.rand() * 0.6 : 0; a.turnTo = (a.rand() - 0.5) * 1.4; }
+      this.sense(a, dt); if (a.hideT > 0) { a.hideT -= dt; a.go = 0; } a.hide = (a.hide || 0) + ((a.hideT > 0 ? 1 : 0) - (a.hide || 0)) * ease(a.hideT > 0 ? 9 : 0.9, dt); if (a.hide > 0.3) a.go = 0;
       const v = a.go * (shy ? 0.02 : 0.085) * (0.5 + a.len * 0.5) * (this.calm ? 0.5 : 1);
       a.turn += (a.turnTo * (a.go > 0 ? 1 : 0.3) - a.turn) * ease(0.8, dt); a.creep += v * dt * 3.2; a.moving = a.go > 0 ? 1 : 0; a.yaw += a.turn * dt * 0.10 * (a.go > 0 ? 1 : 0);
       a.dig += ((a.kind === 'melania' ? (shy ? 0.62 + 0.25 * a.seed : 0.10) : 0) - a.dig) * ease(0.15, dt);
@@ -1950,7 +2011,7 @@ class SnailLife {
       if (!view.sees(a.pos, a.len)) continue;
       const px = view.pixels(a.pos, a.len), far = a === this.focus ? 0 : px > 130 && near < 3 ? (near++, 0) : px > 55 && mid < 10 ? (mid++, 1) : 2;
       const b = this.batch(a.kind, far); if (!b.n) b.begin(this.all.length);
-      b.matrix(a.pos, a.fwd, a.up, a.len); b.set(0, a.seed, a.creep, a.moving || 0, a.turn); b.n++;
+      b.matrix(a.pos, a.fwd, a.up, a.len); b.set(0, a.seed, a.creep, a.hide > 0.03 ? -a.hide : a.moving || 0, a.turn); b.n++;
       if (a.surface === 'soil' || a.surface === 'spot') shadows.add(a.base, a.fwd, a.up, a.len * 1.35, 0.7, 0.6 * (1 - a.dig * 0.7));
     }
     for (const k in this.batches) this.batches[k].end();
@@ -2202,7 +2263,7 @@ const FISH_LIFE = {
 // Crumbs of food that sink through the water; every one can be taken by a fish or a shrimp.
 class Crumbs {
   constructor(parent, habitat) {
-    this.h = habitat; this.list = []; this.rand = makeRng(5); const g = new THREE.IcosahedronGeometry(1, 0), p = g.attributes.position, r = makeRng(8), key = {};
+    this.h = habitat; this.list = []; this.rand = makeRng(5); const g = new THREE.IcosahedronGeometry(1, 1), p = g.attributes.position, r = makeRng(8), key = {};
     for (let i = 0; i < p.count; i++) { const k = [p.getX(i), p.getY(i), p.getZ(i)].map((v) => v.toFixed(2)).join(), s = (key[k] ||= 0.65 + 0.6 * r()); p.setXYZ(i, p.getX(i) * s, p.getY(i) * s * 0.5, p.getZ(i) * s); } g.computeVertexNormals();
     this.mesh = new THREE.InstancedMesh(g, new THREE.MeshStandardMaterial({ color: 0x7a4a26, roughness: 0.85 }), 40); this.mesh.frustumCulled = false; this.mesh.count = 0; this.mesh.visible = false; this.mesh.raycast = () => {}; this.mesh.userData.noMirror = true; parent.add(this.mesh);
     this.m = new THREE.Matrix4(); this.q = new THREE.Quaternion(); this.e = new THREE.Euler(); this.s = new THREE.Vector3();
@@ -2214,11 +2275,12 @@ class Crumbs {
     const h = this.h, l = this.list;
     for (let i = l.length - 1; i >= 0; i--) {
       const c = l[i]; if (c.wait > 0) { c.wait -= dt; continue; } c.t += dt;
+      if (c.held && c.by) { const a = c.by; c.p.copy(a.pos).addScaledVector(a.fwd, 0.352 * a.len).addScaledVector(a.up, 0.112 * a.len); if (a.mode === 'feast') { c.k -= dt * 0.055; if (c.k < 0.25) c.eaten = true; } if (c.eaten) c.held = false; else continue; }
       if (c.eaten) { c.k -= dt * 9; if (c.k <= 0) l.splice(i, 1); continue; }
       if (!c.ground) {
         c.p.y -= c.v * dt * smooth(0, 1.2, c.t); c.p.x += Math.sin(c.t * 2.1 + c.a) * 0.25 * dt; c.p.z += Math.cos(c.t * 1.7 + c.a * 2) * 0.2 * dt; h.inside(c.p.x, c.p.z, 0.4, c.p); h.keepOut(c.p, 0.08);
         const g = h.groundAt(c.p.x, c.p.z) + h.rough + 0.02; if (c.p.y <= g) { c.p.y = g; c.ground = true; c.t = 0; } else if (c.t > 40) c.eaten = true;
-      } else if (c.t > 45) c.eaten = true;
+      } else if (c.t > 70) c.eaten = true;
       else if ((c.look -= dt) < 0) { c.look = 0.5 + this.rand(); for (const a of eaters) if (a.mode === 'feast' && a.mid.distanceToSquared(c.p) < (a.len * 0.75) ** 2) { if (++c.nib > 3) c.eaten = true; break; } } // shrimp need a few bites
     }
     this.mesh.visible = l.length > 0; let k = 0;
@@ -2226,7 +2288,7 @@ class Crumbs {
     this.mesh.count = k; if (k) this.mesh.instanceMatrix.needsUpdate = true;
   }
   // Nearest free crumb; sinking = still in the water, otherwise on the ground.
-  nearest(p, sinking, range, who) { let best = null, bd = range; for (const c of this.list) { if (c.eaten || c.wait > 0 || c.ground === sinking || (who && c.by && c.by !== who)) continue; const d = c.p.distanceTo(p); if (d < bd) { bd = d; best = c; } } return best; }
+  nearest(p, sinking, range, who) { let best = null, bd = range; for (const c of this.list) { if (c.eaten || c.wait > 0 || c.ground === sinking || (who && c.by && c.by !== who) || c.held) continue; const d = c.p.distanceTo(p); if (d < bd) { bd = d; best = c; } } return best; }
   dispose() { this.mesh.removeFromParent(); this.mesh.geometry.dispose(); this.mesh.material.dispose(); this.mesh.dispose(); }
 }
 
@@ -3198,7 +3260,7 @@ export function createCreatures({ scene, groundAt, perches, tankSize, quality = 
   const shadows = new ContactShadows(root);
   const colony = new ShrimpColony(habitat, reducedMotion, crowd), drawer = new ShrimpDrawer(root, shared, quality);
   const snails = new SnailLife(habitat, root, shared, reducedMotion);
-  const crumbs = new Crumbs(root, habitat), fish = new FishLife(habitat, root, shared, reducedMotion, crowd, colony, crumbs);
+  const crumbs = new Crumbs(root, habitat), fish = new FishLife(habitat, root, shared, reducedMotion, crowd, colony, crumbs); colony.crumbs = snails.crumbs = crumbs; snails.colony = colony;
   const leaves = new LeafPushers(pushers, quality === 'low' ? 8 : 23);
   const cat = new Cat(root, shared, quality, reducedMotion, catOptions);
   const items = []; // reused draw list
@@ -3265,7 +3327,8 @@ export function createCreatures({ scene, groundAt, perches, tankSize, quality = 
     focusInfo(id, type = 'shrimp') { if (type === 'cat') return cat.mode === 'none' ? null : { centre: cat.focusPoint(), fwd: cat.facing(), up: UP, len: 13 }; const a = animals[type]?.map.get(id); return a ? { centre: a.centre, fwd: a.f0 || a.fwd, up: a.u0 || a.up, len: a.len } : null; },
     // the empty shell or the dead shrimp that lies nearest to the front pane
     lying(kind) { let b = null; const l = kind === 'shell' ? colony.shells : colony.all.filter((a) => a.state === 'dead'); for (const a of l) { const p = kind === 'shell' ? a.base : a.pos; if (!b || p.z > b.p.z) b = { p, len: a.len || 2 }; } return b; },
-    startle(point, radius) { colony.startle(point, radius); },
+    mindOf(id, type = 'shrimp') { const a = animals[type]?.map.get(id); if (!a) return null; if (type === 'shrimp') return { say: sayShrimp(a, !a.fem), needs: needs(a.mind), nature: natureText(id, !a.fem), act: a.mind.act }; return { say: type === 'fish' ? sayFish(a) : saySnail(a, snails.night), needs: null }; },
+    startle(point, radius) { colony.startle(point, radius); snails.startle(point, Math.min(radius || 6, 7)); },
     feedAt,
     dispose() { drawer.dispose(); snails.dispose(); fish.dispose(); crumbs.dispose(); leaves.dispose(); cat.dispose(); proxies.dispose(); shadows.dispose(); shared.uNoise.value.dispose(); root.removeFromParent(); },
     pickables() { return proxies.list(); },
@@ -3278,4 +3341,23 @@ export function createCreatures({ scene, groundAt, perches, tankSize, quality = 
 export function createShowroom({ scene, quality = 'high', seed = 1 }) {
   const shared = { uTime: { value: 0 }, uPx: { value: 0.001 }, uNoise: { value: makeNoiseTexture(makeRng(seed + 7)) } };
   return { shared, drawer: new ShrimpDrawer(scene, shared, quality), shadows: new ContactShadows(scene), buildSnailGeometry };
+}
+
+// A white sorting tray: a flat floor with a low divider, the same shrimp with the same mind, and a finger that carries them over.
+export function createTray({ scene, quality = 'high', seed = 1, camera, renderer, L, W, water = 2.4, reducedMotion = false }) {
+  const root = new THREE.Group(); root.matrixAutoUpdate = false; scene.add(root); const shared = { uTime: { value: 0 }, uPx: { value: 0.0012 }, uNoise: { value: makeNoiseTexture(makeRng(seed + 7)) } };
+  const habitat = new Habitat({ groundAt: () => 0, perches: () => [], tankSize: { L, H: water + 2, W } }), colony = new ShrimpColony(habitat, reducedMotion, new Crowd()), drawer = new ShrimpDrawer(root, shared, quality), shadows = new ContactShadows(root), size = new THREE.Vector2(); habitat.zones = [[0.15, W / 2], [-W / 2, -0.15]]; let held = null; for (const m of [...drawer.materials, shadows.batch.mesh.material]) m.fog = false; // plain daylight, not the water of the tank
+  const draw = () => { renderer.getDrawingBufferSize(size); shared.uPx.value = 2 * Math.tan(camera.fov * Math.PI / 360) / camera.zoom / Math.max(1, size.y); shadows.begin(colony.all.length + 4); for (const a of colony.all) if (a.shade > 0.02) shadows.add(a.base, a.f0, a.u0, a.len, 0.54, a.shade * 0.9); shadows.end(); drawer.draw(colony.all, colony.all.length, camera); };
+  const drop = (a, side, x, z) => { a.side = side; habitat.zone = habitat.zones[side]; habitat.inside(x, z, 1.1, _a); habitat.zone = null; habitat.soil(_a.x, _a.z, _b, _c); a.mode = 'graze'; a.dodge.set(0, 0, 0); if (!colony.goTo(a, _b, _c, true)) { a.base.copy(_b); a.timer = 1; } a.mind.act = 'swim'; };
+  return {
+    root, colony,
+    update(list) { colony.update({ tank: { L, H: water + 2, W, soil: 'none', water: 1 }, shrimp: list, time: { daylight: 1 }, gear: {} }); for (const a of colony.all) if (!a.laid) { a.laid = 1; a.side = 0; const i = colony.all.indexOf(a); a.base.set(((i % 4) - 1.5) * L * 0.21 + (a.rand() - 0.5), 0, W * (i < 4 ? 0.15 : 0.35) + (a.rand() - 0.5) * 0.8); a.claim.copy(a.base); a.mode = 'graze'; a.spot = null; a.timer = 2 + a.rand() * 5; const an = a.rand() * TAU; a.f0.set(Math.cos(an), 0, Math.sin(an)); a.tf.copy(a.f0); } draw(); },
+    tick(dt) { const d = clamp(dt || 0, 0, 0.1); shared.uTime.value += d; colony.tick(d); for (const a of colony.all) if (a !== held && !WET.has(a.mode)) { const z = habitat.zones[a.side || 0], m = 0.5; if (a.base.z < z[0] + m) a.base.z += d * 2; if (a.base.z > z[1] - m) a.base.z -= d * 2; } draw(); },
+    pick(x, z, r = 1.9) { let b = null, bd = r; for (const a of colony.all) { const d = Math.hypot(a.mid.x - x, a.mid.z - z); if (d < bd) { bd = d; b = a; } } return b; },
+    lift(a, p) { held = a; colony.leave(a); (a.grab ||= new THREE.Vector3()).copy(p); a.mode = 'held'; a.timer = 99; }, carry(p) { held?.grab.copy(p); }, held: () => held,
+    release(side) { const a = held; held = null; if (a) drop(a, side, a.grab.x, a.grab.z); return a; },
+    send(a, side) { drop(a, side, a.base.x + (a.rand() - 0.5) * 2, (side ? -1 : 1) * W * (0.15 + 0.2 * a.rand())); },
+    side: (id) => colony.map.get(id)?.side || 0,
+    dispose() { drawer.dispose(); shadows.dispose(); shared.uNoise.value.dispose(); root.removeFromParent(); },
+  };
 }

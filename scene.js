@@ -13,6 +13,7 @@
 //     three small planar mirrors, refreshed in turn.
 import * as THREE from 'three';
 import { createCreatures } from './creatures.js';
+import { createTrayView } from './tray.js';
 import { buildDecor, ITEMS, inside, sizeK } from './decor.js';
 import { createCritters } from './critters.js';
 import { createBench, makeField } from './bench.js';
@@ -653,8 +654,12 @@ function buildSoil(ctx, kind) {
     vw: 'vec3 rt = vec3(uAq[5].x, uAq[6].x, uAq[7].x), up = vec3(uAq[5].y, uAq[6].y, uAq[7].y); w = instanceMatrix[3].xyz + (rt * position.x * instanceMatrix[0].x + up * position.y * instanceMatrix[1].y);',
     fp: `varying vec4 vG; vec3 grN; uniform sampler2D tCln;\n#define CUT ${high ? '.04' : '.5'}`,
     fc: round ? '{ float r = dot(vG.xy, vG.xy); diffuseColor.a = 1. - smoothstep(1. - 1.5 * fwidth(r), 1., r); if (diffuseColor.a < CUT) discard; grN = vec3(vG.xy, sqrt(1. - r)); diffuseColor.rgb *= mix(.45, 1.15, vG.y * .5 + .5); }'
-      : `{ vec2 q = vG.xy; float rot = vG.z * 6.283, a = atan(q.y, q.x) + rot, k = 1.0472, f = floor(a / k + .5) * k, h = fract(sin(f * 7.1 + vG.w * 91.) * 437.5), pr = cos(a - f) * length(q); float ed = .60 + .32 * h; diffuseColor.a = 1. - smoothstep(ed - min(1.5 * fwidth(length(q)), .4), ed, pr); if (diffuseColor.a < CUT) discard;
-        float in_ = step(pr, .22 + .22 * h); vec2 d = vec2(cos(f - rot), sin(f - rot)); vec3 sph = vec3(q, sqrt(max(1. - dot(q, q), .05))); grN = normalize(mix(mix(vec3(d * .85, .60), vec3(vG.zw - .5, 1.), in_), sph, .55)); float tx = texture2D(tAqN, q * .13 + vG.zw * 3.).g; diffuseColor.rgb *= (.92 + .14 * h) * (.72 + .56 * tx) * mix(.50, 1.14, vG.y * .5 + .5); }`,
+      : `{ vec2 q = vG.xy, G = vec2(0.); float S = 0., rot = vG.z * 6.283;   // a worn pebble: six soft sides, no hard polygon
+        for (int i = 0; i < 6; i++) { float h = fract(sin(float(i) * 7.1 + vG.w * 91.) * 437.5), f = float(i) * 1.0472 + rot + .55 * h; vec2 d = vec2(cos(f), sin(f)); float e = dot(q, d) / (.60 + .30 * h); if (e > 0.) { float w = e * e * e * e * e; S += w; G += d * w / e; } }
+        float r = pow(S, .2), aa = min(1.5 * fwidth(r), .4); diffuseColor.a = 1. - smoothstep(1. - aa, 1., r); if (diffuseColor.a < CUT) discard; r = min(r, 1.);
+        vec3 tilt = normalize(vec3(vG.zw * 1.1 - .55, 1.)); vec4 t1 = texture2D(tAqN, q * .055 + vG.zw * 3.), t2 = texture2D(tAqN, q * .19 + vG.wz * 5.); vec3 dome = vec3(normalize(G + 1e-5) * r * r, sqrt(max(1. - r * r * r, .02)));
+        grN = normalize(mix(dome, tilt, .42 * (1. - smoothstep(.45, .8, r))) + vec3(t2.r - .5, t2.g - .5, 0.) * .45);
+        float vein = smoothstep(.06, .0, abs(t1.r - .5)) * step(.6, vG.w); diffuseColor.rgb *= (.70 + .50 * t1.g + .18 * t2.b) * mix(.42, 1.14, vG.y * .5 + .5) * (1. - .35 * smoothstep(.75, 1., r)); diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.18, .92, .70), smoothstep(.52, .7, t1.b) * .7); diffuseColor.rgb += vein * .10; }`,
     fn: 'normal = grN;\n{ float mu = uAq[13].z * (1. - texture2D(tCln, vAqW.xz / (2. * uAq[0].xy) + .5).r); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.085, .054, .026), smoothstep(.15, 1., mu) * .72 * smoothstep(.25, .6, texture2D(tAqN, vAqW.xz * .11 + .5).r + .15)); }', uniforms: CLEAN.u,
   }), N), r = makeRng(ctx.seed + 77), m = new THREE.Matrix4(), q = new THREE.Quaternion(), pal = K.pal.map(lin), col = new THREE.Color(), lift = new Float32Array(N);
   for (let i = 0; i < N; i++) {
@@ -663,8 +668,17 @@ function buildSoil(ctx, kind) {
     grains.setColorAt(i, col.copy(pal[Math.floor(Math.pow(r(), 1.25) * pal.length)]).multiplyScalar(r.range(0.85, 1.15) * contact(x, z)));
   }
   gg.setAttribute('aG', aG); grains.frustumCulled = false; grains.userData = { type: 'soil' };
+  // a macro shot looks along the ground: a dense patch of single stones stands where the camera looks, always the same stones in the same place
+  const MN = high ? 1700 : 800, mg = new THREE.PlaneGeometry(2, 2), mA = instAttr(MN, 2), patchM = new THREE.InstancedMesh(mg, grains.material, MN), step = K.size * 1.02; mg.setAttribute('aG', mA); patchM.frustumCulled = false; patchM.count = 0; patchM.visible = false; patchM.userData = { type: 'soil' }; patchM.raycast = () => {}; patchM.setColorAt(0, col); let mi = 1e9, mj = 0;
+  const hash = (i, j, k) => { let h = Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(k, 1274126177) | 0; h = Math.imul(h ^ (h >>> 13), 1103515245); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+  mesh.userData.macro = (x, z, on) => {
+    if (!on) { if (patchM.visible) { patchM.visible = false; mi = 1e9; } return; } const ci = Math.round(x / step), cj = Math.round(z / step); if (Math.abs(ci - mi) < 5 && Math.abs(cj - mj) < 5) return; mi = ci; mj = cj; let n = 0; const R = Math.floor(Math.sqrt(MN / Math.PI)) - 1;
+    for (let dj = -R; dj <= R; dj++) for (let di = -R; di <= R; di++) { const d = Math.hypot(di, dj) / R; if (d > 1 || n >= MN) continue; const i = ci + di, j = cj + dj, px = (i + 0.9 * hash(i, j, 1)) * step, pz = (j + 0.9 * hash(i, j, 2)) * step; if (Math.abs(px) > hL - 0.1 || Math.abs(pz) > hW - 0.1) continue; const h0 = soilAt(px, pz); if (h0 < 0.12) continue;
+      const sz = K.size * (0.45 + 0.55 * hash(i, j, 3)) * smooth(1, 0.75, d); m.compose(V3(px, h0 + sz * (hash(i, j, 4) * 0.55 - 0.32), pz), q, V3(sz * (0.85 + 0.45 * hash(i, j, 5)), sz * (0.7 + 0.3 * hash(i, j, 6)), sz)); patchM.setMatrixAt(n, m); mA.setXY(n, hash(i, j, 7), hash(i, j, 8)); patchM.setColorAt(n, col.copy(pal[Math.floor(Math.pow(hash(i, j, 9), 1.25) * pal.length)]).multiplyScalar((0.85 + 0.3 * hash(i, j, 10)) * contact(px, pz))); n++; }
+    patchM.count = n; patchM.visible = n > 0; patchM.instanceMatrix.needsUpdate = patchM.instanceColor.needsUpdate = mA.needsUpdate = true;
+  };
   const low = []; for (let j = 0; j < nz; j += 4) for (let i = 0; i < nx; i += 4) { const a = j * (nx + 1) + i, b = Math.min(nz, j + 4) * (nx + 1) + i, k = Math.min(nx, i + 4) - i; low.push(a, b, a + k, b, b + k, a + k); }
-  return { mesh, grains, low: coarse(mesh, low) };
+  return { mesh, grains, patch: patchM, low: coarse(mesh, low) };
 }
 
 // ============================================================ 4. plants
@@ -2050,7 +2064,7 @@ export function createScene(canvas, opts = {}) {
     ctx.groundAt = (x, z) => { const s = ctx.decor ? ctx.decor.ground(x, z, soilAt(x, z)) : soilAt(x, z); if (!grid) return s; const u = clamp((x / hL * 0.5 + 0.5) * (gx - 1), 0, gx - 1.001), v = clamp((z / hW * 0.5 + 0.5) * (gz - 1), 0, gz - 1.001), i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j, g = (p, q) => Math.max(grid[q * gx + p], s); return lerp(lerp(g(i, j), g(i + 1, j), a), lerp(g(i, j + 1), g(i + 1, j + 1), a), b); };
     if (S.hard.wood) { ctx.wood = buildWood(ctx); T.wood = add(ctx.wood.mesh, false); tankG.add(ctx.wood.low); solids.static.push(...ctx.wood.limbs.map(limbSolid)); }
     if (S.hard.cave) { const c = buildCave(ctx); T.cave = add(c.mesh); ctx.cave = c; solids.static.push(caveSolid(c)); ctx.stones.push({ x: c.x, z: c.z, r: c.r * 0.8, top: c.top }); }
-    if (soil !== 'none') { const s = buildSoil(ctx, soil); T.soil = add(s.mesh, false); tankG.add(s.low); add(s.grains, false); } T.glass.floor.visible = soil === 'none';
+    if (soil !== 'none') { const s = buildSoil(ctx, soil); T.soil = add(s.mesh, false); tankG.add(s.low); add(s.grains, false); add(s.patch, false); } T.glass.floor.visible = soil === 'none';
     T.leaves = buildDryLeaves(ctx); add(T.leaves.mesh);
     const m = buildMoss(ctx), st = buildStems(ctx), an = buildAnubias(ctx); T.moss = m; T.stems = st; T.anubias = an; add(m.mesh); st.meshes.forEach((o) => add(o, false)); add(an.mesh);
     T.filter = buildFilter(ctx, shared); add(T.filter.sponge.grp); add(T.filter.internal.grp); T.heater = buildHeater(ctx, shared); add(T.heater.grp); T.thermo = buildThermometer(ctx); tankG.add(T.thermo.mesh);
@@ -2183,7 +2197,7 @@ export function createScene(canvas, opts = {}) {
     const b = SOILS[S.tank.soil]?.bounce || [0.05, 0.06, 0.06]; aqSet(19, ...b, C.film);
     const run = S.gear.filterOn && S.gear.filter !== 'none' ? 1 - 0.75 * S.gear.clog : 0; W.bub = d(W.bub, run * (1 - dark), 2.5); if (W.plume) aqSet(16, W.plume.x, W.plume.z, W.plume.k, W.plume.y); else aqSet(16, ctx.bub.x, ctx.bub.z, W.bub * smooth(ctx.bub.y - 1, ctx.bub.y + 1.5, W.level) * (S.gear.filter === 'internal' ? 0.45 : 1), ctx.bub.y);
     const env_ = 0.10 + 0.27 * dl[0] / 0.33 + 0.35 * W.lamp; scene.environmentIntensity = env_; roomScene.environmentIntensity = 0.06 + dl[0] * 1.0 + 0.10 * W.lamp; for (const [s, h] of [[sunL, hemi], [rSun, rHemi]]) { s.color.setRGB(dl[0], dl[1], dl[2]); s.intensity = 2.6; h.color.setRGB(dl[0] + 0.05 * W.lamp, dl[1] + 0.05 * W.lamp, dl[2] + 0.05 * W.lamp); h.groundColor.setRGB(dl[0] * 0.5, dl[1] * 0.36, dl[2] * 0.28); h.intensity = 1.5; } rHemi.intensity = 2.0; if (S.place === 'window') { rSun.position.set(-7, 5, 3); } else rSun.position.set(-8, 4, 5);
-    exposure = lerp(1.14, 1.42, night) * lerp(1.12, 1, W.lamp) * (view === 'bucket' || view === 'stir' ? 1.18 : 1) * (S.gear.lamp || !bench.busy() ? 1 : 1.45) * (1 + 0.12 * macro) * lerp(1, 2.3, macro * night * (1 - W.lamp)); T.glass.front.visible = macro < 0.6;
+    exposure = view === 'tray' ? 0.62 : lerp(1.14, 1.42, night) * lerp(1.12, 1, W.lamp) * (view === 'bucket' || view === 'stir' ? 1.18 : 1) * (S.gear.lamp || !bench.busy() ? 1 : 1.45) * (1 + 0.12 * macro) * lerp(1, 2.3, macro * night * (1 - W.lamp)); T.glass.front.visible = macro < 0.6;
     const sk = [S.plants.moss, S.plants.stems, S.plants.floats, S.plants.anubias, S.plants.health, S.gear.filter].map((x) => (typeof x === 'number' ? x.toFixed(2) : x)).join() + Math.round(W.level * 1.2) + ctx.id; if (sk !== shadeKey) { shadeKey = sk; shade(); }
   }
   let exposure = 1;
@@ -2203,6 +2217,7 @@ export function createScene(canvas, opts = {}) {
       case 'surface': return { t: V3(0, (W.level > 5 ? W.level : H * 0.85) - 1.5, 0.12 * hW), yaw: -0.07, pitch: 0.80, w: wide ? L * 0.86 : L * 0.62, h: wide ? Wd * 0.88 : Wd * 0.80, d: 0, fov: 32 };             // from above, at a slant; the lamp is pushed to the back for it
       case 'stir': return { t: bucket.grp.position.clone().add(V3(0, 13, 1)), yaw: -0.10, pitch: 0.86, w: 36, h: 37, d: 6, fov: 34 };   // looking into the bucket while something is stirred
       case 'bucket': return { t: bucket.grp.position.clone().add(V3(0, 12.5, 0)), yaw: -0.16, pitch: 0.47, w: 42, h: 42, d: 8, fov: 34 };
+      case 'tray': return { t: V3(0, 0.6, 0), yaw: 0, pitch: 1.12, w: tray.size.L + 1.9, h: tray.size.W + 1.2, d: 2, fov: 30 };   // straight down into the white tray
       case 'bag': return T.bag.frame();
       case 'test': return { t: V3(0.06 * hL, H * 0.40, 0), yaw: -0.05, pitch: 0.10, w: L * 0.5, h: H * 0.62, d: hW, fov: 34 };
       default: return wideTank() ? { t: V3(0, (H + 4.6) / 2 - 0.8, 0), yaw: -0.075, pitch: 0.13, w: L + 3.4, h: H + 9.5, d: hW, fov: 34 } : fitTank();
@@ -2284,6 +2299,7 @@ export function createScene(canvas, opts = {}) {
     blocked: (x, z) => { const y = ctx.soilAt(x, z); for (const s of solids.static) for (const h of [0.8, 2.4]) if (s.f(x, y + h, z, null) < 0.5) return true; return false; },
     hardPoint: (cx, cy) => { const l = [T.wood, T.stones, T.cave, T.decor].filter(Boolean); let h = null; for (const [a, b] of [[0, 0], [12, 0], [-12, 0], [0, 12], [0, -12], [18, 18], [-18, 18], [18, -18], [-18, -18]]) { aimRay(cx + a, cy + b); h = ray.intersectObjects(l, true).find((q) => q.object.visible); if (h) break; } return h ? { u: +(h.point.x / ctx.hL).toFixed(3), y: +h.point.y.toFixed(2), w: +(h.point.z / ctx.hW).toFixed(3), p: h.point.clone() } : null; },
     landed: (w, hit) => { shakeA = calm ? 0 : Math.min(0.5, w * hit / 400); benchApi.landed?.(w, hit); } }); scene.add(bench.grp);
+  const tray = createTrayView({ scene, camera, renderer, planeY: (cx, cy, y) => { aimRay(cx, cy); const o = ray.ray.origin, d = ray.ray.direction, t = (y - o.y) / Math.min(d.y, -1e-3); return { x: o.x + d.x * t, z: o.z + d.z * t }; }, rbox, high, calm });
   const benchApi = {
     rootLen: (y) => ctx.H - 1 - y,
     hard: (cx, cy) => { aimRay(cx, cy); const h = ray.intersectObjects([T.moss.mesh, T.anubias.mesh].filter((m) => m.visible), true)[0]; return h ? h.point.clone() : null; },
@@ -2348,7 +2364,7 @@ export function createScene(canvas, opts = {}) {
     T.feeder?.tick(dt); vineTick(dt); if (T.bag.grp.visible) T.bag.tick(time, W.level, dt, camera); siphon.tick(dt, (S.siphon.on && cat !== 'lid') || W.autoSiphon, W.level, W.mulm, solids); solids.live = T.bag.inTank ? [T.bag.solid] : []; if (siphon.active) solids.live.push(siphon.solid); { const b = T.bag.solid, on = T.bag.inTank ? 1 : 0; aqSet(25, b.x, b.z, b.R * on, b.y0 - b.R); }
     if (lidCat()) { catWas = cat; tellCat(); } lidMove(dt); creatures.tick(dt, time); finds(dt); gatherPushers(high ? 24 : 8, siphon);
   }
-  const step = (dt) => { time += dt; bench.tick(dt); fx.tick(dt); settle(dt); world(dt); };   // moves the world without drawing (tests)
+  const step = (dt) => { time += dt; tray.tick(dt); bench.tick(dt); fx.tick(dt); settle(dt); world(dt); };   // moves the world without drawing (tests)
   const size = new THREE.Vector2(), clearC = new THREE.Color(); let mirI = 0, mirFresh = 0;
   const critters = createCritters(makeRng, { patch, aqShader: (o) => aqShader({ ...o, vs: PLANT_V + o.vs }), OUT, high }); scene.add(critters.grp); let digT = 1;
   function finds(dt) { // small life, growths on shrimp, dust under catfish
@@ -2359,7 +2375,7 @@ export function createScene(canvas, opts = {}) {
   }
   function tick(dt = 0.016) {
     dt = clamp(dt || 0, 0, 0.1); if (!ctx) update({}); if (!view) goView('tank', true); time += dt; frame++;
-    bench.tick(dt); fx.tick(dt); settle(dt); world(dt);
+    bench.tick(dt); tray.tick(dt); fx.tick(dt); settle(dt); world(dt);
     draw(dt);
   }
   const freeRect = () => ({ x: AQ[72], y: AQ[73], w: Math.max(0.2, (viewW - frameNow.left - frameNow.right) / viewW), h: Math.max(0.2, (viewH - frameNow.top - frameNow.bottom) / viewH) });
@@ -2375,22 +2391,22 @@ export function createScene(canvas, opts = {}) {
   const CASTS = new Set(['wood', 'stone', 'cave', 'decor', 'plant', 'leaf', 'filter', 'heater']);
   const casts = (o) => { let u = o, t = null; while (u && u !== tankG) { t ||= u.userData.type; u = u.parent; } return CASTS.has(t) && !(o.material.transparent && !o.material.depthWrite); };
   const camKey = () => `${camera.fov.toFixed(3)},${camera.zoom.toFixed(3)},${camera.view.offsetX.toFixed(1)},${camera.view.offsetY.toFixed(1)}`;
-  const lastPos = V3(); let mirWait = 0;
+  const lastPos = V3(); let mirWait = 0, trayHid = null;
   function draw(dt) {
-    const dist = placeCamera(dt); W.lampZ = damp(W.lampZ, view === 'surface' ? -ctx.hW * 0.66 : 0, dt > 0.09 ? 40 : 7, dt); T.top.lamp.position.z = W.lampZ; T.top.lamp.rotation.z = shakeA > 0.01 ? Math.sin(time * 9) * 0.012 * shakeA : 0; renderer.info.reset(); renderer.getDrawingBufferSize(size); shared.uPx.value = size.y / Math.tan(camera.fov * PI / 360) / 2 * camera.zoom;
+    const dist = placeCamera(dt); if (T.soil?.userData.macro && foc.q) T.soil.userData.macro(foc.q.x, foc.q.z, macro > 0.3 && foc.ln < 9); W.lampZ = damp(W.lampZ, view === 'surface' ? -ctx.hW * 0.66 : 0, dt > 0.09 ? 40 : 7, dt); T.top.lamp.position.z = W.lampZ; T.top.lamp.rotation.z = shakeA > 0.01 ? Math.sin(time * 9) * 0.012 * shakeA : 0; renderer.info.reset(); renderer.getDrawingBufferSize(size); shared.uPx.value = size.y / Math.tan(camera.fov * PI / 360) / 2 * camera.zoom;
     // room backdrop, only when needed
     const moved = keepPos.distanceToSquared(camera.position) > 0.0009 || Math.abs(keepQ.dot(camera.quaternion)) < 0.9999999 || keepF !== camKey();
     let drewRoom = false; if (roomDirty || (moved && (macro < 0.5 || frame % 6 === 0))) { drewRoom = true; bind(camera, blur.a.width, blur.a.height, 0); blur.run(renderer, roomScene, camera, dist); keepPos.copy(camera.position); keepQ.copy(camera.quaternion); keepF = camKey(); roomDirty = false; }
-    { const away = (view === 'bucket' || view === 'stir') && viewT > 0.9; if (tankG.visible === away) { tankG.visible = !away; } }    // looking down into the bucket: the grains must not shine past the chest
+    { const tr = view === 'tray', away = tr || (view === 'bucket' || view === 'stir') && viewT > 0.9; if (tankG.visible === away) { tankG.visible = !away; } if (!!trayHid !== tr) { if (tr) { trayHid = scene.children.filter((o) => o.visible && !o.isLight && o !== tray.group && o !== tankG); for (const o of trayHid) o.visible = false; } else { for (const o of trayHid) o.visible = true; trayHid = null; } } if (tr) for (const o of trayHid) o.visible = false; }    // looking down into the bucket: the grains must not shine past the chest
     // mirrors take turns; still picture: one every 8 frames, in the dark every 30, a moving camera: one per frame
     const fast = lastPos.distanceToSquared(camera.position) > 0.02; lastPos.copy(camera.position);
     mirWait--;      // room and mirror share a frame only when the mirror has waited for long (a moving camera in 'high' does not wait)
-    if (view !== 'bucket' && (mirFresh < 1 || (fast && high) || mirWait <= (drewRoom ? -10 : 0))) {
+    if (view !== 'bucket' && view !== 'tray' && (mirFresh < 1 || (fast && high) || mirWait <= (drewRoom ? -10 : 0))) {
       mirWait = W.lamp < 0.05 && AQ[71] < 0.3 ? 30 : 8; shared.mirT.set(0, Math.max(0.5, W.level), 0, 0, -1, 0, ctx.L, ctx.W); const ms = [shared.mirT, shared.mirL, shared.mirR], n = mirFresh < 1 ? 3 : 1, mossN = T.moss.mesh.count; mirFresh++; clearC.setRGB(AQ[12] * 0.03, AQ[13] * 0.04, AQ[14] * 0.045); T.top.grp.visible = creatureG.visible = blur.back.visible = false; T.moss.mesh.count = Math.min(mossN, 200); const anN = T.anubias.mesh.count; T.anubias.mesh.count = Math.ceil(anN / 2);
       for (let i = 0; i < n; i++) { const m = ms[mirI++ % 3]; if (!m.aim(camera.position)) continue; bind(m.cam, m.rt.width, m.rt.height, 0); renderer.setRenderTarget(m.rt); renderer.setClearColor(clearC, 1); renderer.clear(); renderer.render(scene, m.cam); }
       renderer.setRenderTarget(null); T.top.grp.visible = creatureG.visible = blur.back.visible = true; T.moss.mesh.count = mossN; T.anubias.mesh.count = anN;
     }
-    if (view !== 'bucket' && view !== 'stir' && (shadeKey !== shKey || (frame % (high ? 3 : 8) === 0 && W.lamp > 0.05))) { shKey = shadeKey; castShade(); }
+    if (view !== 'bucket' && view !== 'stir' && view !== 'tray' && (shadeKey !== shKey || (frame % (high ? 3 : 8) === 0 && W.lamp > 0.05))) { shKey = shadeKey; castShade(); }
     const zb = smooth(1.4, 6, zm.z) * 0.30 * (1 - macro), lensOn = (macro > 0.02 || zb > 0.02 || soft > 0.02) && lensMode >= 0; bind(camera, size.x, size.y, lensOn ? 2 : 1); T.water.surface.renderOrder = camera.position.y < W.level ? 2 : 10; T.water.surface.visible = W.level > 0.3; T.water.shafts.visible = T.water.particles.visible = W.level > 1;
     vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (!lensOn) { renderer.render(scene, camera); drawVial(); return; }
     if (!lens) lens = new MacroLens(dblur, lensMode); lens.size(size.x, size.y); if (probe) probe.onBeforeRender(renderer, scene, camera);   // creatures read the lens from this call
@@ -2460,6 +2476,8 @@ export function createScene(canvas, opts = {}) {
   function dispose() { bench.dispose(); fx.clear(); if (creatures) creatures.dispose(); for (const s of [scene, roomScene]) { disposeTree(s); s.clear(); } bucket.dispose(); blur.dispose(); if (lens) lens.dispose(); dblur.dispose(); vial.dispose(); CLEAN.tex.dispose(); env.dispose(); for (const k of ['mirL', 'mirR', 'mirT', 'dot', 'scrTex']) shared[k].dispose(); for (const k of ['kit', 'rubber', 'kitRoom', 'clear', 'hose', 'drop']) shared[k].dispose(); LG.tex.dispose(); texNoise.dispose(); texSlope.dispose(); texCaustic.dispose(); renderer.dispose(); }
 
   return {
+    tray,
+    mindOf: (id, type) => creatures.mindOf?.(id, type),
     three: { scene, camera, renderer }, debug: { SHADE, look(p, w, pitch = 0.2, yaw = -0.4) { foc.id = 'look' + w + p.x; foc.type = 'spot'; foc.spot = { p, w, pitch, yaw }; foc.staged = null; foc.ok = false; goView('close', true); }, shared, AQ, W, step, soft: softF, PUSH, creatures: () => creatures, frame: () => ({ view, ...frameNow, fov: camera.fov, pitch: camN.pitch, foc, zm }), march, S: () => S }, update, setView(name, instant) { if (!ctx) update({}); if (name !== 'close') release(); goView(name, instant); }, focus, arrange, bench: benchApi, zoomBy, panBy, zoom: () => (view === 'close' ? foc.z : zm.to.z), stir: (a) => { W.stir = clamp(W.stir + a, 0, 3); }, zoomReset: () => zoomReset(false), setFrame, effect: (n, p) => { if (!ctx) update({}); return fx.run(n, p); },
     groundAt: (x, z) => (ctx ? ctx.groundAt(x, z) : 0), perches, sdf: solids.fn, soft: softF.fn, pushers: PUSH.in, pick, siphonAt, orbit(dx, dy) { orb.tx = clamp(orb.tx - dx * 0.0045, -0.436, 0.436); orb.ty = clamp(orb.ty + dy * 0.003, -0.12, 0.35); }, handOrbit, handZoom, handy, tick, resize, dispose,
   };
