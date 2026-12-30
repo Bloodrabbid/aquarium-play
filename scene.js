@@ -2273,7 +2273,7 @@ export function createScene(canvas, opts = {}) {
     if (dir && foc.side == null) { const side = (s) => clamp(Math.atan2(-dir.z * s, dir.x * s), -0.9, 0.9), l = side(1), r = side(-1), cost = (y) => Math.abs(y - foc.yaw) + 0.35 * Math.abs(y); want = cost(l) < cost(r) ? l : r; }
     if ((foc.wait -= dt) <= 0) {                            // twice a second: find an angle from which wood and stones hide neither head nor tail
       foc.wait = 0.5; let best = foc.dodge, bq = foc.pTo, low = 1e9;
-      const hit = (s) => { eyeV.copy(foc.p); eyeV.y += len * 0.08; if (dir) eyeV.addScaledVector(dir, len * 0.36 * s); return march(eyeV, tmp, 0.2 + len * 0.12, 45) < Infinity; };
+      const hit = (s) => { eyeV.copy(foc.p); eyeV.y += len * 0.08; if (dir) eyeV.addScaledVector(dir, len * 0.36 * s); if (foc.type === 'crab') for (const c of life?.crabs || []) if (c.id !== foc.id) { stp.copy(c.centre).sub(eyeV); const t = stp.dot(tmp), r = c.len * 1.15; if (t > 0 && t < 45 && stp.lengthSq() - t * t < r * r) return true; } return march(eyeV, tmp, 0.2 + len * 0.12, 45) < Infinity; };
       for (const d of [0, 0.45, -0.45, 0.9, -0.9]) for (const q of [0.1, 0.5, 0.95]) { const y = clamp(want + d, -1.25, 1.25), base = Math.abs(d) + (foc.type === 'spot' ? Math.abs(q - (foc.spot?.pitch ?? 0.1)) : q - 0.1) * 1.2 + (d === foc.dodge && q === foc.pTo ? -0.35 : 0); if (base >= low) continue; tmp.set(Math.sin(y) * Math.cos(q), Math.sin(q), Math.cos(y) * Math.cos(q)); let c = base + (hit(1) ? 6 : 0); if (c < low && hit(-0.8)) c += 4; if (c < low && hit(0)) c += 4; if (c < low) { low = c; best = d; bq = q; } }
       foc.dodge = best; foc.pTo = bq; foc.cut = low > 3.5 ? 1 : 0;
     }
