@@ -1,6 +1,6 @@
 // Звук: пузыри фильтра, мотор и короткие отклики. Всё синтезируется на месте, без файлов.
 export function createSound() {
-  let ac = null, out = null, noise = null, nextB = 0, fizz = null, hum = null, motor = null, gurT = 0, on = false;
+  let ac = null, out = null, noise = null, nextB = 0, nextF = 0, nextD = 0, fall = null, fizz = null, hum = null, motor = null, gurT = 0, on = false;
   const R = Math.random;
   function start() {
     if (ac) return ac.resume();
@@ -46,7 +46,10 @@ export function createSound() {
       if (bub) { if (nextB < t) nextB = t; while (nextB < t + 0.15) { blob(nextB, 0.85); if (R() < 0.12) blob(nextB + 0.01, 1.4, 160); nextB += (0.022 + R() * 0.085) / k; } }
       fizz ||= loop((g) => { const s2 = ac.createBufferSource(), f = ac.createBiquadFilter(); s2.buffer = noise; s2.loop = true; f.type = 'bandpass'; f.frequency.value = 2600; f.Q.value = 0.7; s2.connect(f).connect(g); s2.start(); }); fizz.set(bub ? 0.0045 * k : mot ? 0.003 : 0);
       hum ||= loop((g) => { const o = ac.createOscillator(), f = ac.createBiquadFilter(); o.type = 'triangle'; o.frequency.value = 100; f.type = 'lowpass'; f.frequency.value = 260; o.connect(f).connect(g); o.start(); }); hum.set(bub ? 0.011 : 0);
-      motor ||= loop((g) => { const o = ac.createOscillator(), f = ac.createBiquadFilter(); o.type = 'sawtooth'; o.frequency.value = 50; f.type = 'lowpass'; f.frequency.value = 180; o.connect(f).connect(g); o.start(); }); motor.set(mot ? 0.02 : 0);
+      motor ||= loop((g) => { const o = ac.createOscillator(), f = ac.createBiquadFilter(); o.type = 'sawtooth'; o.frequency.value = 50; f.type = 'lowpass'; f.frequency.value = 180; o.connect(f).connect(g); o.start(); }); motor.set(mot ? (s.fall ? 0.007 : 0.02) : 0);
+      // водопад на берегу: ровный шорох, поверх него капли и бульканье, изредка капает с крышки
+      if (s.fall || fall) { fall ||= loop((g) => { for (const [hz, q, v] of [[420, 0.5, 1], [1500, 0.6, 0.5], [4200, 0.8, 0.16]]) { const b = ac.createBufferSource(), f = ac.createBiquadFilter(), a = ac.createGain(); b.buffer = noise; b.loop = true; f.type = 'bandpass'; f.frequency.value = hz; f.Q.value = q; a.gain.value = v; b.connect(f).connect(a).connect(g); b.start(0, R()); } }); fall.set(s.fall ? 0.020 * (0.9 + 0.2 * Math.sin(t * 0.37)) : 0); }
+      if (s.fall) { if (nextF < t) nextF = t; while (nextF < t + 0.15) { blob(nextF, 0.55 + 0.5 * R(), 300 + 500 * R()); nextF += 0.04 + R() * R() * 0.32; } if (t > nextD) { if (nextD) { tone(900 + 500 * R(), 1900, 0.05, 0.022, t); tone(1500, 1200, 0.12, 0.008, t + 0.04); } nextD = t + 3 + R() * 11; } }
     },
   };
 }

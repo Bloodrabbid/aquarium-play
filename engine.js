@@ -3,7 +3,7 @@
 // Шаг — 1 час. Концентрации в мг/л, азотные формы — в мг азота (N) на литр, медь и инсектицид — в мкг/л.
 // «Удача» каждой креветки и погода берутся из номера попытки, поэтому одинаковые решения дают одинаковый результат.
 
-import { WORLD, newLand, landHour, landDay, landN } from './world.js';
+import { WORLD, newLand, landHour, landDay, landN, airOver } from './world.js';
 import { child, moveOld, score, col, want, fits, buyLine } from './genes.js';
 import { ITEMS, itemSum } from './items.js';
 import { RULES2, dayFinds, findHarm, decide2, siphonBack, AFTER as AFTER2 } from './finds.js';
@@ -218,7 +218,7 @@ const need = (s) => 0.011 * pow(wet(s.L), 0.8);     // г сухого корм�
 
 /* ───────── один час жизни ───────── */
 export function step(G) {
-  const out = [], h = G.h, E = env(G), g = geo(G), dt = 1 / 24, w = G.w, b = G.b, T = w.T, V = G.V;
+  const out = [], h = G.h, E = env(G), g = geo(G), dt = 1 / 24, w = G.w, b = G.b, T = w.T, V = G.V; if (G.land) E.local += airOver(G, E.local);
   if (V < 1) { G.h++; return out; }
   const prev = still(G), cfg = G.cfg; G.fd *= exp(-dt / 7);
   const S = surfaces(G, g), scale = g.A / 1025;
@@ -309,14 +309,14 @@ export function step(G) {
   if (cfg.stone === 'lime') { const r = 0.035 * max(0, 8.3 - ph) * dt * (26 / V1); w.gh += r; w.kh += r; }
 
   /* газы */
-  const kl = (0.9 + (cfg.filter === 'sponge' ? 6.5 : 3.6) * flow + (G.land ? 4 * flow : 0) + (G.cup && h < G.cup ? 2.2 : 0)) * (1 - 0.5 * b.film) * (lid ? 0.92 : 1) * (lidCat ? 0.86 : 1), kd = (kl * g.A) / (V1 * 1000);
+  const kl = (0.9 + (cfg.filter === 'sponge' ? 6.5 : 3.6) * flow + (G.land ? 0.9 + 6.4 * flow : 0) + (G.cup && h < G.cup ? 2.2 : 0)) * (1 - 0.5 * b.film) * (lid ? 0.92 : 1) * (lidCat ? 0.86 : 1), kd = (kl * g.A) / (V1 * 1000);
   const re = (o2use + resp * 1200) / V1, pr = ((dPl + ag) * 1200) / V1;
   { const s = o2sat(w.T), c = co2atm(w.T, E.heating ? 950 : 650), n = 4; for (let i = 0; i < n; i++) { w.o2 = clamp((w.o2 + (pr - re) / n + (kd / n) * s) / (1 + kd / n), 0.05, 22); w.co2 = clamp((w.co2 + (re * 1.15) / n + ((kd * 0.9) / n) * c) / (1 + (kd * 0.9) / n + co2dem / V1 / n / (w.co2 + 0.4)), 0.12, 60); } } // по 15 минут
 
   /* прочее в воде */
   w.clm *= exp(-(0.5 + 0.6 * b.bio) * dt); w.cu = max(0, w.cu * exp(-0.035 * dt)); w.ins *= exp(-0.06 * dt); w.tann += (cfg.wood ? (cfg.soaked ? 0.012 : 0.06) * exp(-h / 900) : 0) * dt * (26 / V1) + 0.004 * cfg.leaves * dt; w.tann *= exp(-0.012 * dt);
   b.dust *= exp(-(0.25 + 0.75 * flow) * dt); b.film = clamp(b.film + ((E.printing ? 0.22 : 0.012) + 0.02 * min(1, b.foodN / 60) - b.film * (0.08 + 0.5 * flow * (cfg.filter === 'sponge' ? 1 : 0.7))) * dt, 0, 1);
-  if (pump) b.clog = clamp(b.clog + (0.004 + 0.00006 * b.mulmN) * dt * (1 - b.clog), 0, 0.98);
+  if (pump) b.clog = clamp(b.clog + (0.004 + 0.00006 * b.mulmN) * dt * (1 - b.clog) - (G.land ? 0.0065 * b.clog * dt : 0), 0, 0.98); // в большом мире губку объедают креветки и микрокрабы
   if (b.pl > 0) b.pl = clamp(b.pl + b.pl * (0.16 * clamp(b.foodN / 14, 0, 1.4) - 0.05) * dt, 0.001, 1);
   G.stat.maxNo2 = max(G.stat.maxNo2, w.no2); G.stat.maxTan = max(G.stat.maxTan, w.tan);
 

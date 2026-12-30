@@ -11,7 +11,7 @@
 // All lighting comes from the three.js lights of the scene, so blackout, flicker and day/night just work.
 
 import * as THREE from 'three';
-import { newMind, feel, choose, sayShrimp, sayFish, saySnail, needs, natureText } from './mind.js';
+import { newMind, feel, choose, sayShrimp, sayFish, saySnail, fishNeeds, snailNeeds, needs, natureText } from './mind.js';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -3328,7 +3328,7 @@ export function createCreatures({ scene, groundAt, perches, tankSize, quality = 
     focusInfo(id, type = 'shrimp') { if (type === 'cat') return cat.mode === 'none' ? null : { centre: cat.focusPoint(), fwd: cat.facing(), up: UP, len: 13 }; const a = animals[type]?.map.get(id); return a ? { centre: a.centre, fwd: a.f0 || a.fwd, up: a.u0 || a.up, len: a.len } : null; },
     // the empty shell or the dead shrimp that lies nearest to the front pane
     lying(kind) { let b = null; const l = kind === 'shell' ? colony.shells : colony.all.filter((a) => a.state === 'dead'); for (const a of l) { const p = kind === 'shell' ? a.base : a.pos; if (!b || p.z > b.p.z) b = { p, len: a.len || 2 }; } return b; },
-    mindOf(id, type = 'shrimp') { const a = animals[type]?.map.get(id); if (!a) return null; if (type === 'shrimp') return { say: sayShrimp(a, !a.fem), needs: needs(a.mind), nature: natureText(id, !a.fem), act: a.mind.act }; return { say: type === 'fish' ? sayFish(a) : saySnail(a, snails.night), needs: null }; },
+    mindOf(id, type = 'shrimp') { const a = animals[type]?.map.get(id); if (!a) return null; if (type === 'shrimp') return { say: sayShrimp(a, !a.fem), needs: needs(a.mind), nature: natureText(id, !a.fem), act: a.mind.act }; const t = performance.now() / 1000; if (type !== 'fish') return { say: saySnail(a, snails.night, t), needs: snailNeeds(a, snails.night) }; let n = 0, near = 99, big = 0; for (const o of animals.fish.all) { if (o.kind === a.kind) { n++; if (o !== a) near = Math.min(near, o.pos.distanceTo(a.pos) / a.len); } else if (o.kind === 'betta') big = 1; } const c = { n, near, big, dark: animals.fish.dark, high: (a.pos.y - habitat.groundAt(a.pos.x, a.pos.z)) / a.len, t }; return { say: sayFish(a, c), needs: fishNeeds(a, c) }; },
     startle(point, radius) { colony.startle(point, radius); snails.startle(point, Math.min(radius || 6, 7)); },
     feedAt,
     dispose() { drawer.dispose(); snails.dispose(); fish.dispose(); crumbs.dispose(); leaves.dispose(); cat.dispose(); proxies.dispose(); shadows.dispose(); shared.uNoise.value.dispose(); root.removeFromParent(); },

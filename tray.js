@@ -4,7 +4,7 @@ import { createTray } from './creatures.js';
 const L = 8.6, W = 10.8, HW = 3, WL = 2;
 
 export function createTrayView({ scene, camera, renderer, planeY, rbox, high, calm }) {
-  let G = null, fish = null, net = null, water = null, on = { side() {}, look() {} }, a = null, from = null, moved = 0, t = 0, tags = [];
+  let seen = null, G = null, fish = null, net = null, water = null, on = { side() {}, look() {} }, a = null, from = null, moved = 0, t = 0, tags = [];
   function build() {
     G = new THREE.Group(); scene.add(G); const white = new THREE.MeshStandardMaterial({ color: 0xe9ecec, roughness: 0.42, fog: false }), add = (g, m, x, y, z) => { const o = new THREE.Mesh(g, m); o.position.set(x, y, z); G.add(o); return o; };
     add(rbox(L + 1.1, 0.5, W + 1.1, 0.2, 2), white, 0, -0.26, 0); for (const s of [-1, 1]) { add(rbox(0.5, HW, W + 1.1, 0.2, 2), white, s * (L / 2 + 0.3), HW / 2 - 0.4, 0); add(rbox(L + 1.1, HW, 0.5, 0.2, 2), white, 0, HW / 2 - 0.4, s * (W / 2 + 0.3)); add(rbox(0.9, 0.35, W + 1.7, 0.15, 2), white, s * (L / 2 + 0.45), HW - 0.4, 0); add(rbox(L + 1.7, 0.35, 0.9, 0.15, 2), white, 0, HW - 0.4, s * (W / 2 + 0.45)); }
@@ -22,11 +22,11 @@ export function createTrayView({ scene, camera, renderer, planeY, rbox, high, ca
   const at = (x, y, h = 0.5) => planeY(x, y, h), P = new THREE.Vector3();
   return {
     size: { L, W }, get group() { return G; },
-    open(list, hooks, names = ['отдать', 'остаются']) { if (!G) build(); tags.forEach((f, i) => f(names[i])); on = hooks; G.visible = true; a = null; for (const q of fish.colony.all) q.laid = 0; fish.colony.all.length = 0; fish.colony.map.clear(); fish.update(list); },
+    open(list, hooks, names = ['отдать', 'остаются']) { if (!G) build(); tags.forEach((f, i) => f(names[i])); on = hooks; G.visible = true; a = seen = null; for (const q of fish.colony.all) q.laid = 0; fish.colony.all.length = 0; fish.colony.map.clear(); fish.update(list); },
     close() { if (G) { G.visible = false; net.visible = false; a = null; } }, shown: () => !!G?.visible,
     start(x, y) { const p = at(x, y); a = fish.pick(p.x, p.z); from = [x, y]; moved = 0; if (a) on.look(a.id); },
     move(x, y) { if (!a) return; moved = Math.max(moved, Math.hypot(x - from[0], y - from[1])); if (moved < 7) return; const p = at(x, y - 14, 2.6); P.set(Math.min(L / 2 - 1, Math.max(-L / 2 + 1, p.x)), 2.7, Math.min(W / 2 - 1, Math.max(-W / 2 + 1, p.z))); if (fish.held() !== a) fish.lift(a, P); else fish.carry(P); },
-    end() { if (!a) return; const q = a; a = null; if (fish.held() === q) { const s = P.z < 0 ? 1 : 0, was = q.side || 0; fish.release(s); if (s !== was) on.side(q.id, s); } else { const s = q.side ? 0 : 1; fish.send(q, s); on.side(q.id, s); } },
+    end() { if (!a) return; const q = a; a = null; if (fish.held() === q) { const s = P.z < 0 ? 1 : 0, was = q.side || 0; fish.release(s); if (s !== was) on.side(q.id, s); } else if (seen === q.id) { const s = q.side ? 0 : 1; fish.send(q, s); on.side(q.id, s); } else seen = q.id; },   // первое касание рассматривает, второе переносит
     where: (id) => { const q = fish?.colony.map.get(id); return q && q.mid; }, side: (id) => fish?.side(id) || 0,
     tick(dt) { if (!G?.visible) return; t += dt; water.material.uniforms.t.value = calm ? 0 : t; fish.tick(dt); const h = fish.held(); net.visible = !!h; if (h) net.position.set(h.mid.x, h.mid.y + 0.35, h.mid.z); },
     dispose() { if (!G) return; fish.dispose(); G.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.map?.dispose(); o.material.dispose(); } }); G.removeFromParent(); G = null; },
