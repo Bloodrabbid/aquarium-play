@@ -3,6 +3,7 @@
 // Шаг — 1 час. Концентрации в мг/л, азотные формы — в мг азота (N) на литр, медь и инсектицид — в мкг/л.
 // «Удача» каждой креветки и погода берутся из номера попытки, поэтому одинаковые решения дают одинаковый результат.
 
+import { WORLD, newLand, landHour, landDay, landN } from './world.js';
 import { child, moveOld, score, col, want, fits, buyLine } from './genes.js';
 import { ITEMS, itemSum } from './items.js';
 import { RULES2, dayFinds, findHarm, decide2, siphonBack, AFTER as AFTER2 } from './finds.js';
@@ -32,6 +33,7 @@ export const TANKS = {
   20: { L: 35, W: 22, H: 26, name: 'Куб, 20 л', price: 6500, lampW: 6, glass: 3.6 },
   30: { L: 41, W: 25, H: 30, name: 'Комплект для креветок, 30 л', price: 10500, lampW: 6, glass: 4.3 },
   60: { L: 60, W: 30, H: 34, name: 'Классика, 60 л', price: 14500, lampW: 10, glass: 8.5 },
+  world: WORLD,
 };
 export const CONDITIONERS = {
   prime: { name: 'Seachem Prime', mlPerL: 1 / 40, clPerDose: 3, price: 1000, ml: 100, label: '1 мл на 40 л' },
@@ -135,7 +137,8 @@ export function newGame({ seed = 1, start = '2026-12-29' } = {}) {
 
 /* ───────── геометрия ───────── */
 export function geo(G) {
-  const t = TANKS[G.cfg.tank], A = t.L * t.W, depth = G.cfg.soil === 'none' ? 0 : G.cfg.soilDepth;
+  const t = TANKS[G.cfg.tank]; if (t.land) return { ...t, A: t.wA, depth: 3, full: t.vol, side: 0.26, top: t.wA / 1e4, weight: 90 }; // вода занимает только нижний угол
+  const A = t.L * t.W, depth = G.cfg.soil === 'none' ? 0 : G.cfg.soilDepth;
   const hard = (G.cfg.wood ? 0.35 : 0) + (G.cfg.stone !== 'none' ? 0.5 : 0) + (G.cfg.cave ? 0.1 : 0) + itemSum(G.cfg.items, t).vol;
   const full = (A * (t.H - 2 - depth) + A * depth * 0.4) / 1000 - hard;
   const side = (2 * (t.L + t.W) * (t.H - 2)) / 1e4, top = A / 1e4;
@@ -147,7 +150,7 @@ function surfaces(G, g) { // где растёт налёт, м²
 const PL = { // растения: рост в сутки, предел г сухой массы на 30 л, свет/тень
   moss: { mu: 0.066, cap: 6, k: 0.42, r: 0.0042 }, stems: { mu: 0.075, cap: 9, k: 1.0 }, floats: { mu: 0.1, cap: 3, k: 0.7 }, anub: { mu: 0.021, cap: 5, k: 0.35, r: 0.0042 },
 };
-export const plantFrac = (G) => { const k = TANKS[G.cfg.tank].L * TANKS[G.cfg.tank].W / 1025; return Object.fromEntries(Object.keys(PL).map((n) => [n, G.p[n] / (PL[n].cap * k)])); };
+export const plantFrac = (G) => { const k = geo(G).A / 1025; return Object.fromEntries(Object.keys(PL).map((n) => [n, G.p[n] / (PL[n].cap * k)])); };
 
 /* ───────── вода в ведре ───────── */
 export function mixWater(G, { litres, src = 'cold', cond = G.cfg.cond, ml = 0, g = 0, mineral = G.cfg.mineral, restH = 0, warm = false }) {
@@ -228,7 +231,7 @@ export function step(G) {
   const dp = max(0, psat(T) - E.rh * psat(E.local));
   const fan = G.set.fan && T > 25.5 && E.power; // вентилятор над открытой крышкой: испарение охлаждает воду
   let ev = g.top * dp * 0.1335 * (fan ? 0.9 : lid ? 0.12 : 0.5) + (flow > 0 && cfg.filter === 'sponge' ? 0.0011 * dp : 0); // кг/ч
-  ev = min(ev + vineSip(G) * (E.sunUp > 0.1 || lamp > 0 ? 1.5 : 0.4), V * 0.02);
+  ev = min(ev + vineSip(G) * (E.sunUp > 0.1 || lamp > 0 ? 1.5 : 0.4), V * 0.02); if (G.land) ev = min(G.land.ev || 0, V * 0.02);
   let P = lamp > 0 ? g.lampW * (lid ? 0.55 : 0.3) : 0;
   if (cfg.filter === 'internal' && pump) P += 2.5;
   if (E.sun) P += 330 * E.sun * ((g.L * g.H) / 1e4) * 0.42;
@@ -291,6 +294,7 @@ export function step(G) {
 
   /* лиана пьёт из той же воды, что и кусты */
   const vn = vineHour(G, { dt, T, V: V1, tan: w.tan * V1, no3: w.no3 * V1, sun: E.sunUp, lamp: lamp > 0, window: cfg.place === 'window', o2: w.o2 }, X()); b.mulmN += vn.dead;
+  if (G.land) { const lh = landHour(G, { dt, T, V: V1, tan: w.tan * V1, no3: w.no3 * V1, lamp: E.lampOn ? 1 : 0, sun: E.sunUp, power: E.power }, X()); vn.t += lh.t; vn.n += lh.n; b.mulmN += lh.dead; G.land.ev = lh.ev; w.gh += (6.2 - w.gh) * 0.02 * dt; w.kh += (2.6 - w.kh) * 0.02 * dt; cfg.leaves = min(2.4, cfg.leaves + (lh.leaf || 0) * 0.55); if (cfg.leaves > 0.22) { const e = (cfg.leaves - 0.2) * 0.012 * dt; cfg.leaves -= e; } }
 
   /* корм: кто и сколько съел */
   const ea = eat(G, S, T, dt, out); tanIn += ea.exc; o2use += ea.o2;
@@ -305,7 +309,7 @@ export function step(G) {
   if (cfg.stone === 'lime') { const r = 0.035 * max(0, 8.3 - ph) * dt * (26 / V1); w.gh += r; w.kh += r; }
 
   /* газы */
-  const kl = (0.9 + (cfg.filter === 'sponge' ? 6.5 : 3.6) * flow + (G.cup && h < G.cup ? 2.2 : 0)) * (1 - 0.5 * b.film) * (lid ? 0.92 : 1) * (lidCat ? 0.86 : 1), kd = (kl * g.A) / (V1 * 1000);
+  const kl = (0.9 + (cfg.filter === 'sponge' ? 6.5 : 3.6) * flow + (G.land ? 4 * flow : 0) + (G.cup && h < G.cup ? 2.2 : 0)) * (1 - 0.5 * b.film) * (lid ? 0.92 : 1) * (lidCat ? 0.86 : 1), kd = (kl * g.A) / (V1 * 1000);
   const re = (o2use + resp * 1200) / V1, pr = ((dPl + ag) * 1200) / V1;
   { const s = o2sat(w.T), c = co2atm(w.T, E.heating ? 950 : 650), n = 4; for (let i = 0; i < n; i++) { w.o2 = clamp((w.o2 + (pr - re) / n + (kd / n) * s) / (1 + kd / n), 0.05, 22); w.co2 = clamp((w.co2 + (re * 1.15) / n + ((kd * 0.9) / n) * c) / (1 + (kd * 0.9) / n + co2dem / V1 / n / (w.co2 + 0.4)), 0.12, 60); } } // по 15 минут
 
@@ -373,7 +377,7 @@ function live(G, dt, ph, flow, out, S) {
   const o2h = w.o2 < 2.6 ? min(1.5, 3.2 * pow(2.6 - w.o2, 2)) : 0;
   const th = T > 29 ? 0.0008 * exp(0.9 * (T - 31)) : T < 12 ? 0.015 * pow(12 - T, 1.7) : 0;
   const male = G.s.some((s) => s.x === 'm' && s.k === 'n' && s.L > 13), no3h = max(0, w.no3 - 40) * 0.0006;
-  const bm = G.s.reduce((a, s) => a + wet(s.L), 0) / G.V, crowd = 1 / (1 + pow(bm / 0.19, 2));
+  const bm = G.s.reduce((a, s) => a + wet(s.L), 0) / G.V, crowd = G.land ? max(0.1, clamp(G.b.bio / (0.006 * (G.s.length + 6)), 0, 1) * clamp(1.6 - G.s.filter((s) => s.L >= 7).length / 50)) : 1 / (1 + pow(bm / 0.19, 2)); // в закрытом мире самки носят икру реже, когда налёта мало
   const mineral = w.gh - (G.care.shells === 'out' ? 1 : 0); // съеденный панцирь возвращает кальций
   const babies = [], dead = [], ageF = Q(1.8, T, 23), inc = incubation(T);
   for (const s of G.s) {
@@ -398,7 +402,7 @@ function live(G, dt, ph, flow, out, S) {
     if (s.x === 'f' && s.k === 'n' && s.L > s.Lm && s.H < s.th) {
       const ok = (cfg.moon ? 0.94 : 1) * clamp((w.gh - 2.5) / 2, 0, 1) * clamp((T - 17) / 3, 0, 1) * clamp((32 - T) / 3, 0, 1) * clamp(1.5 - w.no3 / 35, 0, 1) * clamp((s.e - 0.4) * 2.5, 0, 1) * clamp((ph - 5.4) / 0.9, 0, 1) * crowd;
       if (s.ov < 1) s.ov = min(1, s.ov + (ok * dt * Q(2.2, T, 24)) / 23);
-      if (s.eg > 0) { s.eg += dt / inc; if (s.eg >= 1) { const n = round(s.n * (0.88 + 0.1 * hash(G.seed, s.i, G.h, 72))); babies.push([n, s]); s.eg = 0; s.n = 0; s.m = 0.72; } }
+      if (s.eg > 0) { s.eg += dt / inc; if (s.eg >= 1) { const n = round(s.n * (0.88 + 0.1 * hash(G.seed, s.i, G.h, 72)) * (G.land ? 0.45 : 1)); babies.push([n, s]); s.eg = 0; s.n = 0; s.m = 0.72; } }
     }
     if (s.H >= s.th) { s.die = s.z.map((v, i) => [v, i]).sort((a, c) => c[0] - a[0])[0][1]; let best = 0, bi = s.die; for (let i = 0; i < z.length; i++) { const r = z[i] - (s.zp ? s.zp[i] : 0); if (r > best) { best = r; bi = i; } } s.die = bi; dead.push(s); }
     else if (G.h % 72 === 0) s.zp = z.map((v) => +v.toFixed(4)); // причина смерти — то, что вредило в последние трое суток
@@ -424,7 +428,7 @@ function live(G, dt, ph, flow, out, S) {
 }
 
 /* ───────── сколько азота в системе: для проверки баланса ───────── */
-export function totalN(G) { const p = G.p, b = G.b; return (G.w.tan + G.w.no2 + G.w.no3) * G.V + b.foodN + b.mulmN + b.resN + (p.moss + p.stems + p.floats + p.anub) * 30 + b.alg * 50 + b.bio * 45 + G.s.reduce((a, s) => a + wet(s.L) * NS, 0) + G.f.reduce((a, f) => a + fwet(f.L) * 25, 0) + G.sn.reduce((a, s) => a + pow(s.L, 3) * 2.2e-4 * 10, 0); }
+export function totalN(G) { const p = G.p, b = G.b; return landN(G) + (G.w.tan + G.w.no2 + G.w.no3) * G.V + b.foodN + b.mulmN + b.resN + (p.moss + p.stems + p.floats + p.anub) * 30 + b.alg * 50 + b.bio * 45 + G.s.reduce((a, s) => a + wet(s.L) * NS, 0) + G.f.reduce((a, f) => a + fwet(f.L) * 25, 0) + G.sn.reduce((a, s) => a + pow(s.L, 3) * 2.2e-4 * 10, 0); }
 
 /* ───────── действия человека ───────── */
 export function spend(G, cat, minutes) { G.min[cat] += minutes; const d = dayNo(G); G.minDay[d] = (G.minDay[d] || 0) + minutes; }
@@ -576,13 +580,25 @@ function decide_(G, id, opt) {
   if (id === 'trip') { if (opt === 'home') return 0; if (opt === 'feeder') { if (!G.af) buyFeeder(G); G.af.on = true; } G.awayN = G.s.length; G.away = { till: G.h + 24 * 14, mode: opt }; return 14; }
 }
 /* старые сохранения: добавить поля, которых раньше не было */
-export function migrate(G) { const n = CAUSES.length; for (const x of [...(G.s || []), ...(G.f || [])]) { while (x.z && x.z.length < n) x.z.push(0); while (x.zp && x.zp.length < n) x.zp.push(0); moveOld(x); } if (G.phase === 'cycle' && G.stat && G.stat.cf == null) { G.stat.cf = G.lastFeed != null || G.care?.on ? 1 : 0; G.stat.cfH = G.fillH || 0; } if (!G.alm && G.sched) { G.alm = 1; const last = max(G.h + 72, ...G.sched.map((e) => e.h + 24 * 30)); G.sched.push(...outages(G.seed, 24 * 365 * 6).filter((e) => e.h > last)); almanac(G, hash, G.h + 72); } G.fd ??= 0; G.eaten ??= []; G.earn ??= 0; G.given ??= 0; G.fin ??= { cyclops: 0, worms: 0, hydra: 0, fuzz: 0, cyano: 0, scuta: 0, vorti: 0, ellob: 0, row: 0, strain: 0 }; G.book ??= {}; G.nm ??= {}; G.fav ??= []; G.gd ??= 0; G.flow ??= {}; G.nf ??= G.h; if (G.cfg) { G.cfg.items ??= []; G.cfg.slope ??= 'back'; G.cfg.bush ??= 'sides'; G.cfg.bg ??= 'none'; G.cfg.tone ??= 'day'; } for (const id of Object.keys(G.asked || {})) if (['shell', 'plan'].includes(id)) G.book[id] ??= G.h; G.v = VERSION; return G; }
+export function migrate(G) { if (G.alt) { migrate(G.alt); G.alt.cost = G.cost; G.alt.sched = G.sched; for (const k of ['book', 'tl']) if (G[k]) G.alt[k] = G[k]; } const n = CAUSES.length; for (const x of [...(G.s || []), ...(G.f || [])]) { while (x.z && x.z.length < n) x.z.push(0); while (x.zp && x.zp.length < n) x.zp.push(0); moveOld(x); } if (G.phase === 'cycle' && G.stat && G.stat.cf == null) { G.stat.cf = G.lastFeed != null || G.care?.on ? 1 : 0; G.stat.cfH = G.fillH || 0; } if (!G.alm && G.sched) { G.alm = 1; const last = max(G.h + 72, ...G.sched.map((e) => e.h + 24 * 30)); G.sched.push(...outages(G.seed, 24 * 365 * 6).filter((e) => e.h > last)); almanac(G, hash, G.h + 72); } G.fd ??= 0; G.eaten ??= []; G.earn ??= 0; G.given ??= 0; G.fin ??= { cyclops: 0, worms: 0, hydra: 0, fuzz: 0, cyano: 0, scuta: 0, vorti: 0, ellob: 0, row: 0, strain: 0 }; G.book ??= {}; G.nm ??= {}; G.fav ??= []; G.gd ??= 0; G.flow ??= {}; G.nf ??= G.h; if (G.cfg) { G.cfg.items ??= []; G.cfg.slope ??= 'back'; G.cfg.bush ??= 'sides'; G.cfg.bg ??= 'none'; G.cfg.tone ??= 'day'; } for (const id of Object.keys(G.asked || {})) if (['shell', 'plan'].includes(id)) G.book[id] ??= G.h; G.v = VERSION; return G; }
 export function cull(G) { const a = adults(G).sort((x, y) => score(G, x) - score(G, y)).slice(0, floor(adults(G).length * 0.25)), ids = new Set(a.map((s) => s.i)); for (const s of a) G.N.out += wet(s.L) * NS; G.s = G.s.filter((s) => !ids.has(s.i)); G.given += a.length; spend(G, 'other', 40); return a.length; } // отдать четверть самых бледных
 export function fixPump(G, how) { G.broken = 0; G.offH = 0; G.b.clog = min(G.b.clog, 0.2); if (how === 'new') G.cost.gear += 900; else { G.cost.run += 250; spend(G, 'other', 40); } }
 
 /* ───────── цели: к чему стремиться дальше ───────── */
-export function goals(G) { const st = G.stat, a = adults(G).length, days = st.stocked == null ? 0 : (G.h - st.stocked) / 24, b = brightness(G), g = (id, n, v, m, u = '') => ({ id, n, v: min(v, m), m, u, done: v >= m });
+export function goals(G) { if (G.land) { const L = G.land, g = (id, n, v, m, u = '') => ({ id, n, v: min(v, m), m, u, done: v >= m }), q = max(L.best || 0, L.calm || 0), fl = Object.values(L.bl).filter((x) => x.n > 0).length;
+  return [g('w1', 'Построить берег и бухту', L.step == null ? 1 : 0, 1), g('w2', 'Мир созрел', L.step == null && G.h - L.h0 > 24 * 14 && G.w.tan + G.w.no2 < 0.12 && L.sp > 700 ? 1 : G.stat.stocked != null ? 1 : 0, 1), g('w3', 'Креветки в бухте', G.s.filter((s) => s.L >= 9).length, 10), g('w4', 'Крабы на берегу', L.crab.filter((c) => c.L >= 15).length, 4), g('w5', 'Крабята выросли здесь', L.crab.filter((c) => c.g && c.L >= 15).length, 1), g('w6', 'Цвели все трое: бромелия, орхидея и бегония', fl, 3), g('w7', 'Месяц без вмешательства', q, 30, 'дн.'), g('w8', 'Сто дней без вмешательства', q, 100, 'дн.'), g('w9', 'Год без вмешательства', q, 365, 'дн.')]; } const st = G.stat, a = adults(G).length, days = st.stocked == null ? 0 : (G.h - st.stocked) / 24, b = brightness(G), g = (id, n, v, m, u = '') => ({ id, n, v: min(v, m), m, u, done: v >= m });
   return [g('ready', 'Вода созрела', G.ready || st.stocked != null && !G.flags.early ? 1 : 0, 1), g('month', 'Месяц с креветками', floor(days), 30, 'дн.'), g('eggs', 'Первая икра', st.firstBerried ? 1 : 0, 1), g('fry', 'Первые мальки', st.firstBorn ? 1 : 0, 1), g('gen2', 'Внуки: икра у самок, выросших здесь', st.gen || 0, 2), g('fifty', 'Пятьдесят взрослых', a, 50), g('half', 'Полгода с креветками', floor(days), 180, 'дн.'), g('red', 'Яркая колония', round(b * 100), 80, '%'), g('line', G.line && want(G) !== 'red' ? `Своя линия: ${({ yellow: 'жёлтая', blue: 'синяя', orange: 'оранжевая', green: 'зелёная', choco: 'шоколадная', black: 'чёрная' })[want(G)]}${G.line.rili ? ' рили' : ''}` : G.line?.rili ? 'Своя линия: красная рили' : 'Своя цветная линия', G.line && (want(G) !== 'red' || G.line.rili) ? adults(G).filter((s) => fits(G, s) && (s.g || 0) > 0).length : 0, 10), g('earn', 'Колония окупила корм и минералы', round(G.earn), max(500, round(G.cost.run)), '₽'), g('year', 'Год', floor(days), 365, 'дн.'), g('garden', 'Сад без корма: полгода сам по себе', G.gd || 0, 180, 'дн.'), g('calm', 'Отпуск без потерь', G.flags.calm ? 1 : 0, 1), g('seasons', 'Все времена года: разных событий', new Set((G.tl || []).map((x) => x.id)).size, 12), g('vine', 'Лиана вместо подмен', vineDays(G), 60, 'дн.')]; }
 // дней без подмены, пока лиана держит нитраты ниже 25 мг/л и колония живёт
 function vineDays(G) { const v = inTank(G); return G.dryBest = max(G.dryBest || 0, v && adults(G).length >= 30 && G.w.no3 * 4.43 < 25 && vineWeek(G) > 4 ? floor((G.h - max(v.h, G.wcH || 0)) / 24) : 0); }
+/* ───────── большой мир: второй аквариум со своей водой, живёт рядом с первым по тем же часам ───────── */
+export function newWorld(G, side) { // G — старый аквариум: время, семя и календарь общие
+  const B = newGame({ seed: G.seed + 7919, start: G.start }); B.h = G.h; B.id = 5e6; B.phase = 'land'; B.tapKH = G.tapKH; B.sched = G.sched; for (const k of ['book', 'tl']) if (G[k]) B[k] = G[k]; Object.assign(B.cfg, { tank: 'world', filter: 'internal', soil: 'quartz', leaves: 0, plants: 'none', slope: 'back', heater: G.cfg.heater ? 50 : 0, place: 'chest', wood: false, lid: true, stone: 'none', bg: 'none', moon: true });
+  B.land = newLand({ side }); B.land.h0 = G.h; B.set.lightH = 11; B.set.heatT = 23; Object.assign(B.care, { on: true, feedEvery: 0, wcEvery: 0, topoff: 'none', trimEvery: 0, rinseEvery: 0, testEvery: 14 }); B.p = { moss: 0.8, stems: 1.6, floats: 0, anub: 0.6, health: 0.85, melt: 0.1 };
+  B.w.T = env(B).room; B.w.gh = 6.5; B.w.kh = 2.2; B.V = geo(B).full * 0.04; B.b.dust = 0.25; B.fillH = G.h; B.N.in = totalN(B); return B;
+}
+export function moveShrimp(A, B, ids, how) { // how: slow — капельно, fast — сразу
+  const set = new Set(ids), go = A.s.filter((s) => set.has(s.i)), dG = abs(A.w.gh - B.w.gh), dT = abs(A.w.T - B.w.T); for (const s of go) { A.N.out += wet(s.L) * NS; B.N.in += wet(s.L) * NS; s.sh += how === 'fast' ? 0.5 + dG * 0.18 + dT * 0.12 : 0.2; if (A.nm[s.i]) B.nm[s.i] = A.nm[s.i]; }
+  A.s = A.s.filter((s) => !set.has(s.i)); B.s.push(...go); if (B.stat.stocked == null) B.stat.stocked = B.h; spend(A, 'other', how === 'fast' ? 25 : 110); return go.length;
+}
+export const worldDay = (G) => landDay(G, X());
 export const clone = (G) => JSON.parse(JSON.stringify(G));

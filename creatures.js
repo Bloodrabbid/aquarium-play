@@ -1050,8 +1050,8 @@ const ease = (rate, dt) => 1 - Math.exp(-rate * dt);
 
 // What the animals know about the tank: ground, perches, glass, water level, and how far the nearest solid thing is.
 class Habitat {
-  constructor({ groundAt, perches, tankSize, sdf, soft }) {
-    this.sdf = sdf || null; this.soft = soft || null; this.groundAt = groundAt; this.readPerches = perches;
+  constructor({ groundAt, perches, tankSize, sdf, soft, pond = null }) {
+    this.pond = pond; this.sdf = sdf || null; this.soft = soft || null; this.groundAt = groundAt; this.readPerches = perches;
     this.L = tankSize?.L ?? 41; this.H = tankSize?.H ?? 34; this.W = tankSize?.W ?? 25; this.waterY = this.H - 2;
     this.spots = []; this.key = ''; this.food = new THREE.Vector3(this.L * 0.025, 0, this.W * 0.21); // where scene.js drops the pellets
     this.rand = makeRng(99); this.rough = 0; this.litter = []; this.stones = [];
@@ -1090,7 +1090,7 @@ class Habitat {
   seatOnLeaves() {
     if (!this.soft) return; for (const s of this.spots) if (s.kind === 'leaf') { _q.copy(s.pos); _q.y += 0.9; const d = this.leafy(_q, _n); if (d > 1.9 || _n.y < 0.45) continue; s.pos.copy(_q).addScaledVector(_n, -d); s.up.copy(_n); }
   }
-  inside(x, z, m, out) { out.x = clamp(x, -this.L / 2 + m, this.L / 2 - m); out.z = clamp(z, -this.W / 2 + m, this.W / 2 - m); if (this.zone) out.z = clamp(out.z, this.zone[0] + m, this.zone[1] - m); }
+  inside(x, z, m, out) { out.x = clamp(x, -this.L / 2 + m, this.L / 2 - m); out.z = clamp(z, -this.W / 2 + m, this.W / 2 - m); if (this.zone) out.z = clamp(out.z, this.zone[0] + m, this.zone[1] - m); if (this.pond) this.pond(out, this.waterY - 1.1); }
   // Point on the soil and its normal.
   soil(x, z, pos, up) {
     let lift = this.rough; if (lift) for (const q of this.stones) if (Math.abs(q.x - x) < 1.3 && Math.abs(q.z - z) < 1.3) { lift = 0; break; } // bare rock has no loose grains
@@ -1971,6 +1971,7 @@ class SnailLife {
       const side = a.surface === 'left' || a.surface === 'right', half = (side ? h.W : h.L) / 2 - 1.2, u = clamp(a.u, -1, 1) * half;
       const x = side ? (a.surface === 'left' ? -h.L / 2 : h.L / 2) : u, z = side ? u : (a.surface === 'front' ? h.W / 2 : -h.W / 2);
       const lo = h.groundAt(clamp(x, -h.L / 2 + 0.5, h.L / 2 - 0.5), clamp(z, -h.W / 2 + 0.5, h.W / 2 - 0.5)) + 0.8, y = lerp(lo, h.waterY - 0.6, clamp(a.v, 0, 1));
+      if (h.pond && lo > h.waterY - 2) { a.surface = 'soil'; h.inside(clamp(x, -h.L / 2 + 2, h.L / 2 - 2), clamp(z, -h.W / 2 + 2, h.W / 2 - 2), 1, a.base); h.soil(a.base.x, a.base.z, a.base, a.tu); a.tf.set(c, 0, s); return; } // the shore stands behind this pane
       a.span = [half, Math.max(1, h.waterY - 0.6 - lo)];
       a.base.set(x, y, z); a.tu.set(side ? (a.surface === 'left' ? 1 : -1) : 0, 0, side ? 0 : a.surface === 'front' ? -1 : 1);
       if (side) a.tf.set(0, s, c); else a.tf.set(c, s, 0);
@@ -3253,10 +3254,10 @@ class PickProxies {
 
 /* ================================================================ MAIN */
 
-export function createCreatures({ scene, groundAt, perches, tankSize, quality = 'high', reducedMotion = false, seed = 1, camera = null, renderer = null, sdf = null, soft = null, pushers = null, cat: catOptions = {} }) {
+export function createCreatures({ scene, groundAt, perches, tankSize, quality = 'high', reducedMotion = false, seed = 1, camera = null, renderer = null, sdf = null, soft = null, pushers = null, pond = null, cat: catOptions = {} }) {
   const root = new THREE.Group(); root.name = 'creatures'; root.matrixAutoUpdate = false; scene.add(root);
   const shared = { uTime: { value: 0 }, uPx: { value: 0.0012 }, uNoise: { value: makeNoiseTexture(makeRng(seed + 7)) } };
-  const habitat = new Habitat({ groundAt, perches, tankSize, sdf, soft }), crowd = new Crowd();
+  const habitat = new Habitat({ groundAt, perches, tankSize, sdf, soft, pond }), crowd = new Crowd();
   const shadows = new ContactShadows(root);
   const colony = new ShrimpColony(habitat, reducedMotion, crowd), drawer = new ShrimpDrawer(root, shared, quality);
   const snails = new SnailLife(habitat, root, shared, reducedMotion);
@@ -3361,3 +3362,4 @@ export function createTray({ scene, quality = 'high', seed = 1, camera, renderer
     dispose() { drawer.dispose(); shadows.dispose(); shared.uNoise.value.dispose(); root.removeFromParent(); },
   };
 }
+export { InstanceBatch, creatureMaterial, ContactShadows, makeNoiseTexture, makeRng };

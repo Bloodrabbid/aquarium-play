@@ -36,5 +36,5 @@ export function createBreed(A) { // A: доступ к игре, как в extra
     const g = G(), was = adults(), r = GN.giveAway(g, [...out], 'sell', X()); if (r.n) A.log(`Отбор: отдано ${N(r.n, 'креветка', 'креветки', 'креветок')}`); const now = adults(), d = r.n ? GN.shift(was, now) : 0, left = now.length; A.paint(); A.save(); if (more) return tray(); leave();
     home(r.n ? `${N(r.n, 'креветка уехала', 'креветки уехали', 'креветок уехало')} к другим людям за ${nf(r.sum)} ₽. ${left < 12 ? `Взрослых осталось ${left}. Меньше десятка разводить рискованно: родня скрещивается с роднёй и слабеет.` : d > 0.004 ? 'Оставшиеся в среднем ярче. Примерно половину этой разницы унаследуют дети.' : 'Дети покажут, что получилось, месяца через два.'}` : 'Все вернулись в аквариум.');
   }
-  return { home, leave, active: () => ['breed', 'line', 'colr', 'tray'].includes(A.current?.()) };
+  return { home, leave, draw, active: () => ['breed', 'line', 'colr', 'tray'].includes(A.current?.()) };
 }
