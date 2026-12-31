@@ -1,0 +1,27 @@
+// Замер времени видеокарты. Открыть страницу того же сайта, вставить importmap и позвать make(адрес версии), потом compare().
+const nap = (t) => new Promise((r) => setTimeout(r, t)), here = new URL('.', import.meta.url).href, states = {};
+const dice = (s) => () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const real = Math.random, grown = (st) => st.shrimp.filter((s) => s.mm > 19 && s.state === 'ok'), spot = (kind, n, w) => (sc) => { const l = sc.perches().filter((q) => q.kind === kind); sc.debug.look(l[n % l.length].pos, w, 0.15, 0); };
+export const SHOTS = {
+  tank: ['colony', (sc) => sc.setView('tank', true)], shrimp: ['colony', (sc, st) => { sc.setView('close', true); sc.focus(grown(st)[0].id, 'shrimp'); }], moss: ['colony', spot('moss', 3, 5)], wood: ['colony', spot('wood', 6, 4)],
+  stems: ['colony', (sc) => { let m = null; sc.three.scene.traverse((o) => { if (!m && o.userData.id === 'stems' && o.geometry.attributes.aS0) m = o; }); const a = m.geometry.attributes.aS0, i = 21; sc.debug.look(sc.three.camera.position.clone().set(a.getX(i), a.getY(i) + Math.min(9, a.getW(i) * 0.5), a.getZ(i)), 5, 0.15, 0); }],
+  world: ['world', (sc) => sc.setView('tank', true)], crab: ['world', (sc) => { sc.setView('tank', true); sc.zoomBy(3, 440 * 0.35, 840 * 0.55); }] };
+const as = (v, f) => { Math.random = v.rnd; try { return f(v.sc); } finally { Math.random = real; } };
+export async function make(base, name, w = 440, h = 840, d = 2) {
+  const cv = document.createElement('canvas'); cv.style.cssText = `position:fixed;top:0;left:0;width:${w}px;height:${h}px`; document.body.append(cv); const v = { name, cv, w, h, d, rnd: dice(1), world: '' }; const m = await import(base + 'scene.js'); await m.preload?.('quartz');
+  Math.random = v.rnd; try { v.sc = await m.createScene(cv, { quality: 'high', reducedMotion: false, seed: 7 }); } finally { Math.random = real; } v.gl = cv.getContext('webgl2'); v.tq = v.gl.getExtension('EXT_disjoint_timer_query_webgl2'); as(v, (sc) => { sc.setFrame({ top: 0, left: 0, right: 0, bottom: 0 }); sc.resize(w, h, d); }); return v;
+}
+export async function show(v, id) {
+  const [k, go] = SHOTS[id], st = states[k] ||= await (await fetch(here + k + '.json')).json(); if (v.world !== k) { v.rnd = dice(7); as(v, (sc) => { sc.focus(null); sc.update(st); for (let i = 0; i < 12; i++) sc.tick(1 / 60); }); v.world = k; }
+  v.rnd = dice(99); as(v, (sc) => { sc.focus(null); sc.zoomReset?.(); sc.setView('tank', true); go(sc, st); for (let i = 0; i < 110; i++) sc.tick(1 / 60); }); await nap(30);
+}
+// миллисекунды видеокарты на кадр: n кадров под одним счётчиком
+export async function gpu(v, n = 12, dt = 1 / 60) {
+  const { gl, tq } = v; for (let i = 0; i < 3; i++) as(v, (sc) => sc.tick(dt)); const q = gl.createQuery(); gl.beginQuery(tq.TIME_ELAPSED_EXT, q); for (let i = 0; i < n; i++) as(v, (sc) => sc.tick(dt)); gl.endQuery(tq.TIME_ELAPSED_EXT); gl.flush();
+  for (let i = 0; i < 400; i++) { await nap(4); if (gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) { const bad = gl.getParameter(tq.GPU_DISJOINT_EXT), t = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6 / n; gl.deleteQuery(q); return bad ? NaN : t; } } return NaN;
+}
+const px = new Uint8Array(4);
+export async function wall(v, n = 12, dt = 1 / 60) { const { gl } = v; for (let i = 0; i < 3; i++) as(v, (sc) => sc.tick(dt)); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const t = performance.now(); for (let i = 0; i < n; i++) as(v, (sc) => sc.tick(dt)); const c = performance.now() - t; gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); await nap(1); return [(performance.now() - t) / n, c / n]; }
+export const mid = (a) => a.filter((x) => x === x).sort((x, y) => x - y)[a.length >> 1];
+export async function compare(list, ids = Object.keys(SHOTS), rounds = 5) { const out = []; for (const id of ids) { for (const v of list) await show(v, id); const T = list.map(() => []), W = list.map(() => []); for (let r = 0; r < rounds; r++) for (let i = 0; i < list.length; i++) { const k = r % 2 ? list.length - 1 - i : i; T[k].push(await gpu(list[k])); W[k].push((await wall(list[k]))[0]); } out.push(id.padEnd(7) + list.map((v, i) => `${v.name} ${mid(T[i])?.toFixed(2)} (${mid(W[i]).toFixed(2)})`).join('   ')); } return out.join('\n'); }
+export { as, dice, states };
