@@ -344,6 +344,18 @@ const AQ_FUNCS = '#define AQ_NOISE dot(gl_FragCoord.xy, vec2(.06711056, .0058371
 // lamp) is found at the corners and blended across. AQ_VL 2 does so with shade and caustics as well: for shapes smaller than their pattern.
 const VL_IO = 'varying vec4 vLa, vLb, vLt; varying vec3 vLs;';
 const VL_VERT = VL_IO + '\n#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + /* glsl */`
+#ifdef AQ_NODE
+void aqVertexLight(vec3 p){
+  if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } vec4 a = node(6), b = node(7), c = node(8); vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
+#if AQ_VL == 2 || AQ_VL == 3
+#if AQ_VL == 3
+  if (vLa.x > .01) { vec4 e = node(10); vec2 q = min(abs(nQ), 1.3); vLb = vec4(aqCaustic(p), clamp(c.w + q.x * ((nQ.x > 0. ? e.x : e.y) - c.w) + q.y * ((nQ.y > 0. ? e.z : e.w) - c.w), 0., 1.)); }
+#else
+  if (vLa.x > .01) vLb = vec4(aqCaustic(p), aqShade(p));
+#endif
+#endif
+}
+#else
 void aqVertexLight(vec3 p){
   if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; }      // the lamp's shade picture has no light in it
   vec2 g = aqGrid(p); vLa = vec4(aqInside(p), g, aqLampAt(p)); vLb = vec4(1.);
@@ -352,6 +364,7 @@ void aqVertexLight(vec3 p){
 #endif
   vec3 b = aqSunBeam(p); vLs = aqWaterK(vec3(0.), p, 1.); vLt = vec4(aqWaterK(vec3(1.), p, 0.), uAq[14].w < .01 ? 0. : dot(b, vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4));
 }
+#endif
 `;
 // The whole light of one place, with the same formulas as in three.js but put together for what is in a tank: no metal, grey shine, two lamps of
 // known kind. three.js spends about 650 instructions of a graphics chip on it, this spends half. Light that depends on caustics and shade
@@ -926,9 +939,7 @@ function buildMoss(ctx) {
 // one stem have in common (base, lean, phase), so neighbouring pieces always meet end to end.
 // The stalk is a ribbon that turns to the viewer and is shaded as a cylinder: round at any distance for two triangles a node.
 // aU.x < -2 marks the stalk: position.x is the place across (-1..1), position.y along, in node steps from the whorl.
-const STEM_VP = (step, thick, needles) => `${needles ? '#define NEEDLES\n' : ''}#define STP ${step.toFixed(3)}
-#define THICK ${thick.toFixed(4)}
-attribute vec4 aS0; attribute vec4 aS1; attribute vec4 aS2; attribute float aT; attribute vec2 aU; varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;` + PLANT_V + PART_V + /* glsl */`
+const STEM_FN = /* glsl */`
 vec3 stemRest(float s){                                   // axis of the resting stem; at the surface it lies down and creeps along it
   vec3 p = vec3(aS0.x, aS0.y + s, aS0.z); p.xz += aS2.xy * s * s * .011; float wl = uAq[0].z - .35, dl = aS0.y + 3.4 + 1.8 * fract(aS0.x * 7.31 + aS0.z * 3.7), dry = step(wl, dl), over = max(p.y - max(wl, dl), 0.); p.y -= over * (1.02 + .40 * dry * smoothstep(0., 5., over)); p.y = max(p.y, aS0.y + min(s, .25 + .4 * fract(aS1.w * 3.1)));   // without water a stem stands a few cm and hangs over
   p.xz += normalize(aS2.xy + vec2(.001, .002)) * over * .92 + vec2(sin(over * .6 + aS1.w), cos(over * .5 + aS1.w)) * over * .12; p.xz = clamp(p.xz, -uAq[0].xy + .7, uAq[0].xy - .7); return p;
@@ -940,39 +951,79 @@ float stemOut(float sH){
   float front = smoothstep(-.25 * R, .35 * R, h) * smoothstep(-2.2 * R, -1.1 * R, aS0.y + sH - uAq[24].y - d.y * h); return smoothstep(.45, .92, 1. - front * (1. - smoothstep(.55 * R, 1.25 * R, x - .3)));
 }
 `;
+const STEM_VP = (needles) => (needles ? '#define NEEDLES\n' : '') + '#define AQ_NODE\nattribute float aT; attribute vec2 aU; varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;\n' + NODE_V;
+// A whorl of needles has 84 corners, and all of them need the same bent stem, the same push of a passing shrimp, the same water in front. So that is
+// found once: before the scene is drawn, a picture is painted in which every point is one node of one stem. Each corner then only looks it up.
+// 128 nodes in a row, NODE_K rows of numbers for every row of nodes. Whole-number format: it is allowed everywhere and keeps floats to the last bit.
+const NODE_K = 11;
+const NODES = { data: null, rt: null, mat: null, scene: null, cam: null, u: { tNode: { value: null }, tStem: { value: null }, uNh: { value: 1 } } };
+const NODE_V = `attribute float aId; uniform highp usampler2D tNode; uniform highp sampler2D tStem; uniform int uNh; ivec2 nP; vec2 nQ = vec2(0.);
+vec4 node(int k){ return uintBitsToFloat(texelFetch(tNode, ivec2(nP.x, nP.y + uNh * k), 0)); }\n`;
+// numbers: 0 middle, size of the leaves; 1, 2 lower and upper end of the piece of stalk, half width; 3, 4 which way the stalk faces, height above the node;
+// 5 youth, stiffness if something pushes, ends' youth; 6 light passed by water, inside; 7 light scattered by water, openness; 8 lamp, open to the lamp, sun, shade; 9 middle at rest; 10 shade on four sides of the whorl
+function buildNodeMat(high) {
+  return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, uPu: PUSH.u.uPu, tStem: NODES.u.tStem, uNh: NODES.u.uNh, uW: { value: 0 }, uHalf: { value: new THREE.Vector2() } },
+    vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
+    fragmentShader: 'layout(location = 0) out highp uvec4 oN; uniform int uNh; uniform float uW; uniform vec2 uHalf; uniform highp sampler2D tStem;\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + 'vec4 aS0, aS1, aS2;\n' + PLANT_V + PART_V + PUSH_V(high) + STEM_FN + /* glsl */`
+vec3 end_(float s, float fx, out vec3 side){ vec3 p = stemSway(stemRest(s), s); p += aqPush(p, 1.) * fx; vec3 T = stemRest(s + .25) - stemRest(max(s - .25, 0.)); side = normalize(cross(T, uAq[8].xyz - p) + vec3(1e-4, 0., 0.)); return p; }
+void main(){
+  ivec2 q = ivec2(gl_FragCoord.xy); int k = q.y / uNh, id = (q.y - k * uNh) * 128 + q.x; ivec2 t = ivec2(q.x * 3, q.y - k * uNh); aS0 = texelFetch(tStem, t, 0); aS1 = texelFetch(tStem, t + ivec2(1, 0), 0); aS2 = texelFetch(tStem, t + ivec2(2, 0), 0);
+  bool W = float(id) < uW; float STP = W ? NODE_STEPS.x : NODE_STEPS.y, THICK = W ? NODE_STEPS.z : NODE_STEPS.w, h = W ? uHalf.x : uHalf.y;
+  float sg = uAq[12].y, sH = aS0.w * (.10 + .84 * sg), sN = aS1.x, sTip = sH - sN, sOn = step(0., sTip) * step(aS2.w, .42 + .62 * sg) * step(.004, sg), keepS = sOn > 0. ? stemOut(sH) : 0.; vec4 o = vec4(0.);
+  if (sOn > 0.) {
+    if (k > 0 && k < 5) {
+      float up = k == 1 || k == 3 ? -1. : 1., s = min((floor(sN / STP + .5) + up * (h + .07)) * STP, sH), c = 1. - smoothstep(0., 3.2, sH - s); vec3 side, p = end_(s, smoothstep(.3, 5., s), side);
+      o = k < 3 ? vec4(p, THICK * mix(1.12, .50, smoothstep(0., 1., c)) * mix(1.12, .92, clamp(s / 20., 0., 1.)) * keepS) : vec4(side, s - sN);
+    } else {
+      vec3 st = stemSway(stemRest(sN), sN); float sC = 1. - smoothstep(0., 3.2, sTip), fx = smoothstep(.3, 5., sN), sLf = step(aS1.z, .18 + uAq[13].x * 1.25 + (1. - smoothstep(0., 6., sTip)) * .5), sL = aS2.z * mix(1., .42, sC) * (.82 + .3 * min(sg, 1.2)) * sLf * keepS;
+      if (k == 0) o = vec4(st, sL * aqPart(st)); else if (k == 9) o = vec4(stemRest(sN), 0.); else if (k == 10) { float R = sL * .75; if (W && uAq[11].w > -.5) o = vec4(aqShade(st + vec3(R, R * .15, 0.)), aqShade(st + vec3(-R, R * .15, 0.)), aqShade(st + vec3(0., R * .15, R)), aqShade(st + vec3(0., R * .15, -R))); }
+      else if (k == 5) { float near = 0.; for (int i = 0; i < PUN; i++) { vec4 u = uPu[i]; if (u.w <= 0.) break; vec3 d = st - u.xyz; if (d.y > 0.) d.y *= .42; if (length(d) < u.w * 2.3 + aS2.z * 1.65 + .4) { near = 1.; break; } }
+        float s0 = min((floor(sN / STP + .5) - h - .07) * STP, sH), s1 = min((floor(sN / STP + .5) + h + .07) * STP, sH); o = vec4(sC, near * fx, 1. - smoothstep(0., 3.2, sH - s0), 1. - smoothstep(0., 3.2, sH - s1)); }
+      else if (uAq[11].w > -.5) { vec3 p = st; float in_ = aqInside(p); if (k == 6) o = vec4(aqWaterK(vec3(1.), p, 0.), in_); else if (k == 7) o = vec4(aqWaterK(vec3(0.), p, 1.), aqGrid(p).y); else o = vec4(aqLampAt(p), aqGrid(p).x, uAq[14].w < .01 ? 0. : dot(aqSunBeam(p), vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4), in_ > .5 ? aqShade(p) : 1.); }
+    } }
+  oN = floatBitsToUint(o); }`.replace(/NODE_STEPS/g, 'vec4(.46, .74, .060, .070)') });
+}
+// all nodes of the tank, three texels each
+function setNodes(list, nW, high) {
+  const rows = Math.max(1, Math.ceil(list.length / 128)), D = new Float32Array(128 * 3 * rows * 4); list.forEach((o, i) => { const q = (i >> 7) * 384 * 4 + (i & 127) * 12; D.set(o.a, q); D.set(o.b, q + 4); D.set(o.c, q + 8); });
+  NODES.data?.dispose(); const t = NODES.data = new THREE.DataTexture(D, 384, rows, THREE.RGBAFormat, THREE.FloatType); t.needsUpdate = true; NODES.u.tStem.value = t; NODES.u.uNh.value = rows; NODES.high = high;
+  if (!NODES.mat || NODES.matHigh !== high) { NODES.mat?.dispose(); NODES.mat = buildNodeMat(high); NODES.matHigh = high; NODES.scene = new THREE.Scene(); const m = new THREE.Mesh(fullTri(), NODES.mat); m.frustumCulled = false; NODES.scene.add(m); NODES.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1); }
+  NODES.mat.uniforms.uW.value = nW; const H = rows * NODE_K; if (!NODES.rt || NODES.rt.height !== H) { NODES.rt?.dispose(); NODES.rt = new THREE.WebGLRenderTarget(128, H, { format: THREE.RGBAIntegerFormat, type: THREE.UnsignedIntType, internalFormat: 'RGBA32UI', minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, depthBuffer: false }); } NODES.u.tNode.value = NODES.rt.texture;
+}
+// before every picture of the scene: from where it is looked at and what is lit differs. mirror: the thin copies with long pieces of stalk
+function paintNodes(renderer, mirror) {
+  if (!NODES.rt) return; const h = mirror ? (NODES.high ? 1 : 4) : 0.5, a = renderer.autoClear; NODES.mat.uniforms.uHalf.value.set(h, h); renderer.autoClear = false; renderer.setRenderTarget(NODES.rt); renderer.render(NODES.scene, NODES.cam); renderer.autoClear = a;
+}
 const STEM_VB = /* glsl */`
-bool isStalk = aU.x < -2.; float sg = uAq[12].y, sH = aS0.w * (.10 + .84 * sg), sN = aS1.x, sTip = sH - sN, sOn = step(0., sTip) * step(aS2.w, .42 + .62 * sg) * step(.004, sg);
-float sS = isStalk ? min((floor(sN / STP + .5) + position.y) * STP, sH) : sN, sC = 1. - smoothstep(0., 3.2, sH - sS), keepS = stemOut(sH);
-vec3 st = stemSway(stemRest(sS), sS); float fixd = smoothstep(.3, 5., sS);
+bool isStalk = aU.x < -2.;
 if (isStalk) {
-  st += aqPush(st, 1.) * fixd; vec3 T = stemRest(sS + .25) - stemRest(max(sS - .25, 0.)), side = normalize(cross(T, uAq[8].xyz - st) + vec3(1e-4, 0., 0.));
-  transformed = st + side * position.x * THICK * mix(1.12, .50, smoothstep(0., 1., sC)) * mix(1.12, .92, clamp(sS / 20., 0., 1.)) * sOn * keepS;
-  vS = vec4(aT, fract(aS2.w * 7.3), sC, clamp(sS / 20., 0., 1.)); vSu = vec2(-3., sS - sN); vSt = vec4(side, position.x);
+  bool up = position.y > 0.; vec4 e = node(up ? 2 : 1), f = node(up ? 4 : 3); float c = up ? n5.w : n5.z; transformed = e.xyz + f.xyz * position.x * e.w;
+  vS = vec4(aT, fract(nD.w * 7.3), c, clamp((nS.x + f.w) / 20., 0., 1.)); vSu = vec2(-3., f.w); vSt = vec4(f.xyz, position.x);
 } else {
-  float hp = uAq[13].x, sLf = step(aS1.z, .18 + hp * 1.25 + (1. - smoothstep(0., 6., sTip)) * .5), sL = aS2.z * mix(1., .42, sC) * (.82 + .3 * min(sg, 1.2)) * sOn * sLf * keepS;
+  vec3 st = n0.xyz; float sL = n0.w, sC = n5.x;
 #ifdef NEARM
   vec3 q = position + aO * vNm;
 #else
   vec3 q = position;
 #endif
-  float cr = cos(aS1.y), sr = sin(aS1.y), rad = length(q.xz), n1 = fract(aS1.z * 17.3) - .5, n2 = fract(aS1.z * 91.7) - .5;
-  q.y += rad * sC * .9 + (q.x * n1 + q.z * n2) * .55 - rad * .30 * (1. - sC) * (.5 + aS1.z); q.xz *= 1. - .45 * sC; q.xz *= .82 + .36 * fract(aS1.z * 37.1);        // all linear in rad: forks stay on their needles
-  q = vec3(q.x * cr - q.z * sr, q.y, q.x * sr + q.z * cr) * sL * aqPart(st);
-  vSt = vec4(0.);
+  float rad = length(q.xz), n1 = fract(nS.z * 17.3) - .5, n2 = fract(nS.z * 91.7) - .5;
+  q.y += rad * sC * .9 + (q.x * n1 + q.z * n2) * .55 - rad * .30 * (1. - sC) * (.5 + nS.z); q.xz *= 1. - .45 * sC; q.xz *= .82 + .36 * fract(nS.z * 37.1);        // all linear in rad: forks stay on their needles
+  q = vec3(q.x * ncr - q.z * nsr, q.y, q.x * nsr + q.z * ncr) * sL;
+  vSt = vec4(0.); nQ = q.xz / max(sL * .75, 1e-4);
 #if defined(NEEDLES) && defined(NEARM)
-  { vec3 sd = normalize(cross(q, uAq[8].xyz - st) + vec3(1e-4, 0., 0.)); q += sd * aU.y * mix(aK.x, aK.y, vNm) * sL * aqPart(st); vSt = vec4(sd, aU.y); }
+  { vec3 sd = normalize(cross(q, uAq[8].xyz - st) + vec3(1e-4, 0., 0.)); q += sd * aU.y * mix(aK.x, aK.y, vNm) * sL; vSt = vec4(sd, aU.y); }
 #elif defined(NEEDLES)
-  if (aU.y != 0.) q += normalize(cross(q, uAq[8].xyz - st)) * aU.y * aU.x * sL * aqPart(st);
+  if (aU.y != 0.) q += normalize(cross(q, uAq[8].xyz - st)) * aU.y * aU.x * sL;
 #endif
-  transformed = st + q; transformed += aqPush(transformed, 1.) * fixd; transformed.xz = clamp(transformed.xz, -uAq[0].xy + .12, uAq[0].xy - .12);
-  vS = vec4(aT, fract(aS2.w * 7.3) * .75 + aS1.z * .25, sC, clamp(sN / 20., 0., 1.)); vSu = aU;
+  transformed = st + q; if (n5.y > 0.) transformed += aqPush(transformed, 1.) * n5.y; transformed.xz = clamp(transformed.xz, -uAq[0].xy + .12, uAq[0].xy - .12);
+  vS = vec4(aT, fract(nD.w * 7.3) * .75 + nS.z * .25, sC, clamp(nS.x / 20., 0., 1.)); vSu = aU;
 }
-vSk = aS2.w;
+vSk = nD.w;
 `;
-function stemGeometry(base, nodes) {
+function stemGeometry(base, nodes, ids) {
   const g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', base.p); g.setAttribute('normal', base.n); g.setAttribute('aT', base.t); g.setAttribute('aU', base.u); if (base.i) g.setIndex(base.i);
   const n = nodes.length, a = instAttr(n, 4), b = instAttr(n, 4), c = instAttr(n, 4); nodes.forEach((o, i) => { a.setXYZW(i, ...o.a); b.setXYZW(i, ...o.b); c.setXYZW(i, ...o.c); });
-  g.setAttribute('aS0', a); g.setAttribute('aS1', b); g.setAttribute('aS2', c); g.instanceCount = n; g.boundingSphere = new THREE.Sphere(V3(), 1e4); return g;
+  g.setAttribute('aS0', a); g.setAttribute('aS1', b); g.setAttribute('aS2', c); const d = instAttr(n, 1); ids.forEach((q, i) => d.setX(i, q)); g.setAttribute('aId', d); g.userData.only = ['aId']; g.instanceCount = n; g.boundingSphere = new THREE.Sphere(V3(), 1e4); return g;
 }
 const triBuf = () => { const p = [], n = [], t = [], u = []; return { p, n, t, tri(a, b, c, ta, tb, tc, nn = [0, 1, 0], uv = [-1, 0, -1, 0, -1, 0]) { p.push(...a, ...b, ...c); t.push(ta, tb, tc); u.push(...uv); n.push(...nn, ...nn, ...nn); }, done() {      // equal corners are stored and worked out once
   const P = [], N = [], T = [], U = [], I = [], m = new Map(); for (let i = 0; i < t.length; i++) { const v = [p[i * 3], p[i * 3 + 1], p[i * 3 + 2], n[i * 3], n[i * 3 + 1], n[i * 3 + 2], t[i], u[i * 2], u[i * 2 + 1]], k = v.map((x) => Math.fround(x)).join(); let j = m.get(k); if (j === undefined) { m.set(k, j = T.length); P.push(v[0], v[1], v[2]); N.push(v[3], v[4], v[5]); T.push(v[6]); U.push(v[7], v[8]); } I.push(j); }
@@ -1011,13 +1062,13 @@ function buildStems(ctx) {
     }
   }
   // nodes are sorted by the growth at which they appear, so only the visible part of the list is drawn
-  const need = (o) => Math.max((o.b[0] / o.a[3] - 0.10) / 0.84, (o.c[3] - 0.42) / 0.62), meshes = [], grow = [];
+  const need = (o) => Math.max((o.b[0] / o.a[3] - 0.10) / 0.84, (o.c[3] - 0.42) / 0.62), meshes = [], grow = [], all = []; let nW = 0;
   const mk = (key, shape, step, thick, deep, tip, tip2, trans) => {
     const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, matOf = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.6, side: THREE.DoubleSide, alphaToCoverage: high && key === 'F' }), 'stem' + key + near + high, { vl: near ? (key === 'W' ? 2 : 1) : key === 'W' ? 3 : 4,
       vk: `{ vec3 C = aqGrow(aqLeaf(${deep}, mix(${tip}, ${tip2}, smoothstep(.35, 1., fract(vSk * 13.7))), clamp(vS.x * .42 + vS.z * .62 + vS.w * .12 - .05, 0., 1.), vS.y), vAqW), N = normalize(vNormal), V = normalize(vViewPosition); float E = ${trans};
         if (vSu.x < -2.) { float x = clamp(vSt.w, -.98, .98); N = normalize(normalize((viewMatrix * vec4(vSt.xyz, 0.)).xyz) * x + V * sqrt(1. - x * x) + (viewMatrix * vec4(0., .55, 0., 0.)).xyz); E *= .45 + .75 * (1. - vSt.w * vSt.w); } aqVertexFull(vAqW, N, V, C, E, gl_Position); }`,
-      vp: PUSH_V(high) + STEM_VP(step, thick, key === 'W') + (near ? '' : PLANT_F) + (near ? '#define NEARM\n' + NEAR_V + 'attribute vec3 aO; attribute vec3 aK;' + (key === 'F' ? 'attribute vec3 aM;' : '') : ''), uniforms: near ? { ...PUSH.u, ...N1 } : PUSH.u, vt: UPN(key === 'W' ? '.6' : '.38'), vb: STEM_VB, fp: (near ? 'varying float vNm;' : '') + 'varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;' + (near && key === 'F' ? 'vec3 lfG;' : '') + PLANT_F,
-      vn: (near ? 'vNm = nearM(stemRest(aS1.x));' + (key === 'F' ? ' objectNormal = normalize(mix(objectNormal, aM, vNm));' : '') : '') + 'objectNormal = vec3(objectNormal.x * cos(aS1.y) - objectNormal.z * sin(aS1.y), objectNormal.y, objectNormal.x * sin(aS1.y) + objectNormal.z * cos(aS1.y));',
+      vp: PUSH_V(high) + STEM_VP(key === 'W') + (near ? '' : PLANT_F) + (near ? '#define NEARM\n' + NEAR_V + 'attribute vec3 aO; attribute vec3 aK;' + (key === 'F' ? 'attribute vec3 aM;' : '') : ''), uniforms: near ? { ...PUSH.u, ...NODES.u, ...N1 } : { ...PUSH.u, ...NODES.u }, vt: UPN(key === 'W' ? '.6' : '.38'), vb: STEM_VB, fp: (near ? 'varying float vNm;' : '') + 'varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;' + (near && key === 'F' ? 'vec3 lfG;' : '') + PLANT_F,
+      vn: 'nP = ivec2(int(aId + .5) & 127, int(aId + .5) >> 7); vec4 nS = texelFetch(tStem, ivec2(nP.x * 3 + 1, nP.y), 0), nD = texelFetch(tStem, ivec2(nP.x * 3 + 2, nP.y), 0), n0 = node(0), n5 = node(5); float ncr = cos(nS.y), nsr = sin(nS.y);\n' + (near ? 'vNm = nearM(node(9).xyz);' + (key === 'F' ? ' objectNormal = normalize(mix(objectNormal, aM, vNm));' : '') : '') + 'objectNormal = vec3(objectNormal.x * ncr - objectNormal.z * nsr, objectNormal.y, objectNormal.x * nsr + objectNormal.z * ncr);',
       fc: (near ? `{ float sk = fract(vSk * 13.7); diffuseColor.rgb = aqLeaf(${deep}, mix(${tip}, ${tip2}, smoothstep(.35, 1., sk)), clamp(vS.x * .42 + vS.z * .62 + vS.w * .12 - .05, 0., 1.), vS.y); }` : 'diffuseColor.rgb = vec3(1.);') + `
       if (vSu.x < -2.) { float fw = fwidth(vSt.w), near = 1. - smoothstep(.12, .6, fw); float n = texture2D(tAqN, vec2(vSt.w * .05 + vSk * 9., vAqW.y * .10)).g, n2 = texture2D(tAqN, vec2(vSk * 5., vAqW.y * .035)).r, ring = exp(-pow(vSu.y / .045, 2.)); diffuseColor.rgb *= 1. + near * ((n - .5) * .55 + (n2 - .5) * .5 - ring * .30 + .18 * exp(-pow((vSu.y + .10) / .05, 2.))); }` + (key === 'W' && near ? `
       else { float x = clamp(vSu.y, -1., 1.); diffuseColor.rgb *= 1. + .10 - .34 * x * x + .22 * (texture2D(tAqN, vec2(clamp(vSu.x, 0., 1.) * .35 + vSk * 7., vS.y)).g - .5); }                                // a round needle` : key === 'W' ? `
@@ -1029,14 +1080,14 @@ function buildStems(ctx) {
       fe: `totalEmissiveRadiance += diffuseColor.rgb * uAq[10].rgb * uAq[1].x * aqLampAt(vAqW) * aqGrid(vAqW).r * (vSu.x < -2. ? ${trans} * (.45 + .75 * (1. - vSt.w * vSt.w)) : ${trans});`,
     });
     const mat = matOf(''), det = high ? key === 'W' ? whorlNear(makeRng, ctx.seed + 9, 13, 0.5) : pairNear(3, 0.5) : null; let dg = null; if (det) { dg = new THREE.BufferGeometry(); for (const [k, v] of [['position', det.p], ['normal', det.n], ['aT', det.t], ['aU', det.u], ['aO', det.o], ['aK', det.k], ...(det.m ? [['aM', det.m]] : [])]) dg.setAttribute(k, v); dg.setIndex(det.idx); }
-    const list = nodes[key].map((o) => [need(o), o]).sort((p, q) => p[0] - q[0]);
+    const list = nodes[key].map((o) => [need(o), o]).sort((p, q) => p[0] - q[0]); for (const q of list) { q[1].id = all.length; all.push(q[1]); } if (key === 'W') nW = all.length;
     for (const third of [false, true]) {                    // the thinner copy is seen only by the mirrors
-      const l = third ? list.filter(([, o]) => (high ? o.i % 2 === 1 : o.i % 8 === 4)) : list, mesh = new THREE.Mesh(stemGeometry(shape(third ? (high ? 1 : 4) : 0.5), l.map((q) => q[1])), mat); mesh.frustumCulled = false; mesh.renderOrder = 101; mesh.userData = { type: 'plant', id: 'stems' }; if (dg && !third) mesh.userData.near = { geo: dg, mat: matOf('N'), u: N1, lo: 55, hi: 110, cap: 300 }; mesh.layers.set(third ? 1 : 0); meshes.push(mesh);
+      const l = third ? list.filter(([, o]) => (high ? o.i % 2 === 1 : o.i % 8 === 4)) : list, mesh = new THREE.Mesh(stemGeometry(shape(third ? (high ? 1 : 4) : 0.5), l.map((q) => q[1]), l.map((q) => q[1].id)), mat); mesh.frustumCulled = false; mesh.renderOrder = 101; mesh.userData = { type: 'plant', id: 'stems' }; if (dg && !third) mesh.userData.near = { geo: dg, mat: matOf('N'), u: N1, lo: 55, hi: 110, cap: 300 }; mesh.layers.set(third ? 1 : 0); meshes.push(mesh);
       const gs = l.map((q) => q[0]); grow.push((g) => { let a = 0, b = gs.length; while (a < b) { const m = (a + b) >> 1; gs[m] < g + 0.002 ? (a = m + 1) : (b = m); } mesh.geometry.instanceCount = a; });
     }
   };
   mk('W', shapeW, 0.46, 0.060, 'vec3(.012, .034, .010)', 'vec3(.105, .205, .045)', 'vec3(.165, .225, .050)', '.16'); mk('F', shapeF, 0.74, 0.070, 'vec3(.026, .050, .011)', 'vec3(.190, .235, .050)', 'vec3(.330, .240, .095)', '.36');
-  return { meshes, pts, grow: (g) => grow.forEach((f) => f(g)) };
+  setNodes(all, nW, high); return { meshes, pts, grow: (g) => grow.forEach((f) => f(g)) };
 }
 
 function buildAnubias(ctx) {
@@ -2682,7 +2733,7 @@ export function createScene(canvas, opts = {}) {
     const c = SHADE.cam, H = ctx.H + 2, sx = 0.16, sz = 0.30, X = ctx.hL + 1 + H * sx / 2, Z = ctx.hW + 1 + H * sz / 2; aqSet(26, sx, sz, W.lamp > 0.02 ? 0.86 : 0, H);
     c.projectionMatrix.set(1 / X, sx / X, 0, -H * sx / 2 / X, 0, -sz / Z, -1 / Z, H * sz / 2 / Z, 0, -2 / H, 0, 1, 0, 0, 0, 1); c.projectionMatrixInverse.copy(c.projectionMatrix).invert(); c.matrixWorld.identity(); c.matrixWorldInverse.identity();
     const keep8 = [AQ[32], AQ[33], AQ[34]]; bind(c, 512, 512, -1); aqSet(8, 0, ctx.H + 40, 26); const q = AQ[96 + 3]; AQ[99] = 0; tankG.traverse((o) => { if (o.isMesh) { const on = casts(o); if (on) o.layers.enable(3); else o.layers.disable(3); } }); const mossN = T.moss.mesh.count; T.moss.mesh.count = Math.min(mossN, 700);
-    const ca = renderer.getClearAlpha(); renderer.getClearColor(shCol); renderer.setClearColor(0x000000, 0); const rt = SHADE.next; SHADE.next = SHADE.rt; SHADE.rt = rt; renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, c); renderer.setRenderTarget(null); renderer.properties.get(SHADE.tex).__webglTexture = renderer.properties.get(rt.texture).__webglTexture; renderer.setClearColor(shCol, ca); T.moss.mesh.count = mossN; AQ[99] = q; AQ[32] = keep8[0]; AQ[33] = keep8[1]; AQ[34] = keep8[2]; void shOff;
+    const ca = renderer.getClearAlpha(); renderer.getClearColor(shCol); renderer.setClearColor(0x000000, 0); const rt = SHADE.next; SHADE.next = SHADE.rt; SHADE.rt = rt; if (T.stems) paintNodes(renderer, false); renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, c); renderer.setRenderTarget(null); renderer.properties.get(SHADE.tex).__webglTexture = renderer.properties.get(rt.texture).__webglTexture; renderer.setClearColor(shCol, ca); T.moss.mesh.count = mossN; AQ[99] = q; AQ[32] = keep8[0]; AQ[33] = keep8[1]; AQ[34] = keep8[2]; void shOff;
   }
   const CASTS = new Set(['wood', 'stone', 'cave', 'decor', 'plant', 'leaf', 'filter', 'heater']);
   const casts = (o) => { let u = o, t = null; while (u && u !== tankG) { t ||= u.userData.type; u = u.parent; } return CASTS.has(t) && !(o.material.transparent && !o.material.depthWrite); };
@@ -2705,13 +2756,13 @@ export function createScene(canvas, opts = {}) {
       if (first || (mirT <= 0 && topSeen())) { mirT = moving ? 2 * every : 5 * every; shared.mirT.set(0, Math.max(0.5, W.level), 0, 0, -1, 0, ctx.L, ctx.W); if (shared.mirT.aim(camera.position)) list.push(shared.mirT); }
       if (list.length) {
         const mossN = T.moss.mesh.count, anN = T.anubias.mesh.count; mirFresh++; clearC.setRGB(AQ[12] * 0.03, AQ[13] * 0.04, AQ[14] * 0.045); T.top.grp.visible = blur.back.visible = false; T.moss.mesh.count = Math.ceil(mossN * (high ? 0.6 : 0.3));
-        for (const m of list) { creatureG.visible = m !== shared.mirT; near.mirror(m === shared.mirL ? 0 : m === shared.mirR ? 1 : 2, m.cam); bind(m.cam, m.w && m.lim ? m.w : m.rt.width, m.h && m.lim ? m.h : m.rt.height, 0); renderer.setRenderTarget(m.rt); renderer.setClearColor(clearC, 1); renderer.clear(); renderer.render(scene, m.cam); }
+        for (const m of list) { creatureG.visible = m !== shared.mirT; near.mirror(m === shared.mirL ? 0 : m === shared.mirR ? 1 : 2, m.cam); bind(m.cam, m.w && m.lim ? m.w : m.rt.width, m.h && m.lim ? m.h : m.rt.height, 0); if (T.stems) paintNodes(renderer, true); renderer.setRenderTarget(m.rt); renderer.setClearColor(clearC, 1); renderer.clear(); renderer.render(scene, m.cam); }
         renderer.setRenderTarget(null); T.top.grp.visible = creatureG.visible = blur.back.visible = true; T.moss.mesh.count = mossN; T.anubias.mesh.count = anN;
       }
     }
     if (view !== 'bucket' && view !== 'stir' && view !== 'tray' && (shadeKey !== shKey || (frame % 8 === 0 && W.lamp > 0.05))) { shKey = shadeKey; castShade(); }
     const zb = smooth(1.4, 6, zm.z) * 0.30 * (1 - macro), lensOn = (macro > 0.02 || zb > 0.02 || soft > 0.02) && lensMode >= 0; bind(camera, size.x, size.y, lensOn ? 2 : 1); T.water.surface.renderOrder = camera.position.y < W.level ? 2 : 10; T.water.surface.visible = W.level > 0.3; T.water.shafts.visible = T.water.particles.visible = W.level > 1;
-    vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (!lensOn) { renderer.render(scene, camera); drawVial(); return; }
+    vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (T.stems) { paintNodes(renderer, false); renderer.setRenderTarget(null); } if (!lensOn) { renderer.render(scene, camera); drawVial(); return; }
     if (!lens) lens = new MacroLens(dblur, lensMode); lens.size(size.x, size.y); if (probe) { probe.onBeforeRender(renderer, scene, camera); creatureG.updateMatrixWorld(); }   // creatures read the lens from this call
     renderer.setRenderTarget(lens.hdr); renderer.render(scene, camera); if (soft > 0.02 && soft > macro) lens.finish(renderer, camera, 20, soft * 0.85, 0); else if (zb > 0.02 && macro < 0.5) lens.finish(renderer, camera, zm.focus, zb, lerp(9, 3, zb * 3.3)); else lens.finish(renderer, camera, dist, macro * (foc.ok ? 1 : 0.4), foc.ok ? foc.len * 0.42 : 5); aqSet(11, size.x, size.y, exposure, 1); renderer.render(lens.scene, dblur.cam); vial.u.tBg.value = lens.low.texture; drawVial();
     if (!lensOk) {   // some phones cannot resolve this target and give a black frame: try without MSAA, then without the lens
