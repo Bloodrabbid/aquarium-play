@@ -223,6 +223,8 @@ uniform sampler2D tAqC;
 uniform sampler2D tAqN;
 uniform sampler2D tAqD;
 #define AQ_SCREEN (uAq[11].w > .5 && uAq[11].w < 1.5)
+#define AQ_LENS (uAq[11].w > 1.5)
+#define AQ_FINE (1. + (fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584)))) - .3) * vec3(.0156, .0156, .031))      // the lens keeps 6 bits after the point: a grain of the same size hides the steps
 float aqExpo(vec2 fc){                                    // exposure, vignette around the free part of the frame
   vec2 q = (fc / uAq[11].xy - uAq[18].xy) * vec2(min(1., uAq[11].x / uAq[11].y), 1.);
   return uAq[11].z * (1. - uAq[18].z * smoothstep(.12, .95, length(q)));
@@ -449,12 +451,12 @@ function patchChunks() {
     if ( roughness >= 1. ) return vec4( textureLod( tEnvI, sampleDir, 0. ).rgb, 1. );      // light from all sides: so smooth that a tiny cube holds it
   #endif`);
   C.fog_fragment = '';
-  C.alphahash_fragment += '\n#ifdef USE_FOG\n if (uAq[11].w < -.5) { gl_FragColor = vec4(1. - gl_FragCoord.z, 0., 0., 1.); return; }\n#if defined(AQ_VL) && AQ_VL > 2\n { vec3 D = vVd, S = vVe;\n#if AQ_VL > 3\n { float sh = aqShade(vAqW); vec3 q = aqCaustic(vAqW) * sh; D += vVl * q + vVa * sh; S += vVg * q; }\n#endif\n vec3 c = min(diffuseColor.rgb * D + S, vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqFilmic(max(c, 0.), gl_FragCoord.xy) : c, clamp(diffuseColor.a, 0., 1.)); return; }\n#endif\n#endif\n';   // the lamp's shade picture needs only the outline
+  C.alphahash_fragment += '\n#ifdef USE_FOG\n if (uAq[11].w < -.5) { gl_FragColor = vec4(1. - gl_FragCoord.z, 0., 0., 1.); return; }\n#if defined(AQ_VL) && AQ_VL > 2\n { vec3 D = vVd, S = vVe;\n#if AQ_VL > 3\n { float sh = aqShade(vAqW); vec3 q = aqCaustic(vAqW) * sh; D += vVl * q + vVa * sh; S += vVg * q; }\n#endif\n vec3 c = min(diffuseColor.rgb * D + S, vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqFilmic(max(c, 0.), gl_FragCoord.xy) : AQ_LENS ? c * AQ_FINE : c, clamp(diffuseColor.a, 0., 1.)); return; }\n#endif\n#endif\n';   // the lamp's shade picture needs only the outline
   C.tonemapping_fragment = /* glsl */`
 #ifdef USE_FOG
   gl_FragColor.rgb = aqWater(gl_FragColor.rgb, vAqW);
 #endif
-if (AQ_SCREEN) gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy);
+if (AQ_SCREEN) gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy); else if (AQ_LENS) gl_FragColor.rgb *= AQ_FINE;
 if (!(gl_FragColor.a >= 0. && gl_FragColor.a <= 1.)) gl_FragColor.a = 1.;                              // a needle seen edge-on may have no normal: no white sparks from it
 if (!(dot(gl_FragColor.rgb, vec3(1.)) < 1e4)) gl_FragColor.rgb = diffuseColor.rgb * .3;
 gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(8.));
@@ -563,7 +565,7 @@ function aqShader({ vs, fs, uniforms = {}, ...opt }) {
   });
 }
 const VS_PLAIN = 'void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }';
-const OUT = 'if (AQ_SCREEN) gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy);';
+const OUT = 'if (AQ_SCREEN) gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy); else if (AQ_LENS) gl_FragColor.rgb *= AQ_FINE;';
 
 // ============================================================ 3. soil, stones, wood, cave, dry leaves
 
@@ -1201,7 +1203,7 @@ class Mirror {
 // that is on the screen, so one texel is about one pixel, whatever the angle.
 class PaneMirror {
   constructor(w, h, samples, k = 1) {
-    this.rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthBuffer: true, generateMipmaps: false, samples }); this.rt.scissorTest = true; this.k = k;
+    this.rt = new THREE.WebGLRenderTarget(64, 128, { type: THREE.HalfFloatType, depthBuffer: true, resolveDepthBuffer: false, generateMipmaps: false, samples }); this.k = k; this.big = [w, h]; this.rest = 0;
     this.cam = new THREE.PerspectiveCamera(40, 1, 1, 600); this.cam.layers.set(1); this.mtx = new THREE.Matrix4(); this.lim = new THREE.Vector4(0, 0, 1, 1); this.vp = new THREE.Matrix4(); this.sx = 1;
     this.a = []; this.b = [];
   }
@@ -1223,8 +1225,9 @@ class PaneMirror {
     for (const q of P) { z0 = Math.min(z0, q[0]); z1 = Math.max(z1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); const X = q[2] / q[4], Y = q[3] / q[4]; x0 = Math.min(x0, X); x1 = Math.max(x1, X); v0 = Math.min(v0, Y); v1 = Math.max(v1, Y); den = Math.max(den, 1 / q[4]); }
     const wpx = (x1 - x0) * sw / 2, hpx = Math.max((v1 - v0) * sh / 2, 1); if (wpx < 1.5) return false; this.thin = wpx < sw * 0.07;
     const pz = (z1 - z0) * 0.02 + 0.05, py = (y1 - y0) * 0.02 + 0.05; z0 -= pz; z1 += pz; y0 -= py; y1 += py;
-    const W = this.rt.width, H = this.rt.height, step = (v, m) => Math.min(m, Math.max(48, Math.ceil(v * this.k / 16) * 16)), w = step(wpx * 1.5, W), h = step(hpx * 1.04, H);
-    this.rt.viewport.set(0, 0, w, h); this.rt.scissor.set(0, 0, w, h); this.w = w; this.h = h;
+    const step = (v, m) => Math.min(m, Math.max(48, Math.ceil(v * this.k / 16) * 16)), [mw, mh] = this.big, w = step(wpx * 1.5, mw), h = step(hpx * 1.04, mh);
+    { const a = Math.min(mw, Math.ceil(w / 64) * 64), b = Math.min(mh, Math.ceil(h / 128) * 128), { width: A, height: B } = this.rt; if (w > A || h > B) { this.rt.setSize(Math.max(a, A), Math.max(b, B)); this.rest = 0; } else if (a * b < A * B * 0.6) { if (++this.rest > 40) { this.rt.setSize(a, b); this.rest = 0; } } else this.rest = 0; }      // the picture is only as big as the piece of the pane that is seen: empty corners cost memory traffic too
+    const W = this.rt.width, H = this.rt.height; this.rt.viewport.set(0, 0, w, h); this.w = w; this.h = h;
     const c = this.cam, s = this.sx, near = Math.max(0.3, d * 0.985), q = near / d, r = [-s * (z0 - E.z), -s * (z1 - E.z)], l = Math.min(...r), R = Math.max(...r), b = y0 - E.y, t = y1 - E.y;
     c.position.set(s * 2 * this.hL - E.x, E.y, E.z); c.up.set(0, 1, 0); c.lookAt(c.position.x - s, E.y, E.z); c.near = near; c.updateMatrixWorld();
     c.projectionMatrix.makePerspective(l * q, R * q, t * q, b * q, near, c.far, c.coordinateSystem); c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
@@ -1940,6 +1943,12 @@ class DepthBlur {
 }
 const halfTarget = (depth, samples = 0) => new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, generateMipmaps: false, samples, depthBuffer: depth, depthTexture: depth ? new THREE.DepthTexture(4, 4, THREE.UnsignedIntType) : null });
 
+// the sharp picture of the lens: 4 + 2 bytes a sample where the device can do it (11-bit floats and a short depth), half of the usual
+function lensTarget(renderer, samples) {
+  const gl = renderer.getContext(), can = gl.getExtension('EXT_color_buffer_float') && (!samples || [...(gl.getInternalformatParameter(gl.RENDERBUFFER, gl.R11F_G11F_B10F, gl.SAMPLES) || [])].some((n) => n >= samples)), t = halfTarget(true, samples);
+  if (can) { t.texture.format = THREE.RGBFormat; t.texture.internalFormat = 'R11F_G11F_B10F'; } t.depthTexture.type = THREE.UnsignedShortType; return t;
+}
+
 // the room is drawn small, blurred and used as a backdrop
 class RoomLayer {
   constructor(shared, blur) {
@@ -1951,11 +1960,32 @@ class RoomLayer {
   dispose() { this.a.depthTexture.dispose(); this.a.dispose(); this.b.dispose(); this.back.material.dispose(); }
 }
 
+// A phone's memory is slow: four samples a pixel with depth weigh 32 to 64 bytes and are written out and read back in every frame. What nobody reads
+// again must not leave the chip. Before a smoothed picture is folded down its depth is thrown away, unless the fold itself asks for depth.
+function lean(renderer) { const gl = renderer.getContext(), blit = gl.blitFramebuffer; gl.blitFramebuffer = function (...a) { if (!(a[8] & gl.DEPTH_BUFFER_BIT)) gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]); return blit.apply(gl, a); }; }
+
+// direct views: drawn with smoothing beside the canvas and folded straight into it
+class Screen {
+  constructor(samples) { this.n = samples; this.rt = new THREE.WebGLRenderTarget(4, 4, { samples, depthBuffer: true, resolveDepthBuffer: false, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }); this.ok = null; this.sc = null; }
+  draw(renderer, scene, camera, w, h) {
+    const { rt } = this, gl = renderer.getContext(), st = renderer.state; if (rt.width !== w || rt.height !== h) rt.setSize(w, h); renderer.setRenderTarget(rt);
+    if (this.ok !== false) {
+      if (this.ok === null) while (gl.getError());
+      rt.samples = 0; try { renderer.render(scene, camera); } finally { rt.samples = this.n; }      // three.js would fold it into a texture first
+      st.bindFramebuffer(gl.READ_FRAMEBUFFER, renderer.properties.get(rt).__webglMultisampledFramebuffer); st.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST); st.bindFramebuffer(gl.READ_FRAMEBUFFER, null); renderer.setRenderTarget(null);
+      if (this.ok === null) this.ok = !gl.getError(); if (this.ok) return; renderer.setRenderTarget(rt);
+    }
+    // a browser that does not fold into the canvas: by way of a texture
+    renderer.render(scene, camera); renderer.setRenderTarget(null); if (!this.sc) { this.sc = new THREE.Scene(); const m = new THREE.Mesh(fullTri(), new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: { t: { value: rt.texture } }, vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: 'uniform sampler2D t; void main(){ gl_FragColor = texelFetch(t, ivec2(gl_FragCoord.xy), 0); }' })); m.frustumCulled = false; this.sc.add(m); } renderer.render(this.sc, camera);
+  }
+  dispose() { this.rt.dispose(); if (this.sc) disposeTree(this.sc); }
+}
+
 // macro lens: the tank is drawn once into an HDR target, then a sharp and a blurred copy are mixed by depth in one full-screen pass.
 // The blurred copy is made at under half size: shrink (sparks are averaged away and clamped, alpha = blur radius), then gather a disc.
 class MacroLens {
-  constructor(blur, samples) {
-    this.blur = blur; this.hdr = halfTarget(true, samples); this.pre = halfTarget(false); this.low = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, generateMipmaps: false, depthBuffer: false, count: 3 }); [, this.nearT, this.backT] = this.low.textures;      // a pass costs a phone about a millisecond however small it is, so three pictures are made in one
+  constructor(renderer, blur, samples) {
+    this.blur = blur; this.hdr = lensTarget(renderer, samples); this.pre = halfTarget(false); this.low = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, generateMipmaps: false, depthBuffer: false, count: 3 }); [, this.nearT, this.backT] = this.low.textures;      // a pass costs a phone about a millisecond however small it is, so three pictures are made in one
     const uR = { value: new THREE.Vector4() }, uN = { value: new THREE.Vector4() }, vertexShader = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }', pass = (uniforms, fragmentShader) => new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms, vertexShader, fragmentShader: 'varying vec2 vUv;\n' + fragmentShader });
     this.u = { tC: { value: this.hdr.texture }, tD: { value: this.hdr.depthTexture }, uR, uN }; this.uP = { value: new THREE.Vector2() };
     this.shrink = pass({ ...this.u, uP: this.uP }, `${COC} uniform vec2 uP; void main(){ vec3 s = vec3(0.); float w = 0., cs = 0.; for (int i = 0; i < 16; i++) { vec2 u = vUv + (vec2(float(i % 4), float(i / 4)) - 1.5) * .25 * uP; vec3 q = min(texture2D(tC, u).rgb, 2.6); float c = coc(u), k = (.06 + c) / (1. + 1.2 * dot(q, vec3(.2126, .7152, .0722))); s += q * k; cs += c * k; w += k; } gl_FragColor = vec4(s / w, cs / w); }`);
@@ -2324,7 +2354,7 @@ const DEFAULT_STATE = { land: null,
 export function createScene(canvas, opts = {}) {
   const high = opts.quality !== 'low', calm = !!opts.reducedMotion, seed = opts.seed || 7;
   patchChunks();
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', alpha: false });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, depth: false, powerPreference: 'high-performance', alpha: false }); lean(renderer);      // smoothing is done in Screen and MacroLens: the canvas itself keeps one sample a pixel and no depth
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;  // aqGrade writes display values itself
   renderer.toneMapping = THREE.NoToneMapping; renderer.info.autoReset = false; renderer.sortObjects = true;
   const scene = new THREE.Scene(), roomScene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(34, 1, 2, 900);
@@ -2347,7 +2377,7 @@ export function createScene(canvas, opts = {}) {
   const keep = (m) => { m.userData.shared = true; return m; }, scrData = new Uint8Array(96 * 80), scrTex = dataTex(96, 80, scrData, { repeat: false, mips: false, fmt: THREE.RedFormat }); scrTex.unpackAlignment = 1;
   const shared = { kit: keep(kitMaterial()), rubber: keep(kitMaterial({ side: THREE.DoubleSide })), kitRoom: keep(kitMaterial()), clear: keep(clearMaterial()), hose: keep(clearMaterial('vec3(.70,.86,.84)', 0.16)), dot: makeDotTex(), tRoom: { value: null }, uPx: { value: 1000 }, scrData, scrTex, mirL: new PaneMirror(high ? 512 : 256, high ? 1024 : 512, high ? 4 : 0, high ? 1 : 0.6), mirR: new PaneMirror(high ? 512 : 256, high ? 1024 : 512, high ? 4 : 0, high ? 1 : 0.6), mirT: new Mirror(high ? 512 : 224) };
   shared.drop = keep(aqShader({ transparent: true, vs: 'varying vec3 vN; void main(){ vUv = uv; vec4 q = vec4(position, 1.); vec3 n = normal;\n#ifdef USE_INSTANCING\n q = instanceMatrix * q;\n#endif\n vec4 w = modelMatrix * q; vW = w.xyz; vN = n; gl_Position = projectionMatrix * viewMatrix * w; }', fs: `varying vec3 vN; void main(){ vec3 N = normalize(vN), V = normalize(uAq[8].xyz - vW); float c = max(dot(N, V), 0.); vec3 L = uAq[10].rgb * uAq[1].x * .8 + uAq[17].rgb * .9; vec3 col = L * (vec3(.7, .86, .86) * (.10 + .9 * pow(1. - c, 2.)) + pow(max(dot(N, normalize(vec3(-.3, .8, .5))), 0.), 40.) * 1.6 + smoothstep(.3, 1., -N.y) * .35); gl_FragColor = vec4(col, .35 + .6 * pow(1. - c, 1.5) + .3 * smoothstep(.9, 1., c)); ${OUT} }` }));
-  const dblur = new DepthBlur(), blur = new RoomLayer(shared, dblur); scene.add(blur.back); let lens = null, probe = null, pr = 0, lensMode = high ? 4 : 0, lensOk = false;   // lensMode: MSAA samples of the macro lens, −1 = lens off
+  const dblur = new DepthBlur(), blur = new RoomLayer(shared, dblur); scene.add(blur.back); const direct = new Screen(4); let lens = null, probe = null, pr = 0, lensMode = high ? 4 : 0, lensOk = false;   // lensMode: MSAA samples of the macro lens, −1 = lens off
   const phone = buildPhone(scene); const room = buildRoom(roomScene, shared), chestM = chestMaterial(true); let knobs = null, chest = null, roomInfo = null;
   const bucket = buildBucket(shared); scene.add(bucket.grp);
   const tankG = new THREE.Group(), fxG = new THREE.Group(), creatureG = new THREE.Group(); scene.add(tankG, fxG, creatureG);
@@ -2762,8 +2792,8 @@ export function createScene(canvas, opts = {}) {
     }
     if (view !== 'bucket' && view !== 'stir' && view !== 'tray' && (shadeKey !== shKey || (frame % 8 === 0 && W.lamp > 0.05))) { shKey = shadeKey; castShade(); }
     const zb = smooth(1.4, 6, zm.z) * 0.30 * (1 - macro), lensOn = (macro > 0.02 || zb > 0.02 || soft > 0.02) && lensMode >= 0; bind(camera, size.x, size.y, lensOn ? 2 : 1); T.water.surface.renderOrder = camera.position.y < W.level ? 2 : 10; T.water.surface.visible = W.level > 0.3; T.water.shafts.visible = T.water.particles.visible = W.level > 1;
-    vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (T.stems) { paintNodes(renderer, false); renderer.setRenderTarget(null); } if (!lensOn) { renderer.render(scene, camera); drawVial(); return; }
-    if (!lens) lens = new MacroLens(dblur, lensMode); lens.size(size.x, size.y); if (probe) { probe.onBeforeRender(renderer, scene, camera); creatureG.updateMatrixWorld(); }   // creatures read the lens from this call
+    vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (T.stems) { paintNodes(renderer, false); renderer.setRenderTarget(null); } if (!lensOn) { direct.draw(renderer, scene, camera, size.x, size.y); drawVial(); return; }
+    if (!lens) lens = new MacroLens(renderer, dblur, lensMode); lens.size(size.x, size.y); if (probe) { probe.onBeforeRender(renderer, scene, camera); creatureG.updateMatrixWorld(); }   // creatures read the lens from this call
     renderer.setRenderTarget(lens.hdr); renderer.render(scene, camera); if (soft > 0.02 && soft > macro) lens.finish(renderer, camera, 20, soft * 0.85, 0); else if (zb > 0.02 && macro < 0.5) lens.finish(renderer, camera, zm.focus, zb, lerp(9, 3, zb * 3.3)); else lens.finish(renderer, camera, dist, macro * (foc.ok ? 1 : 0.4), foc.ok ? foc.len * 0.42 : 5); aqSet(11, size.x, size.y, exposure, 1); renderer.render(lens.scene, dblur.cam); vial.u.tBg.value = lens.low.texture; drawVial();
     if (!lensOk) {   // some phones cannot resolve this target and give a black frame: try without MSAA, then without the lens
       const gl = renderer.getContext(), px = new Uint8Array(4); let sum = 0; for (const [a, b] of [[0.5, 0.5], [0.3, 0.6], [0.7, 0.6], [0.4, 0.3], [0.6, 0.35]]) { gl.readPixels(Math.floor(size.x * a), Math.floor(size.y * b), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); sum += px[0] + px[1] + px[2]; }
@@ -2827,7 +2857,7 @@ export function createScene(canvas, opts = {}) {
     if (!same) { const k = Math.min(1, 700 / Math.max(w, h)) * (high ? 1 : 0.7); blur.size(Math.max(2, Math.round(w * k)), Math.max(2, Math.round(h * k))); roomDirty = true; if (view) setCam1(viewSpec(view)); }
     if (view && ctx && frame > 0) draw(0);
   }
-  function dispose() { near.dispose(); life?.dispose(); tray.dispose(); bench.dispose(); fx.clear(); if (creatures) creatures.dispose(); for (const s of [scene, roomScene]) { disposeTree(s); s.clear(); } bucket.dispose(); blur.dispose(); if (lens) lens.dispose(); dblur.dispose(); vial.dispose(); CLEAN.tex.dispose(); env.dispose(); envC.dispose(); for (const k of ['mirL', 'mirR', 'mirT', 'dot', 'scrTex']) shared[k].dispose(); for (const k of ['kit', 'rubber', 'kitRoom', 'clear', 'hose', 'drop']) shared[k].dispose(); LG.tex.dispose(); texNoise.dispose(); texSlope.dispose(); texCaustic.dispose(); renderer.dispose(); }
+  function dispose() { near.dispose(); life?.dispose(); tray.dispose(); bench.dispose(); fx.clear(); if (creatures) creatures.dispose(); for (const s of [scene, roomScene]) { disposeTree(s); s.clear(); } bucket.dispose(); blur.dispose(); if (lens) lens.dispose(); direct.dispose(); dblur.dispose(); vial.dispose(); CLEAN.tex.dispose(); env.dispose(); envC.dispose(); for (const k of ['mirL', 'mirR', 'mirT', 'dot', 'scrTex']) shared[k].dispose(); for (const k of ['kit', 'rubber', 'kitRoom', 'clear', 'hose', 'drop']) shared[k].dispose(); LG.tex.dispose(); texNoise.dispose(); texSlope.dispose(); texCaustic.dispose(); renderer.dispose(); }
 
   return {
     tray, cine, sights, gaze, lens: () => ({ view, ok: foc.ok, id: foc.id, type: foc.type, hidden: foc.cutK > 0.6, len: foc.len }), get land() { return T?.land || null; }, landHit: (cx, cy) => { aimRay(cx, cy); return T?.land?.hit(ray) || null; },
