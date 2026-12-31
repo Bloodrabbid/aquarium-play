@@ -78,7 +78,15 @@ class Geo {
     g.dispose();
     return this;
   }
-  build() {
+  // long: no edge stays longer than this (cm, 0 = as it is). Smooth light is worked out at the corners, so they must not be too far apart. An edge is
+  // always cut in its middle, whichever side asks for it, so no cracks open between neighbours
+  build(long = 4) {
+    if (long) {
+      const { p, n, uv, c, m } = this, L = long * long, mid = new Map(), out = [], todo = this.i, d2 = (a, b) => (p[a * 3] - p[b * 3]) ** 2 + (p[a * 3 + 1] - p[b * 3 + 1]) ** 2 + (p[a * 3 + 2] - p[b * 3 + 2]) ** 2;
+      const half = (a, b) => { const k = a < b ? a * 1e6 + b : b * 1e6 + a; let q = mid.get(k); if (q !== undefined) return q; q = p.length / 3; mid.set(k, q); for (let i = 0; i < 3; i++) { p.push((p[a * 3 + i] + p[b * 3 + i]) / 2); c.push((c[a * 3 + i] + c[b * 3 + i]) / 2); } const x = n[a * 3] + n[b * 3], y = n[a * 3 + 1] + n[b * 3 + 1], z = n[a * 3 + 2] + n[b * 3 + 2], l = Math.hypot(x, y, z) || 1; n.push(x / l, y / l, z / l); for (let i = 0; i < 2; i++) { uv.push((uv[a * 2 + i] + uv[b * 2 + i]) / 2); m.push((m[a * 2 + i] + m[b * 2 + i]) / 2); } return q; };
+      while (todo.length) { const z = todo.pop(), y = todo.pop(), x = todo.pop(), a = d2(x, y), b = d2(y, z), e = d2(z, x), q = Math.max(a, b, e); if (q <= L) { out.push(x, y, z); continue; } const [u, v, w] = q === a ? [x, y, z] : q === b ? [y, z, x] : [z, x, y], h = half(u, v); todo.push(u, h, w, h, v, w); }
+      this.i = out;
+    }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
@@ -297,17 +305,17 @@ vec3 aqAmbient(vec3 n, vec3 p){
   return (a + uAq[9].rgb * (.45 + .55 * up)) * mix(.16, 1., g.g);
 }
 // absorption and scattering along the part of the view ray that lies in the water
-vec3 aqWaterK(vec3 col, vec3 P, float keep){
+void aqWaterTS(vec3 P, out vec3 T, out vec3 S){      // T: what passes, S: what the water adds
   vec3 ro = uAq[8].xyz, v = P - ro; float tm = length(v); vec3 rd = v / tm, inv = 1. / (rd + vec3(1.3e-5));
   vec3 a = (vec3(-uAq[0].x - .04, -.04, -uAq[0].y - .04) - ro) * inv, b = (vec3(uAq[0].x + .04, uAq[0].z, uAq[0].y + .04) - ro) * inv;
   vec3 mn = min(a, b), mx = max(a, b);
   float t0 = max(max(mn.x, mn.y), max(mn.z, 0.)), t1 = min(min(mx.x, mx.y), min(mx.z, tm)), d = t1 - t0;
-  if (d <= .01) return col;
-  float st = d / 3.; vec3 T = vec3(1.), S = vec3(0.);
+  T = vec3(1.); S = vec3(0.); if (d <= .01) return;
+  float st = d / 3.;
   if (uAq[3].w < 1e-5 && uAq[2].w <= .006) {             // clear water is the same everywhere: what a step takes away is found once
     vec3 ext = uAq[2].rgb + uAq[2].w, tr = exp(-ext * st), k = uAq[3].rgb * (uAq[2].w / ext) * (1. - tr), A = uAq[10].rgb * uAq[1].x;
     for (int i = 0; i < 3; i++) { vec3 p = ro + rd * (t0 + st * (float(i) + .5)); S += T * k * (A * aqLampAt(p) + uAq[4].rgb + aqSunBeam(p) * .35); T *= tr; }
-    return col * T + S * keep;
+    return;
   }
   for (int i = 0; i < 3; i++) {
     vec3 p = ro + rd * (t0 + st * (float(i) + .5));
@@ -317,8 +325,8 @@ vec3 aqWaterK(vec3 col, vec3 P, float keep){
     vec3 ext = uAq[2].rgb + dens, tr = exp(-ext * st);
     S += T * uAq[3].rgb * L * (dens / ext) * (1. - tr); T *= tr;
   }
-  return col * T + S * keep;
 }
+vec3 aqWaterK(vec3 col, vec3 P, float keep){ vec3 T, S; aqWaterTS(P, T, S); return col * T + S * keep; }
 vec3 aqWater(vec3 col, vec3 P){ return aqWaterK(col, P, 1.); }
 `;
 const AQ_REST = /* glsl */`
@@ -348,7 +356,7 @@ const VL_IO = 'varying vec4 vLa, vLb, vLt; varying vec3 vLs;';
 const VL_VERT = VL_IO + '\n#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + /* glsl */`
 #ifdef AQ_NODE
 void aqVertexLight(vec3 p){
-  if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } vec4 a = node(6), b = node(7), c = node(8); if (uAq[11].w < .5) { a.rgb = aqWaterK(vec3(1.), p, 0.); b.rgb = aqWaterK(vec3(0.), p, 1.); } vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
+  if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } vec4 a = node(6), b = node(7), c = node(8); if (uAq[11].w < .5) { vec3 T, S; aqWaterTS(p, T, S); a.rgb = T; b.rgb = S; } vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
 #if AQ_VL == 2 || AQ_VL == 3
 #if AQ_VL == 3
   if (vLa.x > .01) { vec4 e = node(10); vec2 q = min(abs(nQ), 1.3); vLb = vec4(aqCaustic(p), clamp(c.w + q.x * ((nQ.x > 0. ? e.x : e.y) - c.w) + q.y * ((nQ.y > 0. ? e.z : e.w) - c.w), 0., 1.)); }
@@ -364,7 +372,7 @@ void aqVertexLight(vec3 p){
 #if AQ_VL == 2 || AQ_VL == 3
   if (vLa.x > .01) vLb = vec4(aqCaustic(p), aqShade(p));
 #endif
-  vec3 b = aqSunBeam(p); vLs = aqWaterK(vec3(0.), p, 1.); vLt = vec4(aqWaterK(vec3(1.), p, 0.), uAq[14].w < .01 ? 0. : dot(b, vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4));
+  vec3 b = aqSunBeam(p); vec3 T; aqWaterTS(p, T, vLs); vLt = vec4(T, uAq[14].w < .01 ? 0. : dot(b, vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4));
 }
 #endif
 `;
@@ -372,11 +380,16 @@ void aqVertexLight(vec3 p){
 // known kind. three.js spends about 650 instructions of a graphics chip on it, this spends half. Light that depends on caustics and shade
 // (lamp L, its shine G, sky A) is kept apart, so these two may be found for every point while the rest comes from the corners.
 const FULL_FN = /* glsl */`
-float aqGgx(vec3 L, vec3 V, vec3 N, float a, float nl, float nv, float F0){ vec3 H = normalize(L + V); float nh = clamp(dot(N, H), 0., 1.), vh = clamp(dot(V, H), 0., 1.), a2 = a * a, d = nh * nh * (a2 - 1.) + 1.;
+#ifdef AQ_METAL
+#define F_ vec3
+#else
+#define F_ float
+#endif
+F_ aqGgx(vec3 L, vec3 V, vec3 N, float a, float nl, float nv, F_ F0){ vec3 H = normalize(L + V); float nh = clamp(dot(N, H), 0., 1.), vh = clamp(dot(V, H), 0., 1.), a2 = a * a, d = nh * nh * (a2 - 1.) + 1.;
   float f = exp2((-5.55473 * vh - 6.98316) * vh); return .5 / max(nl * sqrt(a2 + (1. - a2) * nv * nv) + nv * sqrt(a2 + (1. - a2) * nl * nl), 1e-6) * .31830989 * a2 / (d * d) * (F0 * (1. - f) + f); }
 // g: open space, la: falloff of the lamp, sun: beam from the window. D, L, A are multiplied by the colour of the surface, S and G are added
-void aqFull(vec3 p, vec3 N, vec3 V, float ro, float in_, vec2 g, float la, vec3 sun, out vec3 D, out vec3 S, out vec3 L, out vec3 G, out vec3 A){
-  float wet = 1. - smoothstep(uAq[0].z - .05, uAq[0].z + .1, p.y), nv = clamp(dot(N, V), 0., 1.), a = ro * ro, F0 = .04 * mix(1., uAq[1].w, in_ * wet); vec3 Nw = (vec4(N, 0.) * viewMatrix).xyz;
+void aqFull(vec3 p, vec3 N, vec3 V, float ro, F_ F0, float in_, vec2 g, float la, vec3 sun, out vec3 D, out vec3 S, out vec3 L, out vec3 G, out vec3 A){
+  float wet = 1. - smoothstep(uAq[0].z - .05, uAq[0].z + .1, p.y), nv = clamp(dot(N, V), 0., 1.), a = ro * ro; F0 *= mix(1., uAq[1].w, in_ * wet); vec3 Nw = (vec4(N, 0.) * viewMatrix).xyz;
   L = directionalLights[0].color * uAq[10].rgb * (uAq[1].x * mix(.10 * exp(-.045 * length(p.xz * vec2(.7, 1.))), la * mix(g.x, 1., uAq[26].z * .45), in_) * (in_ > .5 ? 1.75 : 1.));
   vec3 c1 = directionalLights[1].color * mix(1., .12 * g.y, in_) + sun * in_ * 3.; float n0 = clamp(dot(N, directionalLights[0].direction), 0., 1.), n1 = clamp(dot(N, directionalLights[1].direction), 0., 1.);
   L *= n0; c1 *= n1; G = L * aqGgx(directionalLights[0].direction, V, N, a, n0, nv, F0); S = c1 * aqGgx(directionalLights[1].direction, V, N, a, n1, nv, F0); L *= .31830989;
@@ -386,22 +399,24 @@ void aqFull(vec3 p, vec3 N, vec3 V, float ro, float in_, vec2 g, float la, vec3 
   float mp = ro >= .8 ? 3. - ro * 5. : ro >= .4 ? 5. - ro * 7.5 : ro >= .305 ? (.4 - ro) / .095 + 2. : (.305 - ro) / .095 + 3.;
   vec3 ra = (ro >= 1. ? textureLod(tEnvI, envMapRotation * R, 0.).rgb : textureLod(tEnvC, envMapRotation * R, 4. - mp).rgb) * (envMapIntensity * mix(1., mix(.25, 1., g.y), in_));
   vec4 q = ro * vec4(-1., -.0275, -.572, .022) + vec4(1., .0425, 1.04, -.04); float a4 = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * a4 + q.zw;
-  float ss = F0 * ab.x + ab.y, Em = 1. - ab.x - ab.y, Fa = F0 + (1. - F0) * .047619, ms = ss * Fa / (1. - Em * Fa) * Em; S += ra * ss + ibl * ms; D += ibl * (1. - ss - ms);
+  float Em = 1. - ab.x - ab.y; F_ ss = F0 * ab.x + ab.y, Fa = F0 + (1. - F0) * .047619, ms = ss * Fa / (1. - Em * Fa) * Em; S += ra * ss + ibl * ms; D += ibl * (1. - ss - ms);
 }
 `;
 // AQ_VL 3: all of it is found at the corners, a point is left with its colour, the outline and the film curve. For things of a few points across,
 // where the light has no room to change inside a triangle. AQ_VL 4: caustics and shade stay with the point: for leaves large enough to show them.
+const LIGHT_U = `struct DirectionalLight { vec3 direction; vec3 color; }; uniform DirectionalLight directionalLights[2];
+struct HemisphereLight { vec3 direction; vec3 skyColor; vec3 groundColor; }; uniform HemisphereLight hemisphereLights[1];
+uniform vec3 ambientLightColor;
+`;
 const VL_FULL = /* glsl */`
 varying vec3 vVd, vVe;
 #if AQ_VL > 3
 varying vec3 vVl, vVa, vVg;
 #endif
-struct DirectionalLight { vec3 direction; vec3 color; }; uniform DirectionalLight directionalLights[2];
-struct HemisphereLight { vec3 direction; vec3 skyColor; vec3 groundColor; }; uniform HemisphereLight hemisphereLights[1];
-uniform vec3 ambientLightColor; uniform float envMapIntensity, roughness; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;
+` + LIGHT_U + `uniform float envMapIntensity, roughness; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;
 ` + FULL_FN + /* glsl */`
 void aqVertexFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){                      // C: colour known at the corner, E: light let through, as a share of the lamp
-  vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; if (!(dot(N, N) > .5)) N = V; vec3 D, S, L, G, A; aqFull(p, N, V, max(roughness, .0525), vLa.x, vLa.yz, vLa.w, aqSunBeam(p), D, S, L, G, A);
+  vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; if (!(dot(N, N) > .5)) N = V; vec3 D, S, L, G, A; aqFull(p, N, V, max(roughness, .0525), .04, vLa.x, vLa.yz, vLa.w, aqSunBeam(p), D, S, L, G, A);
   D += uAq[10].rgb * (uAq[1].x * vLa.w * vLa.y * E); float x = 1.; if (AQ_SCREEN) x = aqExpo((clip.xy / max(clip.w, 1e-3) * .5 + .5) * uAq[11].xy); vec3 T = vLt.rgb * x; C *= T;
 #if AQ_VL > 3
   vVl = C * L; vVa = C * A; vVg = G * T; if (vLa.x <= .5) { vVd += vVl; vVl = vec3(0.); vVe += vVg; vVg = vec3(0.); }
@@ -410,6 +425,21 @@ void aqVertexFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){          
 #endif
   vVd += C * D; vVe += S * T + vLs * x;
 }
+#ifdef AQ_NLIT
+void aqNodeFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){      // the same light, found once for the whole whorl
+  vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; vec4 a = node(13), b = node(14), c = node(15), d = node(16); vec3 D = a.rgb, L = vec3(a.a, b.rg), A = vec3(b.ba, c.r), S = c.gba, G = d.rgb;
+  float x = 1.; if (AQ_SCREEN) x = aqExpo((clip.xy / max(clip.w, 1e-3) * .5 + .5) * uAq[11].xy); vec3 T = vLt.rgb * x; C *= T;
+#if AQ_VL > 3
+  // leaves of all slopes: the lamp by its angle, light from all sides between a flat leaf and one on edge
+  if (!(dot(N, N) > .5)) N = V; vec3 l = directionalLights[0].direction, u = viewMatrix[1].xyz; float nl = clamp(dot(N, l), 0., 1.), nv = clamp(dot(N, V), 0., 1.), up = max(dot(N, u), -.3); vec2 k = unpackHalf2x16(texelFetch(tNode, ivec2(nP.x, nP.y + uNh * 9), 0).w); L *= nl / max(dot(u, l), .1);
+  D = D * mix(k.y, 1., up) + (directionalLights[1].color * mix(1., .12 * vLa.z, vLa.x) + aqSunBeam(p) * vLa.x * 3.) * (clamp(dot(N, directionalLights[1].direction), 0., 1.) * .31830989) + uAq[10].rgb * (uAq[1].x * vLa.w * vLa.y * E);
+  G = L * (3.14159265 * aqGgx(l, V, N, .36, nl, nv, .04 * mix(1., uAq[1].w, vLa.x))); vVl = C * L; vVa = C * A * mix(k.x, 1., up); vVg = G * T; if (vLa.x <= .5) { vVd += vVl; vVl = vec3(0.); vVe += vVg; vVg = vec3(0.); }
+#else
+  D += uAq[10].rgb * (uAq[1].x * vLa.w * vLa.y * E) + L * vLb.rgb * vLb.w + A * vLb.w; S += G * vLb.rgb * vLb.w;
+#endif
+  vVd += C * D; vVe += S * T + vLs * x;
+}
+#endif
 `;
 const VL_FRAG = (() => { const cut = (n) => { const a = AQ_LIGHT.indexOf(n), b = AQ_LIGHT.indexOf('\n}\n', a) + 3; return AQ_LIGHT.slice(a, b); }, line = (n) => { const a = AQ_LIGHT.indexOf(n); return AQ_LIGHT.slice(a, AQ_LIGHT.indexOf('\n', a) + 1); }; return VL_IO + /* glsl */`
 #if AQ_VL > 2
@@ -419,7 +449,10 @@ varying vec3 vVd, vVe;
 varying vec3 vVl, vVa, vVg;
 #endif
 #define AQ_NOISE dot(gl_FragCoord.xy, vec2(.06711056, .00583715))
+#ifdef AQ_SHARP
+` + cut('float aqInside(') + `#else
 float aqInside(vec3 p){ return vLa.x; }
+#endif
 float aqLampAt(vec3 p){ return vLa.w; }
 vec2 aqGrid(vec3 p){ return vLa.yz; }
 vec3 aqSunBeam(vec3 p){ return uAq[14].rgb * vLt.w; }
@@ -493,7 +526,12 @@ gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(8.));
 #if AQ_FAST > 1
   { vec3 d = max(abs(dFdx(nonPerturbedNormal)), abs(dFdy(nonPerturbedNormal))); ro = min(max(ro, .0525) + max(max(d.x, d.y), d.z), 1.); }
 #endif
-  aqFull(vAqW, normal, normalize(vViewPosition), ro, in_, aqGrid(vAqW), aqLampAt(vAqW), aqSunBeam(vAqW), D, S, L, G, A);
+#ifdef AQ_METAL
+  vec3 F0 = mix(vec3(.04), diffuseColor.rgb, metalnessFactor); diffuseColor.rgb *= 1. - metalnessFactor;
+#else
+  const float F0 = .04;
+#endif
+  aqFull(vAqW, normal, normalize(vViewPosition), ro, F0, in_, aqGrid(vAqW), aqLampAt(vAqW), aqSunBeam(vAqW), D, S, L, G, A);
   vec3 c = aqWater(diffuseColor.rgb * (D + L * q + A * sh) + S + G * q + totalEmissiveRadiance, vAqW); if (!(c.r + c.g + c.b < 1e4)) c = diffuseColor.rgb * .3; c = min(max(c, 0.), vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqGrade(c, gl_FragCoord.xy) : c, clamp(diffuseColor.a, 0., 1.)); return; }
 #endif
 ` + C.lights_physical_fragment;
@@ -551,7 +589,7 @@ const GROW_V = 'vec3 aqGrow(vec3 c, vec3 p){ float g = uAq[8].w * vLa.x * (1. - 
 // one material for everything made of plastic, metal, painted things: colour and roughness come from vertices
 function kitMaterial(extra = {}) {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, ...extra });
-  return patch(m, 'kit', { vl: 0,                          // long boxes and tubes: corners are too far apart
+  m.defines = { ...m.defines, AQ_METAL: '' }; m.defines.AQ_SHARP = ''; return patch(m, 'kit', { vl: 1, fast: 2,                          // long boxes and tubes are cut to pieces of 4 cm in Geo.build; the edge of the water is found for every point
     vp: 'attribute vec2 aRM; varying vec2 vRM;', vb: 'vRM = aRM;', fp: 'varying vec2 vRM;',
     fr: 'roughnessFactor = vRM.x;', fn: 'metalnessFactor = vRM.y;',
   });
@@ -959,34 +997,40 @@ const STEM_VP = (needles) => (needles ? '#define NEEDLES\n' : '') + '#define AQ_
 // 128 nodes in a row, NODE_K rows of numbers for every row of nodes. Whole-number format: it is allowed everywhere and keeps floats to the last bit.
 // Two such pictures take turns: a frame reads the one painted in the frame before. If corners had to wait for points of the same frame, the chip could
 // not work on both at once and would stand idle (that cost more than all the arithmetic saved). A stem that lags 1/60 s behind is not seen.
-const NODE_K = 13;
-const NODES = { data: null, rt: null, two: null, mat: null, scene: null, cam: null, u: { tNode: { value: null }, tStem: { value: null }, uNh: { value: 1 } } };
+const NODE_K = 17;
+const NODES = { data: null, rt: null, two: null, mat: null, scene: null, cam: null, u: { tNode: { value: null }, tStem: { value: null }, uNh: { value: 1 } }, lit: { directionalLights: { value: [0, 1].map(() => ({ direction: new THREE.Vector3(0, 1, 0), color: new THREE.Color(0, 0, 0) })) }, hemisphereLights: { value: [{ direction: new THREE.Vector3(0, 1, 0), skyColor: new THREE.Color(), groundColor: new THREE.Color() }] }, ambientLightColor: { value: new THREE.Color(0, 0, 0) }, envMapIntensity: { value: 1 }, envMapRotation: { value: new THREE.Matrix3() } } };
 const NODE_V = `attribute float aId; uniform highp usampler2D tNode; uniform highp sampler2D tStem; uniform int uNh; ivec2 nP; vec2 nQ = vec2(0.);
 vec4 node(int k){ return uintBitsToFloat(texelFetch(tNode, ivec2(nP.x, nP.y + uNh * k), 0)); }\n`;
 // numbers: 0 middle, size of the leaves; 1, 2 lower and upper end of the piece of stalk, half width; 3, 4 its direction there, height above the node;
 // 5 youth, stiffness if something pushes, ends' youth; 6 light passed by water, inside; 7 light scattered by water, openness; 8 lamp, open to the lamp,
-// sun, shade; 9 middle at rest; 10 shade on four sides of the whorl; 11, 12 ends of the longer pieces that mirrors use
+// sun, shade; 9 middle at rest, share of light from all sides that a sideways leaf gets; 10 shade on four sides of the whorl; 11, 12 ends of the
+// longer pieces that mirrors use; 13 to 16 the whole light of an upright leaf (D, L, A, S, G of aqFull)
 function buildNodeMat(high) {
-  return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, uPu: PUSH.u.uPu, tStem: NODES.u.tStem, uNh: NODES.u.uNh, uW: { value: 0 }, uHalf: { value: high ? 1 : 4 } },
+  return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, uPu: PUSH.u.uPu, tStem: NODES.u.tStem, uNh: NODES.u.uNh, uW: { value: 0 }, uHalf: { value: high ? 1 : 4 }, ...NODES.lit, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } },
     vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
-    fragmentShader: 'layout(location = 0) out highp uvec4 oN; uniform int uNh; uniform float uW, uHalf; uniform highp sampler2D tStem;\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + 'vec4 aS0, aS1, aS2;\n' + PLANT_V + PART_V + PUSH_V(high) + STEM_FN + /* glsl */`
+    fragmentShader: 'layout(location = 0) out highp uvec4 oN; uniform int uNh; uniform float uW, uHalf; uniform highp sampler2D tStem;\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + 'vec4 aS0, aS1, aS2;\n' + PLANT_V + PART_V + PUSH_V(high) + STEM_FN + LIGHT_U + 'uniform float envMapIntensity; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;\n#define viewMatrix mat4(1.)\n' + FULL_FN + /* glsl */`
 vec3 end_(float s, float fx){ vec3 p = stemSway(stemRest(s), s); return p + aqPush(p, 1.) * fx; }
 void main(){
   ivec2 q = ivec2(gl_FragCoord.xy); int k = q.y / uNh, id = (q.y - k * uNh) * 128 + q.x; ivec2 t = ivec2(q.x * 3, q.y - k * uNh); aS0 = texelFetch(tStem, t, 0); aS1 = texelFetch(tStem, t + ivec2(1, 0), 0); aS2 = texelFetch(tStem, t + ivec2(2, 0), 0);
   bool W = float(id) < uW; float STP = W ? NODE_STEPS.x : NODE_STEPS.y, THICK = W ? NODE_STEPS.z : NODE_STEPS.w, h = k > 10 ? uHalf : .5;
   float sg = uAq[12].y, sH = aS0.w * (.10 + .84 * sg), sN = aS1.x, sTip = sH - sN, sOn = step(0., sTip) * step(aS2.w, .42 + .62 * sg) * step(.004, sg), keepS = sOn > 0. ? stemOut(sH) : 0.; vec4 o = vec4(0.);
   if (sOn > 0.) {
-    if (k > 0 && k < 5 || k > 10) {
+    if (k > 0 && k < 5 || k == 11 || k == 12) {
       float up = k == 1 || k == 3 || k == 11 ? -1. : 1., s = min((floor(sN / STP + .5) + up * (h + .07)) * STP, sH), c = 1. - smoothstep(0., 3.2, sH - s);
       o = k == 3 || k == 4 ? vec4(stemRest(s + .25) - stemRest(max(s - .25, 0.)), s - sN) : vec4(end_(s, smoothstep(.3, 5., s)), THICK * mix(1.12, .50, smoothstep(0., 1., c)) * mix(1.12, .92, clamp(s / 20., 0., 1.)) * keepS);
     } else {
       vec3 st = stemSway(stemRest(sN), sN); float sC = 1. - smoothstep(0., 3.2, sTip), fx = smoothstep(.3, 5., sN), sLf = step(aS1.z, .18 + uAq[13].x * 1.25 + (1. - smoothstep(0., 6., sTip)) * .5), sL = aS2.z * mix(1., .42, sC) * (.82 + .3 * min(sg, 1.2)) * sLf * keepS;
-      if (k == 0) o = vec4(st, sL * aqPart(st)); else if (k == 9) o = vec4(stemRest(sN), 0.); else if (k == 10) { float R = sL * .75; if (W && uAq[11].w > -.5) o = vec4(aqShade(st + vec3(R, R * .15, 0.)), aqShade(st + vec3(-R, R * .15, 0.)), aqShade(st + vec3(0., R * .15, R)), aqShade(st + vec3(0., R * .15, -R))); }
+      if (k == 0) o = vec4(st, sL * aqPart(st)); else if (k == 9) o = vec4(stemRest(sN), 0.);
+      else if (k > 12) { if (uAq[11].w > -.5) { vec3 N = vec3(0., 1., 0.), D, S, L, G, A, sun = W ? aqSunBeam(st) : vec3(0.); float in_ = aqInside(st); vec2 g = aqGrid(st); float la = aqLampAt(st); aqFull(st, N, normalize(uAq[8].xyz - st), .6, .04, in_, g, la, sun, D, S, L, G, A); if (!W) D -= directionalLights[1].color * mix(1., .12 * g.y, in_) * max(directionalLights[1].direction.y, 0.) * .31830989; o = k == 13 ? vec4(D, L.r) : k == 14 ? vec4(L.gb, A.rg) : k == 15 ? vec4(A.b, S) : vec4(G, 0.); } } else if (k == 10) { float R = sL * .75; if (W && uAq[11].w > -.5) o = vec4(aqShade(st + vec3(R, R * .15, 0.)), aqShade(st + vec3(-R, R * .15, 0.)), aqShade(st + vec3(0., R * .15, R)), aqShade(st + vec3(0., R * .15, -R))); }
       else if (k == 5) { float near = 0.; for (int i = 0; i < PUN; i++) { vec4 u = uPu[i]; if (u.w <= 0.) break; vec3 d = st - u.xyz; if (d.y > 0.) d.y *= .42; if (length(d) < u.w * 2.3 + aS2.z * 1.65 + .4) { near = 1.; break; } }
         float s0 = min((floor(sN / STP + .5) - h - .07) * STP, sH), s1 = min((floor(sN / STP + .5) + h + .07) * STP, sH); o = vec4(sC, near * fx, 1. - smoothstep(0., 3.2, sH - s0), 1. - smoothstep(0., 3.2, sH - s1)); }
       else if (uAq[11].w > -.5) { vec3 p = st; float in_ = aqInside(p); if (k == 6) o = vec4(aqWaterK(vec3(1.), p, 0.), in_); else if (k == 7) o = vec4(aqWaterK(vec3(0.), p, 1.), aqGrid(p).y); else o = vec4(aqLampAt(p), aqGrid(p).x, uAq[14].w < .01 ? 0. : dot(aqSunBeam(p), vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4), in_ > .5 ? aqShade(p) : 1.); }
     } }
-  oN = floatBitsToUint(o); }`.replace(/NODE_STEPS/g, 'vec4(.46, .74, .060, .070)') });
+  oN = floatBitsToUint(o);
+  if (k == 9 && sOn > 0. && uAq[11].w > -.5) {      // light from all sides on a leaf that stands on edge, against that on a flat one
+    vec3 st = o.xyz, w = vec3(.3, .6, .1); vec2 g = aqGrid(st); float in_ = aqInside(st); vec3 la = uAq[10].rgb * (uAq[1].x * aqLampAt(st) * mix(.35, 1., g.x)), a0 = la * mix(uAq[19].rgb, vec3(.305, .320, .305), .5) + uAq[9].rgb * .725, a1 = la * vec3(.305, .320, .305) + uAq[9].rgb, e = vec3(0.); float m = mix(.16, 1., g.y) * in_, q = envMapIntensity * mix(1., .12 * g.y, in_);
+    e = textureLod(tEnvI, vec3(1., 0., 0.), 0.).rgb + textureLod(tEnvI, vec3(-1., 0., 0.), 0.).rgb + textureLod(tEnvI, vec3(0., 0., 1.), 0.).rgb + textureLod(tEnvI, vec3(0., 0., -1.), 0.).rgb;
+    float d0 = dot((hemisphereLights[0].skyColor + hemisphereLights[0].groundColor) * .1592 + a0 * m * .26 + e * .25 * q, w), d1 = dot(hemisphereLights[0].skyColor * .3183 + a1 * m * .26 + textureLod(tEnvI, vec3(0., 1., 0.), 0.).rgb * q, w); oN.w = packHalf2x16(vec2(dot(a0, w) / max(dot(a1, w), 1e-6), d0 / max(d1, 1e-6))); } }`.replace(/NODE_STEPS/g, 'vec4(.46, .74, .060, .070)') });
 }
 // all nodes of the tank, three texels each
 function setNodes(list, nW, high) {
@@ -1000,12 +1044,15 @@ function paintNodes(renderer, now) {
   const { two } = NODES; if (!two) return; const a = renderer.autoClear; two.reverse(); renderer.autoClear = false; renderer.setRenderTarget(two[0]); renderer.render(NODES.scene, NODES.cam); renderer.autoClear = a; NODES.u.tNode.value = two[now || NODES.cut ? 0 : 1].texture; NODES.cut = false;
 }
 const STEM_VB = /* glsl */`
+#ifndef AQ_NLIT
 bool isStalk = aU.x < -2.;
 if (isStalk) {
   bool up = position.y > 0., lng = abs(position.y) > .8; vec4 e = node(lng ? (up ? 12 : 11) : up ? 2 : 1), f = node(up ? 4 : 3); if (lng) f.xyz = node(12).xyz - node(11).xyz; f.xyz = normalize(cross(f.xyz, uAq[8].xyz - e.xyz) + vec3(1e-4, 0., 0.));
   float c = up ? n5.w : n5.z; transformed = e.xyz + f.xyz * position.x * e.w;
   vS = vec4(aT, fract(nD.w * 7.3), c, clamp((nS.x + f.w) / 20., 0., 1.)); vSu = vec2(-3., f.w); vSt = vec4(f.xyz, position.x);
-} else {
+} else
+#endif
+{
   vec3 st = n0.xyz; float sL = n0.w, sC = n5.x;
 #ifdef NEARM
   vec3 q = position + aO * vNm;
@@ -1029,7 +1076,8 @@ vSk = nD.w;
 function stemGeometry(base, nodes, ids) {
   const g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', base.p); g.setAttribute('normal', base.n); g.setAttribute('aT', base.t); g.setAttribute('aU', base.u); if (base.i) g.setIndex(base.i);
   const n = nodes.length, a = instAttr(n, 4), b = instAttr(n, 4), c = instAttr(n, 4); nodes.forEach((o, i) => { a.setXYZW(i, ...o.a); b.setXYZW(i, ...o.b); c.setXYZW(i, ...o.c); });
-  g.setAttribute('aS0', a); g.setAttribute('aS1', b); g.setAttribute('aS2', c); const d = instAttr(n, 1); ids.forEach((q, i) => d.setX(i, q)); g.setAttribute('aId', d); g.userData.only = ['aId']; g.instanceCount = n; g.boundingSphere = new THREE.Sphere(V3(), 1e4); return g;
+  g.setAttribute('aS0', a); g.setAttribute('aS1', b); g.setAttribute('aS2', c); const d = instAttr(n, 1); ids.forEach((q, i) => d.setX(i, q)); g.setAttribute('aId', d); g.userData.only = ['aId']; g.addGroup(0, 12, 0); g.addGroup(12, base.i.length - 12, 1);      // the stalk has light of its own, leaves share that of their whorl
+  g.instanceCount = n; g.boundingSphere = new THREE.Sphere(V3(), 1e4); return g;
 }
 const triBuf = () => { const p = [], n = [], t = [], u = []; return { p, n, t, tri(a, b, c, ta, tb, tc, nn = [0, 1, 0], uv = [-1, 0, -1, 0, -1, 0]) { p.push(...a, ...b, ...c); t.push(ta, tb, tc); u.push(...uv); n.push(...nn, ...nn, ...nn); }, done() {      // equal corners are stored and worked out once
   const P = [], N = [], T = [], U = [], I = [], m = new Map(); for (let i = 0; i < t.length; i++) { const v = [p[i * 3], p[i * 3 + 1], p[i * 3 + 2], n[i * 3], n[i * 3 + 1], n[i * 3 + 2], t[i], u[i * 2], u[i * 2 + 1]], k = v.map((x) => Math.fround(x)).join(); let j = m.get(k); if (j === undefined) { m.set(k, j = T.length); P.push(v[0], v[1], v[2]); N.push(v[3], v[4], v[5]); T.push(v[6]); U.push(v[7], v[8]); } I.push(j); }
@@ -1070,9 +1118,9 @@ function buildStems(ctx) {
   // nodes are sorted by the growth at which they appear, so only the visible part of the list is drawn
   const need = (o) => Math.max((o.b[0] / o.a[3] - 0.10) / 0.84, (o.c[3] - 0.42) / 0.62), meshes = [], grow = [], all = []; let nW = 0;
   const mk = (key, shape, step, thick, deep, tip, tip2, trans) => {
-    const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, matOf = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.6, side: THREE.DoubleSide, alphaToCoverage: high && key === 'F' }), 'stem' + key + near + high, { vl: near ? (key === 'W' ? 2 : 1) : key === 'W' ? 3 : 4,
+    const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, matOf = (near, leaf = '') => patch(new THREE.MeshStandardMaterial({ roughness: 0.6, side: THREE.DoubleSide, alphaToCoverage: high && key === 'F', ...(leaf ? { defines: { STANDARD: '', AQ_NLIT: '' } } : {}) }), 'stem' + key + near + leaf + high, { vl: near ? (key === 'W' ? 2 : 1) : key === 'W' ? 3 : 4,
       vk: `{ vec3 C = aqGrow(aqLeaf(${deep}, mix(${tip}, ${tip2}, smoothstep(.35, 1., fract(vSk * 13.7))), clamp(vS.x * .42 + vS.z * .62 + vS.w * .12 - .05, 0., 1.), vS.y), vAqW), N = normalize(vNormal), V = normalize(vViewPosition); float E = ${trans};
-        if (vSu.x < -2.) { float x = clamp(vSt.w, -.98, .98); N = normalize(normalize((viewMatrix * vec4(vSt.xyz, 0.)).xyz) * x + V * sqrt(1. - x * x) + (viewMatrix * vec4(0., .55, 0., 0.)).xyz); E *= .45 + .75 * (1. - vSt.w * vSt.w); } aqVertexFull(vAqW, N, V, C, E, gl_Position); }`,
+        if (vSu.x < -2.) { float x = clamp(vSt.w, -.98, .98); N = normalize(normalize((viewMatrix * vec4(vSt.xyz, 0.)).xyz) * x + V * sqrt(1. - x * x) + (viewMatrix * vec4(0., .55, 0., 0.)).xyz); E *= .45 + .75 * (1. - vSt.w * vSt.w); }${leaf ? ' aqNodeFull' : ' aqVertexFull'}(vAqW, N, V, C, E, gl_Position); }`,
       vp: PUSH_V(high) + STEM_VP(key === 'W') + (near ? '' : PLANT_F) + (near ? '#define NEARM\n' + NEAR_V + 'attribute vec3 aO; attribute vec3 aK;' + (key === 'F' ? 'attribute vec3 aM;' : '') : ''), uniforms: near ? { ...PUSH.u, ...NODES.u, ...N1 } : { ...PUSH.u, ...NODES.u }, vt: UPN(key === 'W' ? '.6' : '.38'), vb: STEM_VB, fp: (near ? 'varying float vNm;' : '') + 'varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;' + (near && key === 'F' ? 'vec3 lfG;' : '') + PLANT_F,
       vn: 'nP = ivec2(int(aId + .5) & 127, int(aId + .5) >> 7); vec4 nS = texelFetch(tStem, ivec2(nP.x * 3 + 1, nP.y), 0), nD = texelFetch(tStem, ivec2(nP.x * 3 + 2, nP.y), 0), n0 = node(0), n5 = node(5); float ncr = cos(nS.y), nsr = sin(nS.y);\n' + (near ? 'vNm = nearM(node(9).xyz);' + (key === 'F' ? ' objectNormal = normalize(mix(objectNormal, aM, vNm));' : '') : '') + 'objectNormal = vec3(objectNormal.x * ncr - objectNormal.z * nsr, objectNormal.y, objectNormal.x * nsr + objectNormal.z * ncr);',
       fc: (near ? `{ float sk = fract(vSk * 13.7); diffuseColor.rgb = aqLeaf(${deep}, mix(${tip}, ${tip2}, smoothstep(.35, 1., sk)), clamp(vS.x * .42 + vS.z * .62 + vS.w * .12 - .05, 0., 1.), vS.y); }` : 'diffuseColor.rgb = vec3(1.);') + `
@@ -1085,10 +1133,10 @@ function buildStems(ctx) {
           vec2 sl = (texture2D(tAqD, vSu * vec2(.9, .5) + vS.y * 5.).xy - .502) * float(textureSize(tAqD, 0).x) * .333 * .5 * vec2(.9, .5); lfG = aqUvSlope(vAqW, vSu, vec2(d1 * 7. + d2 * 28., d1 * -.9 - d2 * 6. + d3) + sl) * (.020 * vNm); lfG *= min(1., 1.2 / (length(lfG) + 1e-6)); diffuseColor.rgb *= 1. + vNm * ((cl - .5) * .34 + v2 * .05); if (!gl_FrontFacing) diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 1.06, 1.15) + .006, vNm);` : ''} }` : '') + (near ? GROW_FC : ''), fn: 'if (vSu.x < -2.) { float x = clamp(vSt.w, -.98, .98); vec3 sd = (viewMatrix * vec4(vSt.xyz, 0.)).xyz; normal = normalize(normalize(sd) * x + normalize(vViewPosition) * sqrt(1. - x * x) + (viewMatrix * vec4(0., .55, 0., 0.)).xyz); } else ' + (near && key === 'W' ? '{ float x = clamp(vSt.w, -.96, .96); vec3 sd = normalize((viewMatrix * vec4(vSt.xyz, 0.)).xyz), cy = normalize(sd * x + normalize(vViewPosition) * sqrt(1. - x * x)); normal = normalize(mix(normalize(vNormal), cy, .62 * vNm)); }' : near ? '{ normal = aqTilt(normalize(vNormal), lfG, 1.); }' : 'normal = normalize(vNormal);'),
       fe: `totalEmissiveRadiance += diffuseColor.rgb * uAq[10].rgb * uAq[1].x * aqLampAt(vAqW) * aqGrid(vAqW).r * (vSu.x < -2. ? ${trans} * (.45 + .75 * (1. - vSt.w * vSt.w)) : ${trans});`,
     });
-    const mat = matOf(''), det = high ? key === 'W' ? whorlNear(makeRng, ctx.seed + 9, 13, 0.5) : pairNear(3, 0.5) : null; let dg = null; if (det) { dg = new THREE.BufferGeometry(); for (const [k, v] of [['position', det.p], ['normal', det.n], ['aT', det.t], ['aU', det.u], ['aO', det.o], ['aK', det.k], ...(det.m ? [['aM', det.m]] : [])]) dg.setAttribute(k, v); dg.setIndex(det.idx); }
+    const mat = matOf(''), leafMat = matOf('', 'L'), det = high ? key === 'W' ? whorlNear(makeRng, ctx.seed + 9, 13, 0.5) : pairNear(3, 0.5) : null; let dg = null; if (det) { dg = new THREE.BufferGeometry(); for (const [k, v] of [['position', det.p], ['normal', det.n], ['aT', det.t], ['aU', det.u], ['aO', det.o], ['aK', det.k], ...(det.m ? [['aM', det.m]] : [])]) dg.setAttribute(k, v); dg.setIndex(det.idx); }
     const list = nodes[key].map((o) => [need(o), o]).sort((p, q) => p[0] - q[0]); for (const q of list) { q[1].id = all.length; all.push(q[1]); } if (key === 'W') nW = all.length;
     for (const third of [false, true]) {                    // the thinner copy is seen only by the mirrors
-      const l = third ? list.filter(([, o]) => (high ? o.i % 2 === 1 : o.i % 8 === 4)) : list, mesh = new THREE.Mesh(stemGeometry(shape(third ? (high ? 1 : 4) : 0.5), l.map((q) => q[1]), l.map((q) => q[1].id)), mat); mesh.frustumCulled = false; mesh.renderOrder = 101; mesh.userData = { type: 'plant', id: 'stems' }; if (dg && !third) mesh.userData.near = { geo: dg, mat: matOf('N'), u: N1, lo: 55, hi: 110, cap: 300 }; mesh.layers.set(third ? 1 : 0); meshes.push(mesh);
+      const l = third ? list.filter(([, o]) => (high ? o.i % 2 === 1 : o.i % 8 === 4)) : list, mesh = new THREE.Mesh(stemGeometry(shape(third ? (high ? 1 : 4) : 0.5), l.map((q) => q[1]), l.map((q) => q[1].id)), [mat, leafMat]); mesh.frustumCulled = false; mesh.renderOrder = 101; mesh.userData = { type: 'plant', id: 'stems' }; if (dg && !third) mesh.userData.near = { geo: dg, mat: matOf('N'), u: N1, lo: 55, hi: 110, cap: 300 }; mesh.layers.set(third ? 1 : 0); meshes.push(mesh);
       const gs = l.map((q) => q[0]); grow.push((g) => { let a = 0, b = gs.length; while (a < b) { const m = (a + b) >> 1; gs[m] < g + 0.002 ? (a = m + 1) : (b = m); } mesh.geometry.instanceCount = a; });
     }
   };
@@ -1787,11 +1835,11 @@ function chestMaterial(fade) {                              // fade: the sharp c
     float a = 1.; ${fade ? 'if (n.y > .5) a = smoothstep(uChest.w + .5, -uAq[0].y - .2, p.z);' : ''} gl_FragColor = vec4(col, a); ${OUT} }`, fade ? { transparent: true } : {});
 }
 
-function chestGeometry(x0, x1, z0, z1, fy) {
+function chestGeometry(x0, x1, z0, z1, fy, long = 0) {
   const G = new Geo(), w = x1 - x0, d = z1 - z0, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, y1 = -GT - 0.6, h = Math.min(52, y1 - fy - 14);
   G.add(rbox(w, 2.2, d, 0.35, 3), 0xffffff, 0.5, 0, at(cx, y1 - 1.1, cz)); G.add(rbox(w - 1.6, h - 2, d - 1.6, 0.3, 2), 0xffffff, 0.5, 0, at(cx, y1 - 1.1 - h / 2, cz));
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) G.add(cyl(2.1, 1.2, y1 - h - fy, 14), 0xffffff, 0.5, 0, at(cx + sx * (w / 2 - 6), (y1 - h + fy) / 2, cz + sz * (d / 2 - 5)));
-  return G.build();
+  return G.build(long);
 }
 
 // a plain phone leaning on the front glass while the size is being chosen: everyone knows how big it is
@@ -1838,7 +1886,7 @@ function buildRoom(roomScene, shared) {
     const G = new Geo(), white = 0xd9d6cf; G.add(rbox(500, 7, 1.6, 0.4), white, 0.55, 0, at(0, fy + 3.5, zw + 0.8));
     const kn = name === 'printer' ? 0.5 : 0.5; for (const s of [-1, 1]) for (const y of [-13, -36]) if (y - 4 > fy + 10) G.add(new THREE.SphereGeometry(1.0, 16, 10), 0xa9824c, 0.32, 0.9, at(lerp(x0, x1, 0.5 + s * 0.25), y, zf + 0.7));
     if (name === 'chest') { shelfParts(G, zw, Math.max(30, ctx.hL + 12)); wallParts(G, zw, Math.min(-37, -ctx.hL - 15)); cornerParts(G, zw, fy, x1 + 27); lampAt(x1 + 56, zw + 17, fy, zw); } if (ctx.land && name !== 'printer') careParts(G, ctx, zw); if (name === 'window') windowParts(G, zw); if (name === 'radiator') radiatorParts(G, x1 + 3, zw, fy); if (name === 'printer') printerParts(G, ctx.hL + 27, zw + 21, -1.1);
-    place.add(new THREE.Mesh(G.build(), trim));
+    place.add(new THREE.Mesh(G.build(0), trim));
     if (name === 'window') { outMat = outsideMaterial(shared); const o = new THREE.Mesh(new THREE.PlaneGeometry(80, 95), outMat); o.position.set(-25, 51.5, zw - 10.5); place.add(o); }
     return { x0, x1, zf, zw, fy };
   };
@@ -2342,7 +2390,7 @@ function buildEffects(api) {                                // api: ctx(), group
   const WET = new Set(['pour', 'siphon', 'scrape', 'release', 'net', 'feed', 'drip', 'splash']);
   return { makeStream: stream, makeMagnet: (c) => { const G = new Geo(); G.add(rbox(3.6, 5.2, 1.5, 0.6, 3), 0x17191c, 0.45, 0, at(0, 0, c.hW + GT + 0.85)); G.add(rbox(2.4, 3.4, 0.5, 0.24, 2), 0x35383d, 0.35, 0, at(0, 0, c.hW + GT + 1.7)); G.add(rbox(3.2, 4.8, 1.0, 0.4, 3), 0x101214, 0.8, 0, at(0, 0, c.hW - 0.6)); return new THREE.Mesh(G.build(), shared.kit); }, run: (name, p) => { if (!Object.hasOwn(fx, name)) return Promise.resolve(); if (!WET.has(name)) return Promise.resolve(fx[name](p || {})); const free = api.work(); return Promise.resolve(fx[name](p || {})).finally(free); }, tick, busy: () => jobs.length > 0, clear() { for (const j of jobs.splice(0)) { j.end && j.end(); j.res(); } for (const k in props) { disposeTree(props[k]); group.remove(props[k]); delete props[k]; } } };
 }
-function disposeTree(o) { o.traverse((m) => { if (m.geometry) m.geometry.dispose(); const mt = m.material; if (mt && !mt.userData.shared) mt.dispose(); if (m.isInstancedMesh) m.dispose(); }); }
+function disposeTree(o) { o.traverse((m) => { if (m.geometry) m.geometry.dispose(); for (const mt of [].concat(m.material || [])) if (!mt.userData.shared) mt.dispose(); if (m.isInstancedMesh) m.dispose(); }); }
 
 // ============================================================ 10. scene
 
@@ -2738,7 +2786,7 @@ export function createScene(canvas, opts = {}) {
   }
   const step = (dt) => { time += dt; tray.tick(dt); bench.tick(dt); fx.tick(dt); settle(dt); world(dt); };   // moves the world without drawing (tests)
   shared.mirL.cam.layers.enable(PANE); shared.mirR.cam.layers.enable(PANE + 1); shared.mirT.cam.layers.enable(TOP);
-  const nodeEye = new THREE.Vector4(), size = new THREE.Vector2(), clearC = new THREE.Color(), near = createNear(); let mirI = 0, mirFresh = 0, mirT = 0, mirEvery = high ? 1 : 2, mirMs = 16, mirCalm = 0;
+  const nodeEye = new THREE.Vector4(), lookAt0 = new THREE.Vector3(), size = new THREE.Vector2(), clearC = new THREE.Color(), near = createNear(); let mirI = 0, mirFresh = 0, mirT = 0, mirEvery = high ? 1 : 2, mirMs = 16, mirCalm = 0;
   const critters = createCritters(makeRng, { patch, aqShader: (o) => aqShader({ ...o, vs: PLANT_V + o.vs }), OUT, high }); scene.add(critters.grp); let digT = 1;
   function beardAt() { // where black brush algae sit: old anubias leaves, the pipe of the filter, tops of the wood
     const r = makeRng(seed + 311), out = [], add = (p, n, s, g, k) => { if (p.y < W.level - 0.6) out.push({ p: p.clone(), n: n.clone().add(V3((r() - 0.5) * 0.8, (r() - 0.5) * 0.6, (r() - 0.5) * 0.8)).normalize(), s: s * (0.7 + 0.6 * r()), a: r() * TAU, g, k }); };
@@ -2781,7 +2829,9 @@ export function createScene(canvas, opts = {}) {
     if (T.soil?.userData.macro && foc.q) T.soil.userData.macro(foc.q.x, foc.q.z, macro > 0.3 && foc.ln < 9); W.lampZ = damp(W.lampZ, view === 'surface' ? -ctx.hW * 0.66 : 0, dt > 0.09 ? 40 : 7, dt); T.top.lamp.position.z = W.lampZ; T.top.lamp.rotation.z = shakeA > 0.01 ? Math.sin(time * 9) * 0.012 * shakeA : 0; life?.show(); renderer.getDrawingBufferSize(size); shared.uPx.value = size.y / Math.tan(camera.fov * PI / 360) / 2 * camera.zoom; scene.updateMatrixWorld(); scene.matrixWorldAutoUpdate = false; { let q = AQ[102] > 0 ? 8 : 0; const a = PUSH.now; for (let i = 3; i < a.length && a[i] > 0; i += 4) if (a[i] > q) q = a[i]; near.run(T, ctx, camera, W.level, q, creatureG.children.find((o) => o.name === 'cat'), shared.uPx.value, macro > 0.3 ? dist : zm.z > 2 ? zm.focus : 0, macro > 0.3 ? (foc.ok ? foc.len * 0.42 : 5) + 3 : 11); } renderer.info.reset();
     // corners read the shade and the stems of the frame before, see NODES
     if (SHADE.fresh) turnShade();
-    if (T.stems && S.plants.stems > 0.005 && tankG.visible) { const c = camera.position, jump = !nodeEye.w || (c.x - nodeEye.x) ** 2 + (c.y - nodeEye.y) ** 2 + (c.z - nodeEye.z) ** 2 > 4 || dt > 0.09; bind(camera, size.x, size.y, 1); paintNodes(renderer, jump); nodeEye.set(c.x, c.y, c.z, 1); } else nodeEye.w = 0;
+    if (T.stems && S.plants.stems > 0.005 && tankG.visible) { const c = camera.position, jump = !nodeEye.w || (c.x - nodeEye.x) ** 2 + (c.y - nodeEye.y) ** 2 + (c.z - nodeEye.z) ** 2 > 4 || dt > 0.09; bind(camera, size.x, size.y, 1);
+      { const { directionalLights: { value: D }, hemisphereLights: { value: [Q] }, envMapIntensity: q } = NODES.lit; [lampL, sunL].forEach((l, i) => { D[i].direction.setFromMatrixPosition(l.matrixWorld).sub(lookAt0.setFromMatrixPosition(l.target.matrixWorld)).normalize(); D[i].color.copy(l.color).multiplyScalar(l.visible ? l.intensity : 0); }); Q.direction.setFromMatrixPosition(hemi.matrixWorld).normalize(); Q.skyColor.copy(hemi.color).multiplyScalar(hemi.intensity); Q.groundColor.copy(hemi.groundColor).multiplyScalar(hemi.intensity); q.value = scene.environmentIntensity; }
+      paintNodes(renderer, jump); nodeEye.set(c.x, c.y, c.z, 1); } else nodeEye.w = 0;
     // room backdrop, only when needed
     const moved = keepPos.distanceToSquared(camera.position) > 0.0009 || Math.abs(keepQ.dot(camera.quaternion)) < 0.9999999 || keepF !== camKey();
     let drewRoom = false; if (roomDirty || (moved && (macro < 0.5 || frame % 6 === 0))) { drewRoom = true; bind(camera, blur.a.width, blur.a.height, 0); blur.run(renderer, roomScene, camera, dist); keepPos.copy(camera.position); keepQ.copy(camera.quaternion); keepF = camKey(); roomDirty = false; }
