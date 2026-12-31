@@ -348,7 +348,7 @@ const VL_IO = 'varying vec4 vLa, vLb, vLt; varying vec3 vLs;';
 const VL_VERT = VL_IO + '\n#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + /* glsl */`
 #ifdef AQ_NODE
 void aqVertexLight(vec3 p){
-  if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } vec4 a = node(6), b = node(7), c = node(8); vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
+  if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } vec4 a = node(6), b = node(7), c = node(8); if (uAq[11].w < .5) { a.rgb = aqWaterK(vec3(1.), p, 0.); b.rgb = aqWaterK(vec3(0.), p, 1.); } vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
 #if AQ_VL == 2 || AQ_VL == 3
 #if AQ_VL == 3
   if (vLa.x > .01) { vec4 e = node(10); vec2 q = min(abs(nQ), 1.3); vLb = vec4(aqCaustic(p), clamp(c.w + q.x * ((nQ.x > 0. ? e.x : e.y) - c.w) + q.y * ((nQ.y > 0. ? e.z : e.w) - c.w), 0., 1.)); }
@@ -957,25 +957,28 @@ const STEM_VP = (needles) => (needles ? '#define NEEDLES\n' : '') + '#define AQ_
 // A whorl of needles has 84 corners, and all of them need the same bent stem, the same push of a passing shrimp, the same water in front. So that is
 // found once: before the scene is drawn, a picture is painted in which every point is one node of one stem. Each corner then only looks it up.
 // 128 nodes in a row, NODE_K rows of numbers for every row of nodes. Whole-number format: it is allowed everywhere and keeps floats to the last bit.
-const NODE_K = 11;
-const NODES = { data: null, rt: null, mat: null, scene: null, cam: null, u: { tNode: { value: null }, tStem: { value: null }, uNh: { value: 1 } } };
+// Two such pictures take turns: a frame reads the one painted in the frame before. If corners had to wait for points of the same frame, the chip could
+// not work on both at once and would stand idle (that cost more than all the arithmetic saved). A stem that lags 1/60 s behind is not seen.
+const NODE_K = 13;
+const NODES = { data: null, rt: null, two: null, mat: null, scene: null, cam: null, u: { tNode: { value: null }, tStem: { value: null }, uNh: { value: 1 } } };
 const NODE_V = `attribute float aId; uniform highp usampler2D tNode; uniform highp sampler2D tStem; uniform int uNh; ivec2 nP; vec2 nQ = vec2(0.);
 vec4 node(int k){ return uintBitsToFloat(texelFetch(tNode, ivec2(nP.x, nP.y + uNh * k), 0)); }\n`;
-// numbers: 0 middle, size of the leaves; 1, 2 lower and upper end of the piece of stalk, half width; 3, 4 which way the stalk faces, height above the node;
-// 5 youth, stiffness if something pushes, ends' youth; 6 light passed by water, inside; 7 light scattered by water, openness; 8 lamp, open to the lamp, sun, shade; 9 middle at rest; 10 shade on four sides of the whorl
+// numbers: 0 middle, size of the leaves; 1, 2 lower and upper end of the piece of stalk, half width; 3, 4 its direction there, height above the node;
+// 5 youth, stiffness if something pushes, ends' youth; 6 light passed by water, inside; 7 light scattered by water, openness; 8 lamp, open to the lamp,
+// sun, shade; 9 middle at rest; 10 shade on four sides of the whorl; 11, 12 ends of the longer pieces that mirrors use
 function buildNodeMat(high) {
-  return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, uPu: PUSH.u.uPu, tStem: NODES.u.tStem, uNh: NODES.u.uNh, uW: { value: 0 }, uHalf: { value: new THREE.Vector2() } },
+  return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, uPu: PUSH.u.uPu, tStem: NODES.u.tStem, uNh: NODES.u.uNh, uW: { value: 0 }, uHalf: { value: high ? 1 : 4 } },
     vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
-    fragmentShader: 'layout(location = 0) out highp uvec4 oN; uniform int uNh; uniform float uW; uniform vec2 uHalf; uniform highp sampler2D tStem;\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + 'vec4 aS0, aS1, aS2;\n' + PLANT_V + PART_V + PUSH_V(high) + STEM_FN + /* glsl */`
-vec3 end_(float s, float fx, out vec3 side){ vec3 p = stemSway(stemRest(s), s); p += aqPush(p, 1.) * fx; vec3 T = stemRest(s + .25) - stemRest(max(s - .25, 0.)); side = normalize(cross(T, uAq[8].xyz - p) + vec3(1e-4, 0., 0.)); return p; }
+    fragmentShader: 'layout(location = 0) out highp uvec4 oN; uniform int uNh; uniform float uW, uHalf; uniform highp sampler2D tStem;\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + 'vec4 aS0, aS1, aS2;\n' + PLANT_V + PART_V + PUSH_V(high) + STEM_FN + /* glsl */`
+vec3 end_(float s, float fx){ vec3 p = stemSway(stemRest(s), s); return p + aqPush(p, 1.) * fx; }
 void main(){
   ivec2 q = ivec2(gl_FragCoord.xy); int k = q.y / uNh, id = (q.y - k * uNh) * 128 + q.x; ivec2 t = ivec2(q.x * 3, q.y - k * uNh); aS0 = texelFetch(tStem, t, 0); aS1 = texelFetch(tStem, t + ivec2(1, 0), 0); aS2 = texelFetch(tStem, t + ivec2(2, 0), 0);
-  bool W = float(id) < uW; float STP = W ? NODE_STEPS.x : NODE_STEPS.y, THICK = W ? NODE_STEPS.z : NODE_STEPS.w, h = W ? uHalf.x : uHalf.y;
+  bool W = float(id) < uW; float STP = W ? NODE_STEPS.x : NODE_STEPS.y, THICK = W ? NODE_STEPS.z : NODE_STEPS.w, h = k > 10 ? uHalf : .5;
   float sg = uAq[12].y, sH = aS0.w * (.10 + .84 * sg), sN = aS1.x, sTip = sH - sN, sOn = step(0., sTip) * step(aS2.w, .42 + .62 * sg) * step(.004, sg), keepS = sOn > 0. ? stemOut(sH) : 0.; vec4 o = vec4(0.);
   if (sOn > 0.) {
-    if (k > 0 && k < 5) {
-      float up = k == 1 || k == 3 ? -1. : 1., s = min((floor(sN / STP + .5) + up * (h + .07)) * STP, sH), c = 1. - smoothstep(0., 3.2, sH - s); vec3 side, p = end_(s, smoothstep(.3, 5., s), side);
-      o = k < 3 ? vec4(p, THICK * mix(1.12, .50, smoothstep(0., 1., c)) * mix(1.12, .92, clamp(s / 20., 0., 1.)) * keepS) : vec4(side, s - sN);
+    if (k > 0 && k < 5 || k > 10) {
+      float up = k == 1 || k == 3 || k == 11 ? -1. : 1., s = min((floor(sN / STP + .5) + up * (h + .07)) * STP, sH), c = 1. - smoothstep(0., 3.2, sH - s);
+      o = k == 3 || k == 4 ? vec4(stemRest(s + .25) - stemRest(max(s - .25, 0.)), s - sN) : vec4(end_(s, smoothstep(.3, 5., s)), THICK * mix(1.12, .50, smoothstep(0., 1., c)) * mix(1.12, .92, clamp(s / 20., 0., 1.)) * keepS);
     } else {
       vec3 st = stemSway(stemRest(sN), sN); float sC = 1. - smoothstep(0., 3.2, sTip), fx = smoothstep(.3, 5., sN), sLf = step(aS1.z, .18 + uAq[13].x * 1.25 + (1. - smoothstep(0., 6., sTip)) * .5), sL = aS2.z * mix(1., .42, sC) * (.82 + .3 * min(sg, 1.2)) * sLf * keepS;
       if (k == 0) o = vec4(st, sL * aqPart(st)); else if (k == 9) o = vec4(stemRest(sN), 0.); else if (k == 10) { float R = sL * .75; if (W && uAq[11].w > -.5) o = vec4(aqShade(st + vec3(R, R * .15, 0.)), aqShade(st + vec3(-R, R * .15, 0.)), aqShade(st + vec3(0., R * .15, R)), aqShade(st + vec3(0., R * .15, -R))); }
@@ -990,16 +993,17 @@ function setNodes(list, nW, high) {
   const rows = Math.max(1, Math.ceil(list.length / 128)), D = new Float32Array(128 * 3 * rows * 4); list.forEach((o, i) => { const q = (i >> 7) * 384 * 4 + (i & 127) * 12; D.set(o.a, q); D.set(o.b, q + 4); D.set(o.c, q + 8); });
   NODES.data?.dispose(); const t = NODES.data = new THREE.DataTexture(D, 384, rows, THREE.RGBAFormat, THREE.FloatType); t.needsUpdate = true; NODES.u.tStem.value = t; NODES.u.uNh.value = rows; NODES.high = high;
   if (!NODES.mat || NODES.matHigh !== high) { NODES.mat?.dispose(); NODES.mat = buildNodeMat(high); NODES.matHigh = high; NODES.scene = new THREE.Scene(); const m = new THREE.Mesh(fullTri(), NODES.mat); m.frustumCulled = false; NODES.scene.add(m); NODES.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1); }
-  NODES.mat.uniforms.uW.value = nW; const H = rows * NODE_K; if (!NODES.rt || NODES.rt.height !== H) { NODES.rt?.dispose(); NODES.rt = new THREE.WebGLRenderTarget(128, H, { format: THREE.RGBAIntegerFormat, type: THREE.UnsignedIntType, internalFormat: 'RGBA32UI', minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, depthBuffer: false }); } NODES.u.tNode.value = NODES.rt.texture;
+  NODES.mat.uniforms.uW.value = nW; const H = rows * NODE_K; if (!NODES.two || NODES.two[0].height !== H) { for (const q of NODES.two || []) q.dispose(); NODES.two = [0, 1].map(() => new THREE.WebGLRenderTarget(128, H, { format: THREE.RGBAIntegerFormat, type: THREE.UnsignedIntType, internalFormat: 'RGBA32UI', minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, depthBuffer: false })); } NODES.cut = true;
 }
-// before every picture of the scene: from where it is looked at and what is lit differs. mirror: the thin copies with long pieces of stalk
-function paintNodes(renderer, mirror) {
-  if (!NODES.rt) return; const h = mirror ? (NODES.high ? 1 : 4) : 0.5, a = renderer.autoClear; NODES.mat.uniforms.uHalf.value.set(h, h); renderer.autoClear = false; renderer.setRenderTarget(NODES.rt); renderer.render(NODES.scene, NODES.cam); renderer.autoClear = a;
+// at the start of a frame. now: the picture has jumped and the old numbers are of no use
+function paintNodes(renderer, now) {
+  const { two } = NODES; if (!two) return; const a = renderer.autoClear; two.reverse(); renderer.autoClear = false; renderer.setRenderTarget(two[0]); renderer.render(NODES.scene, NODES.cam); renderer.autoClear = a; NODES.u.tNode.value = two[now || NODES.cut ? 0 : 1].texture; NODES.cut = false;
 }
 const STEM_VB = /* glsl */`
 bool isStalk = aU.x < -2.;
 if (isStalk) {
-  bool up = position.y > 0.; vec4 e = node(up ? 2 : 1), f = node(up ? 4 : 3); float c = up ? n5.w : n5.z; transformed = e.xyz + f.xyz * position.x * e.w;
+  bool up = position.y > 0., lng = abs(position.y) > .8; vec4 e = node(lng ? (up ? 12 : 11) : up ? 2 : 1), f = node(up ? 4 : 3); if (lng) f.xyz = node(12).xyz - node(11).xyz; f.xyz = normalize(cross(f.xyz, uAq[8].xyz - e.xyz) + vec3(1e-4, 0., 0.));
+  float c = up ? n5.w : n5.z; transformed = e.xyz + f.xyz * position.x * e.w;
   vS = vec4(aT, fract(nD.w * 7.3), c, clamp((nS.x + f.w) / 20., 0., 1.)); vSu = vec2(-3., f.w); vSt = vec4(f.xyz, position.x);
 } else {
   vec3 st = n0.xyz; float sL = n0.w, sC = n5.x;
@@ -2734,7 +2738,7 @@ export function createScene(canvas, opts = {}) {
   }
   const step = (dt) => { time += dt; tray.tick(dt); bench.tick(dt); fx.tick(dt); settle(dt); world(dt); };   // moves the world without drawing (tests)
   shared.mirL.cam.layers.enable(PANE); shared.mirR.cam.layers.enable(PANE + 1); shared.mirT.cam.layers.enable(TOP);
-  const size = new THREE.Vector2(), clearC = new THREE.Color(), near = createNear(); let mirI = 0, mirFresh = 0, mirT = 0, mirEvery = high ? 1 : 2, mirMs = 16, mirCalm = 0;
+  const nodeEye = new THREE.Vector4(), size = new THREE.Vector2(), clearC = new THREE.Color(), near = createNear(); let mirI = 0, mirFresh = 0, mirT = 0, mirEvery = high ? 1 : 2, mirMs = 16, mirCalm = 0;
   const critters = createCritters(makeRng, { patch, aqShader: (o) => aqShader({ ...o, vs: PLANT_V + o.vs }), OUT, high }); scene.add(critters.grp); let digT = 1;
   function beardAt() { // where black brush algae sit: old anubias leaves, the pipe of the filter, tops of the wood
     const r = makeRng(seed + 311), out = [], add = (p, n, s, g, k) => { if (p.y < W.level - 0.6) out.push({ p: p.clone(), n: n.clone().add(V3((r() - 0.5) * 0.8, (r() - 0.5) * 0.6, (r() - 0.5) * 0.8)).normalize(), s: s * (0.7 + 0.6 * r()), a: r() * TAU, g, k }); };
@@ -2759,11 +2763,12 @@ export function createScene(canvas, opts = {}) {
   TXL.fresh = () => { roomDirty = true; };
   let shKey = null; const shOff = [];
   const shCol = new THREE.Color();
+  function turnShade() { SHADE.fresh = false; const rt = SHADE.next; SHADE.next = SHADE.rt; SHADE.rt = rt; renderer.properties.get(SHADE.tex).__webglTexture = renderer.properties.get(rt.texture).__webglTexture; }
   function castShade() {                                    // the lamp's view of the tank: one small depth picture
     const c = SHADE.cam, H = ctx.H + 2, sx = 0.16, sz = 0.30, X = ctx.hL + 1 + H * sx / 2, Z = ctx.hW + 1 + H * sz / 2; aqSet(26, sx, sz, W.lamp > 0.02 ? 0.86 : 0, H);
     c.projectionMatrix.set(1 / X, sx / X, 0, -H * sx / 2 / X, 0, -sz / Z, -1 / Z, H * sz / 2 / Z, 0, -2 / H, 0, 1, 0, 0, 0, 1); c.projectionMatrixInverse.copy(c.projectionMatrix).invert(); c.matrixWorld.identity(); c.matrixWorldInverse.identity();
     const keep8 = [AQ[32], AQ[33], AQ[34]]; bind(c, 512, 512, -1); aqSet(8, 0, ctx.H + 40, 26); const q = AQ[96 + 3]; AQ[99] = 0; tankG.traverse((o) => { if (o.isMesh) { const on = casts(o); if (on) o.layers.enable(3); else o.layers.disable(3); } }); const mossN = T.moss.mesh.count; T.moss.mesh.count = Math.min(mossN, 700);
-    const ca = renderer.getClearAlpha(); renderer.getClearColor(shCol); renderer.setClearColor(0x000000, 0); const rt = SHADE.next; SHADE.next = SHADE.rt; SHADE.rt = rt; if (T.stems) paintNodes(renderer, false); renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, c); renderer.setRenderTarget(null); renderer.properties.get(SHADE.tex).__webglTexture = renderer.properties.get(rt.texture).__webglTexture; renderer.setClearColor(shCol, ca); T.moss.mesh.count = mossN; AQ[99] = q; AQ[32] = keep8[0]; AQ[33] = keep8[1]; AQ[34] = keep8[2]; void shOff;
+    const ca = renderer.getClearAlpha(); renderer.getClearColor(shCol); renderer.setClearColor(0x000000, 0); const rt = SHADE.next; renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, c); renderer.setRenderTarget(null); SHADE.fresh = true; if (!renderer.properties.get(SHADE.tex).__webglTexture) turnShade(); renderer.setClearColor(shCol, ca); T.moss.mesh.count = mossN; AQ[99] = q; AQ[32] = keep8[0]; AQ[33] = keep8[1]; AQ[34] = keep8[2]; void shOff;
   }
   const CASTS = new Set(['wood', 'stone', 'cave', 'decor', 'plant', 'leaf', 'filter', 'heater']);
   const casts = (o) => { let u = o, t = null; while (u && u !== tankG) { t ||= u.userData.type; u = u.parent; } return CASTS.has(t) && !(o.material.transparent && !o.material.depthWrite); };
@@ -2774,6 +2779,9 @@ export function createScene(canvas, opts = {}) {
   function draw(dt) { const dist = placeCamera(dt); try { passes(dt, dist); } finally { scene.matrixWorldAutoUpdate = true; } }
   function passes(dt, dist) {
     if (T.soil?.userData.macro && foc.q) T.soil.userData.macro(foc.q.x, foc.q.z, macro > 0.3 && foc.ln < 9); W.lampZ = damp(W.lampZ, view === 'surface' ? -ctx.hW * 0.66 : 0, dt > 0.09 ? 40 : 7, dt); T.top.lamp.position.z = W.lampZ; T.top.lamp.rotation.z = shakeA > 0.01 ? Math.sin(time * 9) * 0.012 * shakeA : 0; life?.show(); renderer.getDrawingBufferSize(size); shared.uPx.value = size.y / Math.tan(camera.fov * PI / 360) / 2 * camera.zoom; scene.updateMatrixWorld(); scene.matrixWorldAutoUpdate = false; { let q = AQ[102] > 0 ? 8 : 0; const a = PUSH.now; for (let i = 3; i < a.length && a[i] > 0; i += 4) if (a[i] > q) q = a[i]; near.run(T, ctx, camera, W.level, q, creatureG.children.find((o) => o.name === 'cat'), shared.uPx.value, macro > 0.3 ? dist : zm.z > 2 ? zm.focus : 0, macro > 0.3 ? (foc.ok ? foc.len * 0.42 : 5) + 3 : 11); } renderer.info.reset();
+    // corners read the shade and the stems of the frame before, see NODES
+    if (SHADE.fresh) turnShade();
+    if (T.stems && S.plants.stems > 0.005 && tankG.visible) { const c = camera.position, jump = !nodeEye.w || (c.x - nodeEye.x) ** 2 + (c.y - nodeEye.y) ** 2 + (c.z - nodeEye.z) ** 2 > 4 || dt > 0.09; bind(camera, size.x, size.y, 1); paintNodes(renderer, jump); nodeEye.set(c.x, c.y, c.z, 1); } else nodeEye.w = 0;
     // room backdrop, only when needed
     const moved = keepPos.distanceToSquared(camera.position) > 0.0009 || Math.abs(keepQ.dot(camera.quaternion)) < 0.9999999 || keepF !== camKey();
     let drewRoom = false; if (roomDirty || (moved && (macro < 0.5 || frame % 6 === 0))) { drewRoom = true; bind(camera, blur.a.width, blur.a.height, 0); blur.run(renderer, roomScene, camera, dist); keepPos.copy(camera.position); keepQ.copy(camera.quaternion); keepF = camKey(); roomDirty = false; }
@@ -2786,13 +2794,13 @@ export function createScene(canvas, opts = {}) {
       if (first || (mirT <= 0 && topSeen())) { mirT = moving ? 2 * every : 5 * every; shared.mirT.set(0, Math.max(0.5, W.level), 0, 0, -1, 0, ctx.L, ctx.W); if (shared.mirT.aim(camera.position)) list.push(shared.mirT); }
       if (list.length) {
         const mossN = T.moss.mesh.count, anN = T.anubias.mesh.count; mirFresh++; clearC.setRGB(AQ[12] * 0.03, AQ[13] * 0.04, AQ[14] * 0.045); T.top.grp.visible = blur.back.visible = false; T.moss.mesh.count = Math.ceil(mossN * (high ? 0.6 : 0.3));
-        for (const m of list) { creatureG.visible = m !== shared.mirT; near.mirror(m === shared.mirL ? 0 : m === shared.mirR ? 1 : 2, m.cam); bind(m.cam, m.w && m.lim ? m.w : m.rt.width, m.h && m.lim ? m.h : m.rt.height, 0); if (T.stems) paintNodes(renderer, true); renderer.setRenderTarget(m.rt); renderer.setClearColor(clearC, 1); renderer.clear(); renderer.render(scene, m.cam); }
+        for (const m of list) { creatureG.visible = m !== shared.mirT; near.mirror(m === shared.mirL ? 0 : m === shared.mirR ? 1 : 2, m.cam); bind(m.cam, m.w && m.lim ? m.w : m.rt.width, m.h && m.lim ? m.h : m.rt.height, 0); renderer.setRenderTarget(m.rt); renderer.setClearColor(clearC, 1); renderer.clear(); renderer.render(scene, m.cam); }
         renderer.setRenderTarget(null); T.top.grp.visible = creatureG.visible = blur.back.visible = true; T.moss.mesh.count = mossN; T.anubias.mesh.count = anN;
       }
     }
     if (view !== 'bucket' && view !== 'stir' && view !== 'tray' && (shadeKey !== shKey || (frame % 8 === 0 && W.lamp > 0.05))) { shKey = shadeKey; castShade(); }
     const zb = smooth(1.4, 6, zm.z) * 0.30 * (1 - macro), lensOn = (macro > 0.02 || zb > 0.02 || soft > 0.02) && lensMode >= 0; bind(camera, size.x, size.y, lensOn ? 2 : 1); T.water.surface.renderOrder = camera.position.y < W.level ? 2 : 10; T.water.surface.visible = W.level > 0.3; T.water.shafts.visible = T.water.particles.visible = W.level > 1;
-    vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (T.stems) { paintNodes(renderer, false); renderer.setRenderTarget(null); } if (!lensOn) { direct.draw(renderer, scene, camera, size.x, size.y); drawVial(); return; }
+    vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (!lensOn) { direct.draw(renderer, scene, camera, size.x, size.y); drawVial(); return; }
     if (!lens) lens = new MacroLens(renderer, dblur, lensMode); lens.size(size.x, size.y); if (probe) { probe.onBeforeRender(renderer, scene, camera); creatureG.updateMatrixWorld(); }   // creatures read the lens from this call
     renderer.setRenderTarget(lens.hdr); renderer.render(scene, camera); if (soft > 0.02 && soft > macro) lens.finish(renderer, camera, 20, soft * 0.85, 0); else if (zb > 0.02 && macro < 0.5) lens.finish(renderer, camera, zm.focus, zb, lerp(9, 3, zb * 3.3)); else lens.finish(renderer, camera, dist, macro * (foc.ok ? 1 : 0.4), foc.ok ? foc.len * 0.42 : 5); aqSet(11, size.x, size.y, exposure, 1); renderer.render(lens.scene, dblur.cam); vial.u.tBg.value = lens.low.texture; drawVial();
     if (!lensOk) {   // some phones cannot resolve this target and give a black frame: try without MSAA, then without the lens
