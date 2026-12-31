@@ -1,6 +1,7 @@
 // Лаборатория: несколько версий игры рядом и опыты с записанными кадрами. Числа — миллисекунды видеокарты на кадр
 import * as T from './gpu.js';
 export { T };
+{ const I = window.Image; window.Image = function () { const i = new I(); i.crossOrigin = 'anonymous'; return i; }; }      // версии лежат на другом сайте
 export const V = {}, J = 'https://cdn.jsdelivr.net/gh/Bloodrabbid/aquarium-play@';
 export async function make(name, hash, { aa = true, src = null } = {}) {
   const P = HTMLCanvasElement.prototype, g = P.getContext; P.getContext = function (t, a) { const c = g.call(this, t, { ...a, antialias: aa && a?.antialias !== false }); if (src && c && !c.__p) { c.__p = 1; const ss = c.shaderSource; c.shaderSource = function (sh, s) { return ss.call(c, sh, src(s, c.getShaderParameter(sh, c.SHADER_TYPE) === c.FRAGMENT_SHADER)); }; } return c; };
