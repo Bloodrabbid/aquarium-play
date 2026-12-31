@@ -354,7 +354,20 @@ const AQ_FUNCS = '#define AQ_NOISE dot(gl_FragCoord.xy, vec2(.06711056, .0058371
 // lamp) is found at the corners and blended across. AQ_VL 2 does so with shade and caustics as well: for shapes smaller than their pattern.
 const VL_IO = 'varying vec4 vLa, vLb, vLt; varying vec3 vLs;';
 const VL_VERT = VL_IO + '\n#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + /* glsl */`
-#ifdef AQ_NODE
+#ifdef AQ_SITE
+void aqVertexLight(vec3 p){                                 // fronds of moss: everything was found once for the frond, see SITES
+  if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } vec4 a = site(0), b = site(1), c = site(2); if (uAq[11].w < .5) { vec3 T, S; aqWaterTS(p, T, S); a.rgb = T; b.rgb = S; }
+  vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
+#if AQ_VL == 2                                              // close up every corner looks for itself
+  if (a.w > .01) vLb = vec4(aqCaustic(p), aqShade(p));
+#else
+  if (a.w > .01) {                                          // caustics and shade: two columns by four rows of places on the frond
+    float y = clamp((sQ.y - .1) * 3.3333, 0., 2.999); uvec4 d = siteBits(3), e = siteBits(4), q = y < 1. ? d : y < 2. ? uvec4(d.zw, e.xy) : e;
+    vec2 h = mix(mix(unpackHalf2x16(q.x), unpackHalf2x16(q.y), sQ.x), mix(unpackHalf2x16(q.z), unpackHalf2x16(q.w), sQ.x), fract(y)); vLb = vec4(vec3(h.x), h.y);
+  }
+#endif
+}
+#elif defined(AQ_NODE)
 void aqVertexLight(vec3 p){
   if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } vec4 a = node(6), b = node(7), c = node(8); if (uAq[11].w < .5) { vec3 T, S; aqWaterTS(p, T, S); a.rgb = T; b.rgb = S; } vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
 #if AQ_VL == 2 || AQ_VL == 3
@@ -425,6 +438,12 @@ void aqVertexFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){          
 #endif
   vVd += C * D; vVe += S * T + vLs * x;
 }
+#ifdef AQ_SITE
+void aqSiteFull(float h){                                   // h: how young, 0 to 1. Light and colour are multiplied out for both ends, a corner only blends
+  vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; vec4 a = site(5), b = site(6), c = site(7), d = site(8), e = site(9), f = site(10); float x = AQ_SCREEN ? site(2).w : 1., q = vLb.r * vLb.w;
+  vVd = (mix(a.rgb, vec3(a.a, b.rg), h) + mix(vec3(b.ba, c.r), c.gba, h) * q + mix(d.rgb, vec3(d.a, e.rg), h) * vLb.w) * vLt.rgb * x; vVe = ((vec3(e.ba, f.r) + f.gba * q) * vLt.rgb + vLs) * x;
+}
+#endif
 #ifdef AQ_NLIT
 void aqNodeFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){      // the same light, found once for the whole whorl
   vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; vec4 a = node(13), b = node(14), c = node(15), d = node(16); vec3 D = a.rgb, L = vec3(a.a, b.rg), A = vec3(b.ba, c.r), S = c.gba, G = d.rgb;
@@ -960,10 +979,11 @@ function buildMoss(ctx) {
   // growth at which a frond appears: tied tufts first (a third of all fronds by 0.3), a full cushion at 1, a mane at 1.35
   const when = (u) => (u < 0.36 ? 0.02 + u * 0.70 : u < 0.88 ? 0.27 + (u - 0.36) * 1.27 : 0.93 + (u - 0.88) * 3.4);
   all.sort((p, q) => p.v[0] - q.v[0]).forEach((o, j) => { o.v[0] = o.tip.g = when(j / all.length); inst.setMatrixAt(j, o.m); aI.setXYZW(j, ...o.v); }); geo.setAttribute('aI', aI);
-  const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, mat = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide, alphaToCoverage: high }), 'moss' + near + high, { vl: near ? 2 : 3, uniforms: near ? N1 : {},
-    vk: `{ vec3 C = aqGrow(aqLeaf(${MOSS_C('vM')}, smoothstep(.05, 1., vM.x), vM.y), vAqW); aqVertexFull(vAqW, normalize(vNormal), normalize(vViewPosition), C, 0., gl_Position); }`,
-    vp: (near ? NEAR_V + 'attribute vec3 aO; attribute vec3 aK; varying vec3 vK;' : '') + 'attribute float aT; attribute vec2 aU; attribute vec4 aI; varying vec4 vM; varying vec3 vMu;' + PLANT_V + PART_V + (near ? '' : PLANT_F), vn: near ? 'vNm = nearM((instanceMatrix * vec4(0., .5, 0., 1.)).xyz);' : '', vt: UPN(near ? 'mix(.42, .16, aK.z * vNm)' : '.42'),
-    vb: (near ? 'vK = aK; transformed += aO * vNm;' : '') + /* glsl */`float mg = uAq[12].x, ms = smoothstep(aI.x - .03, aI.x + .14, mg) * (.73 + .37 * min(mg, 1.5)) * step(aI.y, .12 + uAq[13].x * 1.4); ms *= min(aqPart(instanceMatrix[3].xyz), aqPart((instanceMatrix * vec4(0., .7, 0., 1.)).xyz)); transformed *= ms;
+  { const id = instAttr(N, 1), sites = all.map((o, j) => { id.setX(j, j); const e = o.m.elements, X = V3(e[0], e[1], e[2]), Y = V3(e[4], e[5], e[6]), Z = V3(e[8], e[9], e[10]), n = Y.clone().multiplyScalar(0.25 / Y.lengthSq()).addScaledVector(Z, 1 / Z.lengthSq()).normalize().lerp(up, 0.42).normalize(); return { p: V3(e[12], e[13], e[14]).addScaledVector(Y, 0.5).addScaledVector(Z, 0.105), n, a: X, b: Y, c: Z, v: [o.v[1], o.v[2]] }; }); geo.setAttribute('aId', id); setSites(sites); }
+  const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, mat = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide, alphaToCoverage: high }), 'moss' + near + high, { vl: near ? 2 : 3, uniforms: near ? { ...SITES.u, ...N1 } : SITES.u,
+    vk: 'aqSiteFull(smoothstep(.05, 1., vM.x));',
+    vp: '#define AQ_SITE\n' + SITE_V + (near ? NEAR_V + 'attribute vec3 aO; attribute vec3 aK; varying vec3 vK;' : '') + 'attribute float aT; attribute vec2 aU; attribute vec4 aI; varying vec4 vM; varying vec3 vMu;' + PLANT_V + PART_V, vn: near ? 'vNm = nearM((instanceMatrix * vec4(0., .5, 0., 1.)).xyz);' : '', vt: UPN(near ? 'mix(.42, .16, aK.z * vNm)' : '.42'),
+    vb: 'sQ = vec2(clamp(position.x * 2. + .5, 0., 1.), position.y);' + (near ? 'vK = aK; transformed += aO * vNm;' : '') + /* glsl */`float mg = uAq[12].x, ms = smoothstep(aI.x - .03, aI.x + .14, mg) * (.73 + .37 * min(mg, 1.5)) * step(aI.y, .12 + uAq[13].x * 1.4); ms *= min(aqPart(instanceMatrix[3].xyz), aqPart((instanceMatrix * vec4(0., .7, 0., 1.)).xyz)); transformed *= ms;
       vM = vec4(aT, aI.y, aI.z, 0.); vMu = vec3(aU, length(position.xy - vec2(0., .5)));`,
     vw: 'w += aqSway(w, uAq[1].y + aI.w * .25) * aT * .55;',
     fp: (near ? 'varying vec3 vK; varying float vNm;' : '') + 'varying vec4 vM; varying vec3 vMu;' + PLANT_F,
@@ -1039,11 +1059,46 @@ function setNodes(list, nW, high) {
   const rows = Math.max(1, Math.ceil(list.length / 128)), D = new Float32Array(128 * 3 * rows * 4); list.forEach((o, i) => { const q = (i >> 7) * 384 * 4 + (i & 127) * 12; D.set(o.a, q); D.set(o.b, q + 4); D.set(o.c, q + 8); });
   NODES.data?.dispose(); const t = NODES.data = new THREE.DataTexture(D, 384, rows, THREE.RGBAFormat, THREE.FloatType); t.needsUpdate = true; NODES.u.tStem.value = t; NODES.u.uNh.value = rows; NODES.high = high;
   if (!NODES.mat || NODES.matHigh !== high) { NODES.mat?.dispose(); NODES.mat = buildNodeMat(high); NODES.matHigh = high; NODES.scene = new THREE.Scene(); const m = new THREE.Mesh(fullTri(), NODES.mat); m.frustumCulled = false; NODES.scene.add(m); NODES.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1); }
-  NODES.mat.uniforms.uW.value = nW; const H = rows * NODE_K; if (!NODES.two || NODES.two[0].height !== H) { for (const q of NODES.two || []) q.dispose(); NODES.two = [0, 1].map(() => new THREE.WebGLRenderTarget(128, H, { format: THREE.RGBAIntegerFormat, type: THREE.UnsignedIntType, internalFormat: 'RGBA32UI', minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, depthBuffer: false })); } NODES.cut = true;
+  NODES.mat.uniforms.uW.value = nW; NODES.rows = rows; NODES.cut = true;
+}
+// The same for things that stand still: every frond of moss is one place with one slope. Its colour, light and water are found together and multiplied
+// out for the old and the young end of the frond, so a corner of a strand blends two numbers instead of working through the whole light.
+// numbers: 0 light passed by water, inside; 1 light scattered by water, openness; 2 lamp, open to the lamp, sun, exposure; 3, 4 caustics and shade at eight
+// places of the frond; 5 to 10 six colours: what does not depend on caustics and shade, what depends on both, what on shade only, each old and young,
+// then the shine of the window and of the lamp
+const SITE_K = 11, SITES = { n: 0, rows: 0, data: null, mat: null, scene: null, u: { tNode: NODES.u.tNode, uSy: { value: 0 }, uSh: { value: 1 } } };
+const SITE_V = `attribute float aId; uniform highp usampler2D tNode; uniform int uSy, uSh; vec2 sQ = vec2(0.); uvec4 siteBits(int k){ int i = int(aId + .5); return texelFetch(tNode, ivec2(i & 127, uSy + (i >> 7) + uSh * k), 0); } vec4 site(int k){ return uintBitsToFloat(siteBits(k)); }\n`;
+function setSites(list) {                                   // list: { p, n, a, b, c, v } = middle, slope; across, along and forwards; (health, tint)
+  const rows = Math.max(1, Math.ceil(list.length / 128)), D = new Float32Array(640 * rows * 4); list.forEach((o, i) => { D.set([o.p.x, o.p.y, o.p.z, o.v[0], o.n.x, o.n.y, o.n.z, o.v[1], ...o.a, 0, ...o.b, 0, ...o.c, 0], (i >> 7) * 2560 + (i & 127) * 20); });
+  SITES.data?.dispose(); const t = SITES.data = new THREE.DataTexture(D, 640, rows, THREE.RGBAFormat, THREE.FloatType); t.needsUpdate = true; SITES.n = list.length; SITES.rows = rows; NODES.cut = true;
+  if (!SITES.mat) {
+    SITES.mat = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, tSite: { value: null }, uSy: SITES.u.uSy, uSh: SITES.u.uSh, uVP: { value: new THREE.Matrix4() }, ...NODES.lit, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } },
+      vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
+      fragmentShader: 'layout(location = 0) out highp uvec4 oN; uniform int uSy, uSh; uniform mat4 uVP; uniform highp sampler2D tSite;\n#undef texture2D\n#define texture2D(s, u) textureLod(s, u, 0.)\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n#define vLa vec4(aqInside(p), aqGrid(p), 1.)\n' + AQ_LIGHT + PLANT_F + LIGHT_U + 'uniform float envMapIntensity; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;\n#define viewMatrix mat4(1.)\n' + FULL_FN + GROW_V + /* glsl */`
+void main(){
+  ivec2 q = ivec2(gl_FragCoord.xy); q.y -= uSy; int k = q.y / uSh; ivec2 t = ivec2(q.x * 5, q.y - k * uSh); vec4 s0 = texelFetch(tSite, t, 0), s1 = texelFetch(tSite, t + ivec2(1, 0), 0); vec3 p = s0.xyz; vec4 o = vec4(0.);
+  if (dot(s1.xyz, s1.xyz) > .5) {
+    if (k < 2) { vec3 T, S; aqWaterTS(p, T, S); o = k == 0 ? vec4(T, aqInside(p)) : vec4(S, aqGrid(p).y); }
+    else if (k == 2) { vec4 c = uVP * vec4(p, 1.); o = vec4(aqLampAt(p), aqGrid(p).x, uAq[14].w < .01 ? 0. : dot(aqSunBeam(p), vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4), aqExpo((c.xy / max(c.w, 1e-3) * .5 + .5) * uAq[11].xy)); }
+    else if (k < 5) {
+      mat3 M = mat3(texelFetch(tSite, t + ivec2(2, 0), 0).xyz, texelFetch(tSite, t + ivec2(3, 0), 0).xyz, texelFetch(tSite, t + ivec2(4, 0), 0).xyz); uvec4 h;
+      for (int i = 0; i < 4; i++) { float y = .1 + .3 * float((k - 3) * 2 + (i >> 1)), x = (i & 1) == 0 ? -.25 : .25; vec3 a = p + M * vec3(x, y - .5, .42 * y * y - .105); h[i] = packHalf2x16(vec2(dot(aqCaustic(a), vec3(.3333)), aqShade(a))); }
+      oN = h; return;
+    }
+    else { vec3 D, S, L, G, A; float in_ = aqInside(p); aqFull(p, s1.xyz, normalize(uAq[8].xyz - p), .75, .04, in_, aqGrid(p), aqLampAt(p), aqSunBeam(p), D, S, L, G, A); vec3 m = vec3(0., s0.w, s1.w), C0 = aqGrow(aqLeaf(${MOSS_C('m')}, 0., m.y), p), C1 = aqGrow(aqLeaf(${MOSS_C('m')}, 1., m.y), p);
+      vec3 P0 = C0 * D, P1 = C1 * D, Q0 = C0 * L, Q1 = C1 * L, R0 = C0 * A, R1 = C1 * A; o = k == 5 ? vec4(P0, P1.r) : k == 6 ? vec4(P1.gb, Q0.rg) : k == 7 ? vec4(Q0.b, Q1) : k == 8 ? vec4(R0, R1.r) : k == 9 ? vec4(R1.gb, S.rg) : vec4(S.b, G); }
+  }
+  oN = floatBitsToUint(o); }` });
+    SITES.scene = new THREE.Scene(); const m = new THREE.Mesh(fullTri(), SITES.mat); m.frustumCulled = false; SITES.scene.add(m);
+  } SITES.mat.uniforms.tSite.value = t;
 }
 // at the start of a frame. now: the picture has jumped and the old numbers are of no use
-function paintNodes(renderer, now) {
-  const { two } = NODES; if (!two) return; const a = renderer.autoClear; two.reverse(); renderer.autoClear = false; renderer.setRenderTarget(two[0]); renderer.render(NODES.scene, NODES.cam); renderer.autoClear = a; NODES.u.tNode.value = two[now || NODES.cut ? 0 : 1].texture; NODES.cut = false;
+function paintNodes(renderer, camera, now, stems, moss) {
+  const a = renderer.autoClear, Hn = NODES.data ? NODES.rows * NODE_K : 0, Hs = SITES.data ? SITES.rows * SITE_K : 0, H = Hn + Hs; if (!H) return;
+  if (!NODES.two || NODES.two[0].height !== H) { for (const q of NODES.two || []) q.dispose(); NODES.two = [0, 1].map(() => new THREE.WebGLRenderTarget(128, H, { format: THREE.RGBAIntegerFormat, type: THREE.UnsignedIntType, internalFormat: 'RGBA32UI', minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, depthBuffer: false })); NODES.cut = true; }
+  const { two } = NODES, now_ = now || NODES.cut; two.reverse(); renderer.autoClear = false; const part = (y, h, scene) => { two[0].viewport.set(0, y, 128, h); renderer.setRenderTarget(two[0]); renderer.render(scene, NODES.cam); };
+  if (Hn && stems) part(0, Hn, NODES.scene); if (Hs && moss) { SITES.u.uSy.value = Hn; SITES.u.uSh.value = SITES.rows; SITES.mat.uniforms.uVP.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); part(Hn, Hs, SITES.scene); }
+  renderer.autoClear = a; NODES.u.tNode.value = two[now_ ? 0 : 1].texture; NODES.cut = false;
 }
 const STEM_VB = /* glsl */`
 #ifndef AQ_NLIT
@@ -2864,9 +2919,10 @@ export function createScene(canvas, opts = {}) {
     // corners read the shade and the stems of the frame before, see NODES
     if (SHADE.fresh) turnShade();
     const eye = camera.position, jump = (eye.x - nodeEye.x) ** 2 + (eye.y - nodeEye.y) ** 2 + (eye.z - nodeEye.z) ** 2 > 4 || dt > 0.09;
-    if (T.stems && S.plants.stems > 0.005 && tankG.visible) { bind(camera, size.x, size.y, 1);
+    const stemsOn = T.stems && S.plants.stems > 0.005, mossOn = T.moss && S.plants.moss > 0.005;
+    if ((stemsOn || mossOn) && tankG.visible) { bind(camera, size.x, size.y, 1);
       { const { directionalLights: { value: D }, hemisphereLights: { value: [Q] }, envMapIntensity: q } = NODES.lit; [lampL, sunL].forEach((l, i) => { D[i].direction.setFromMatrixPosition(l.matrixWorld).sub(lookAt0.setFromMatrixPosition(l.target.matrixWorld)).normalize(); D[i].color.copy(l.color).multiplyScalar(l.visible ? l.intensity : 0); }); Q.direction.setFromMatrixPosition(hemi.matrixWorld).normalize(); Q.skyColor.copy(hemi.color).multiplyScalar(hemi.intensity); Q.groundColor.copy(hemi.groundColor).multiplyScalar(hemi.intensity); q.value = scene.environmentIntensity; }
-      paintNodes(renderer, jump || !nodeEye.w); nodeEye.w = 1; } else nodeEye.w = 0; nodeEye.x = eye.x; nodeEye.y = eye.y; nodeEye.z = eye.z;
+      const has = (stemsOn ? 1 : 0) + (mossOn ? 2 : 0); paintNodes(renderer, camera, jump || nodeEye.w !== has, stemsOn, mossOn); nodeEye.w = has; } else nodeEye.w = 0; nodeEye.x = eye.x; nodeEye.y = eye.y; nodeEye.z = eye.z;
     // room backdrop, only when needed
     const moved = keepPos.distanceToSquared(camera.position) > 0.0009 || Math.abs(keepQ.dot(camera.quaternion)) < 0.9999999 || keepF !== camKey();
     let drewRoom = false; if (roomDirty || (moved && (macro < 0.5 || frame % 6 === 0))) { drewRoom = true; bind(camera, blur.a.width, blur.a.height, 0); blur.run(renderer, roomScene, camera, dist); keepPos.copy(camera.position); keepQ.copy(camera.quaternion); keepF = camKey(); roomDirty = false; }
