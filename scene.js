@@ -232,7 +232,7 @@ uniform sampler2D tAqN;
 uniform sampler2D tAqD;
 #define AQ_SCREEN (uAq[11].w > .5 && uAq[11].w < 1.5)
 #define AQ_LENS (uAq[11].w > 1.5)
-#define AQ_FINE (1. + (fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584)))) - .3) * vec3(.0156, .0156, .031))      // the lens keeps 6 bits after the point: a grain of the same size hides the steps
+#define AQ_FINE (1. + (fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584)))) - fract(uAq[11].w)) * vec3(.0156, .0156, .031))      // the lens keeps 6 bits after the point: a grain of the same size hides the steps
 float aqExpo(vec2 fc){                                    // exposure, vignette around the free part of the frame
   vec2 q = (fc / uAq[11].xy - uAq[18].xy) * vec2(min(1., uAq[11].x / uAq[11].y), 1.);
   return uAq[11].z * (1. - uAq[18].z * smoothstep(.12, .95, length(q)));
@@ -2025,7 +2025,12 @@ const halfTarget = (depth, samples = 0) => new THREE.WebGLRenderTarget(4, 4, { t
 // the sharp picture of the lens: 4 + 2 bytes a sample where the device can do it (11-bit floats and a short depth), half of the usual
 function lensTarget(renderer, samples) {
   const gl = renderer.getContext(), can = gl.getExtension('EXT_color_buffer_float') && (!samples || [...(gl.getInternalformatParameter(gl.RENDERBUFFER, gl.R11F_G11F_B10F, gl.SAMPLES) || [])].some((n) => n >= samples)), t = halfTarget(true, samples);
-  if (can) { t.texture.format = THREE.RGBFormat; t.texture.internalFormat = 'R11F_G11F_B10F'; } t.depthTexture.type = THREE.UnsignedShortType; return t;
+  if (can) {
+    t.texture.format = THREE.RGBFormat; t.texture.internalFormat = 'R11F_G11F_B10F';
+    // does the chip cut the rest off or round it? The grain that hides the steps (AQ_FINE) must not make the picture darker or lighter
+    try { const q = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, format: THREE.RGBFormat, internalFormat: 'R11F_G11F_B10F', depthBuffer: false, generateMipmaps: false }), sc = new THREE.Scene(), m = new THREE.Mesh(fullTri(), new THREE.ShaderMaterial({ depthTest: false, uniforms: { v: { value: 1 + 0.75 / 64 } }, vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: 'uniform float v; void main(){ gl_FragColor = vec4(v); }' })), px = new Float32Array(4); m.frustumCulled = false; sc.add(m);
+      renderer.setRenderTarget(q); renderer.render(sc, new THREE.Camera()); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, px); renderer.setRenderTarget(null); t.half = px[0] > 1.01 ? 0.5 : 0; q.dispose(); m.geometry.dispose(); m.material.dispose(); } catch { t.half = 0.25; }
+  } t.depthTexture.type = THREE.UnsignedShortType; return t;
 }
 
 // the room is drawn small, blurred and used as a backdrop
@@ -2066,7 +2071,7 @@ class Screen {
 // The blurred copy is made at under half size: shrink (sparks are averaged away and clamped, alpha = blur radius), then gather a disc.
 class MacroLens {
   constructor(renderer, blur, samples) {
-    this.blur = blur; this.hdr = lensTarget(renderer, samples); this.pre = halfTarget(false); this.low = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, generateMipmaps: false, depthBuffer: false, count: 3 }); [, this.nearT, this.backT] = this.low.textures;      // a pass costs a phone about a millisecond however small it is, so three pictures are made in one
+    this.blur = blur; this.hdr = lensTarget(renderer, samples); this.half = this.hdr.half || 0; this.pre = halfTarget(false); this.low = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, generateMipmaps: false, depthBuffer: false, count: 3 }); [, this.nearT, this.backT] = this.low.textures;      // a pass costs a phone about a millisecond however small it is, so three pictures are made in one
     const uR = { value: new THREE.Vector4() }, uN = { value: new THREE.Vector4() }, vertexShader = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }', pass = (uniforms, fragmentShader) => new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms, vertexShader, fragmentShader: 'varying vec2 vUv;\n' + fragmentShader });
     this.u = { tC: { value: this.hdr.texture }, tD: { value: this.hdr.depthTexture }, uR, uN }; this.uP = { value: new THREE.Vector2() };
     this.shrink = pass({ ...this.u, uP: this.uP }, `${COC} uniform vec2 uP; void main(){ vec3 s = vec3(0.); float w = 0., cs = 0.; for (int i = 0; i < 16; i++) { vec2 u = vUv + (vec2(float(i % 4), float(i / 4)) - 1.5) * .25 * uP; vec3 q = min(texture2D(tC, u).rgb, 2.6); float c = coc(u), k = (.06 + c) / (1. + 1.2 * dot(q, vec3(.2126, .7152, .0722))); s += q * k; cs += c * k; w += k; } gl_FragColor = vec4(s / w, cs / w); }`);
@@ -2879,7 +2884,7 @@ export function createScene(canvas, opts = {}) {
       }
     }
     if (view !== 'bucket' && view !== 'stir' && view !== 'tray' && (shadeKey !== shKey || (frame % 8 === 0 && W.lamp > 0.05))) { shKey = shadeKey; castShade(); }
-    const zb = smooth(1.4, 6, zm.z) * 0.30 * (1 - macro), lensOn = (macro > 0.02 || zb > 0.02 || soft > 0.02) && lensMode >= 0; bind(camera, size.x, size.y, lensOn ? 2 : 1); T.water.surface.renderOrder = camera.position.y < W.level ? 2 : 10; T.water.surface.visible = W.level > 0.3; T.water.shafts.visible = T.water.particles.visible = W.level > 1;
+    const zb = smooth(1.4, 6, zm.z) * 0.30 * (1 - macro), lensOn = (macro > 0.02 || zb > 0.02 || soft > 0.02) && lensMode >= 0; bind(camera, size.x, size.y, lensOn ? 2 + (lens?.half || 0) : 1); T.water.surface.renderOrder = camera.position.y < W.level ? 2 : 10; T.water.surface.visible = W.level > 0.3; T.water.shafts.visible = T.water.particles.visible = W.level > 1;
     vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (!lensOn) { if (blur.back.visible) blur.grade(renderer); direct.draw(renderer, scene, camera, size.x, size.y); drawVial(); return; }
     if (!lens) lens = new MacroLens(renderer, dblur, lensMode); lens.size(size.x, size.y); if (probe) { probe.onBeforeRender(renderer, scene, camera); creatureG.updateMatrixWorld(); }   // creatures read the lens from this call
     renderer.setRenderTarget(lens.hdr); renderer.render(scene, camera); if (soft > 0.02 && soft > macro) lens.finish(renderer, camera, 20, soft * 0.85, 0); else if (zb > 0.02 && macro < 0.5) lens.finish(renderer, camera, zm.focus, zb, lerp(9, 3, zb * 3.3)); else lens.finish(renderer, camera, dist, macro * (foc.ok ? 1 : 0.4), foc.ok ? foc.len * 0.42 : 5); aqSet(11, size.x, size.y, exposure, 1); renderer.render(lens.scene, dblur.cam); vial.u.tBg.value = lens.low.texture; drawVial();

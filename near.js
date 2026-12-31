@@ -107,6 +107,35 @@ class Skin {
   dispose() { this.rest.geometry.dispose(); this.spec.geo.dispose(); this.spec.tex.dispose(); this.spec.mat.dispose(); }
 }
 
+// A still thing of many triangles: stones, the back wall, layers of moss on them. The triangles are put into handfuls that lie together and look
+// the same way; the main camera gets only those handfuls that are in the frame and turned towards it. Half of a stone is always its far side.
+class Shell {
+  // pad: how far the shader may lift the surface, dry: only what is above the water is drawn
+  constructor(src, pad, dry) {
+    const g0 = src.geometry, I = g0.index.array, P = g0.attributes.position.array, m = this.m = I.length / 3, C = 3.2, bag = new Map(); this.src = src; this.dry = dry; this.stamp = -1; this.lv = null; this.room = m * 3;
+    for (let t = 0; t < m; t++) { const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3, ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2]; let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+      const k = [Math.floor((P[a] + P[b] + P[c]) / 3 / C), Math.floor((P[a + 1] + P[b + 1] + P[c + 1]) / 3 / C), Math.floor((P[a + 2] + P[b + 2] + P[c + 2]) / 3 / C), Math.round(nx * 1.4), Math.round(ny * 1.4), Math.round(nz * 1.4)].join(); let q = bag.get(k); if (!q) bag.set(k, q = { t: [], n: [], s: [0, 0, 0] }); q.t.push(t); q.n.push(nx, ny, nz); q.s[0] += nx; q.s[1] += ny; q.s[2] += nz; }
+    const n = this.n = bag.size, idx = this.idx = new I.constructor(m * 3), M = this.M = new Float32Array(n * 9), at = this.at = new Uint32Array(n + 1); let o = 0, j = 0;
+    for (const { t, n: N, s: S } of bag.values()) {
+      const b0 = [1e9, 1e9, 1e9], b1 = [-1e9, -1e9, -1e9], q = j * 9; at[j] = o; for (const i of t) for (let c = 0; c < 3; c++) { const v = I[i * 3 + c]; idx[o++] = v; for (let k = 0; k < 3; k++) { const x = P[v * 3 + k]; if (x < b0[k]) b0[k] = x; if (x > b1[k]) b1[k] = x; } }
+      const l = Math.hypot(...S) || 1; let cone = 1; for (let i = 0; i < N.length; i += 3) cone = Math.min(cone, (N[i] * S[0] + N[i + 1] * S[1] + N[i + 2] * S[2]) / l);
+      for (let k = 0; k < 3; k++) { M[q + k] = (b0[k] + b1[k]) / 2; M[q + 4 + k] = S[k] / l; } M[q + 3] = Math.hypot(b1[0] - b0[0], b1[1] - b0[1], b1[2] - b0[2]) / 2 + pad; M[q + 7] = cone > 0.1 ? Math.min(1, Math.sqrt(1 - cone * cone) + 0.08 + pad * 0.12) : 2; M[q + 8] = b1[1]; j++;      // 7: how far round the handful still shows an edge
+    } at[n] = o;
+    const g = new THREE.BufferGeometry(); for (const k in g0.attributes) g.setAttribute(k, g0.attributes[k]); g.setIndex(new THREE.BufferAttribute(idx.slice(), 1).setUsage(THREE.DynamicDrawUsage)); g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e4);
+    let q; if (src.isInstancedMesh) { q = new THREE.InstancedMesh(g, src.material, 0); q.instanceMatrix = src.instanceMatrix; } else q = new THREE.Mesh(g, src.material); q.frustumCulled = false; q.raycast = () => {}; q.userData = { type: 'lod' }; q.renderOrder = src.renderOrder; src.add(q); q.layers.set(0); this.twin = q; src.layers.disable(0);
+  }
+  run(F, Z, stamp, span, K, band, eye, lv) {
+    const { src, twin, M, at, idx, dry } = this, w = src.matrixWorld.elements, still = w[0] === 1 && w[5] === 1 && w[10] === 1 && !w[12] && !w[13] && !w[14] && !(src.geometry.drawRange.count < this.room && !dry); twin.visible = still; if (still) src.layers.disable(0); else { src.layers.enable(0); this.stamp = -1; return; }      // a bank that is being built up: all of it is drawn
+    if (src.isInstancedMesh) { twin.count = src.count; if (!src.count) return; } if (this.stamp === stamp && (!dry || this.lv === lv)) return; this.stamp = stamp; this.lv = lv;
+    const I = twin.geometry.index, A = I.array; let o = 0; for (let i = 0, q = 0; i < this.n; i++, q += 9) {
+      const x = M[q], y = M[q + 1], z = M[q + 2], r = M[q + 3]; if (dry && M[q + 8] < lv - 1.2) continue; let ok = true; for (let k = 0; k < 24; k += 4) if (F[k] * x + F[k + 1] * y + F[k + 2] * z + F[k + 3] < -r) { ok = false; break; } if (!ok) continue;
+      const a = x - eye.x, b = y - eye.y, c = z - eye.z; if (M[q + 7] < 1.5 && a * M[q + 4] + b * M[q + 5] + c * M[q + 6] > M[q + 7] * Math.sqrt(a * a + b * b + c * c) + r) continue;
+      for (let k = at[i], e = at[i + 1]; k < e; k++) A[o++] = idx[k]; }
+    if (o) { I.clearUpdateRanges(); I.addUpdateRange(0, o); I.needsUpdate = true; } twin.geometry.setDrawRange(0, o); this.shown = o / 3;
+  }
+  dispose() { this.twin.geometry.dispose(); }
+}
+
 const col = (a, i, o) => { o[0] = a[i * 16 + 12]; o[1] = a[i * 16 + 13]; o[2] = a[i * 16 + 14]; };
 const size = (a, i) => { const q = i * 16; return Math.sqrt(Math.max(a[q] ** 2 + a[q + 1] ** 2 + a[q + 2] ** 2, a[q + 4] ** 2 + a[q + 5] ** 2 + a[q + 6] ** 2, a[q + 8] ** 2 + a[q + 9] ** 2 + a[q + 10] ** 2)); };
 
@@ -153,15 +182,16 @@ export function createNear() {
       if (T.moss) watch(T.moss.mesh, (m) => { const a = m.instanceMatrix.array; return new Flock(m, (i, o) => { col(a, i, o); o[0] += a[i * 16 + 4] * 0.5; o[1] += a[i * 16 + 5] * 0.5; o[2] += a[i * 16 + 6] * 0.5; }, (i) => size(a, i) * 0.95 + 0.4, m.userData.near); });
       if (T.wood?.userData.near && T.wood.parent) watch(T.wood, (m) => new Skin(m));
       if (T.stems) for (const m of T.stems.meshes) watch(m, stemFlock(now));
+      if (T.land) for (const m of (T.land.shells ||= T.land.grp.children.filter((q) => q.isMesh && q.geometry.index && ['stone', 'back', 'moss'].includes(q.userData.type) && !(q.isInstancedMesh && q.userData.type !== 'moss')))) watch(m, (q) => new Shell(q, q.isInstancedMesh ? 1.2 : 0.1, q.isInstancedMesh));
       if (T.land) for (const m of (T.land.greens ||= [T.land.fern, T.land.strap, T.land.oval, ...T.land.grp.children.filter((q) => q.isInstancedMesh && q.userData.type === 'green' && q !== T.land.fern && q !== T.land.strap && q !== T.land.oval)])) watch(m, leaf);
       for (const [k, f] of flocks) if (!f.used) { f.dispose(); flocks.delete(k); }
       // stems lie on the surface: when the water moves their middles move too
       if (Math.abs(lv - level) > 0.02) { level = lv; for (const f of flocks.values()) if (f.wet) { f.read0 = -1; f.stamp = -1; for (const m of f.mir) m.stamp = -1; } }
       box[0] = ctx.hL + 1; box[1] = ctx.H + 1; box[2] = ctx.hW + 1; land = T.land || null;
       if (Math.abs(fd - band[0]) > 0.7 || Math.abs(fz - band[1]) > 0.7) { band[0] = fd; band[1] = fz; main.dirty = true; } if (Math.abs(K - K0) > K0 * 0.02) { K0 = K; main.dirty = true; } if (push > slack || push < slack - 1) { slack = push + 0.3; main.dirty = panes[0].dirty = panes[1].dirty = true; }
-      { const g = grains && flocks.get(grains), c = fd ? camera.near + 0.3 : 0; if (g && Math.abs((g.cutAt || 0) - c) > 0.15) { g.cutAt = c; g.stamp = -1; } } main.look(camera, box, slack); for (const f of flocks.values()) f.run(F, main.Z, main.stamp, main.span, K, band, camera.position);
+      { const g = grains && flocks.get(grains), c = fd ? camera.near + 0.3 : 0; if (g && Math.abs((g.cutAt || 0) - c) > 0.15) { g.cutAt = c; g.stamp = -1; } } main.look(camera, box, slack); for (const f of flocks.values()) f.run(F, main.Z, main.stamp, main.span, K, band, camera.position, lv);
       // whole things: the fur of moss on stones and on the bank, the cat
-      if (T.land) for (const m of (T.land.furs ||= T.land.grp.children.filter((q) => q.isInstancedMesh && q.userData.type === 'moss'))) { box1(m, 1.5, m); dryFur(m, lv); }
+      if (T.land) for (const m of (T.land.furs ||= T.land.grp.children.filter((q) => q.isInstancedMesh && q.userData.type === 'moss'))) dryFur(m, lv);
       if (cat) for (const m of cat.children) if (m.isInstancedMesh && m.visible) { const on = box1(m, 9, m); for (const o of m.children) on ? o.layers.enable(0) : o.layers.disable(0); for (const o of cat.children) if (o !== m && !o.isInstancedMesh) on ? o.layers.enable(0) : o.layers.disable(0); }
     },
     // before a mirror is drawn. k: 0 left pane, 1 right pane, 2 the surface from below
