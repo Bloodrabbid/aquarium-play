@@ -232,7 +232,7 @@ uniform sampler2D tAqN;
 uniform sampler2D tAqD;
 #define AQ_SCREEN (uAq[11].w > .5 && uAq[11].w < 1.5)
 #define AQ_LENS (uAq[11].w > 1.5)
-#define AQ_FINE (1. + (fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584)))) - fract(uAq[11].w)) * vec3(.0156, .0156, .031))      // the lens keeps 6 bits after the point: a grain of the same size hides the steps
+#define AQ_FINE (1. + (fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584)))) + 2. - 4. * fract(uAq[11].w)) * vec3(.0104, .0104, .0208))      // the lens keeps 6 bits after the point: a grain of the same size hides the steps, see lensTarget
 float aqExpo(vec2 fc){                                    // exposure, vignette around the free part of the frame
   vec2 q = (fc / uAq[11].xy - uAq[18].xy) * vec2(min(1., uAq[11].x / uAq[11].y), 1.);
   return uAq[11].z * (1. - uAq[18].z * smoothstep(.12, .95, length(q)));
@@ -2027,10 +2027,10 @@ function lensTarget(renderer, samples) {
   const gl = renderer.getContext(), can = gl.getExtension('EXT_color_buffer_float') && (!samples || [...(gl.getInternalformatParameter(gl.RENDERBUFFER, gl.R11F_G11F_B10F, gl.SAMPLES) || [])].some((n) => n >= samples)), t = halfTarget(true, samples);
   if (can) {
     t.texture.format = THREE.RGBFormat; t.texture.internalFormat = 'R11F_G11F_B10F';
-    // does the chip cut the rest off or round it? The grain that hides the steps (AQ_FINE) must not make the picture darker or lighter
+    // does the chip cut the rest off or round it? Cutting takes half a step from every point, and again with each clear layer (glass, haze) laid over it. The grain that hides the steps (AQ_FINE) is lifted by as much
     try { const q = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, format: THREE.RGBFormat, internalFormat: 'R11F_G11F_B10F', depthBuffer: false, generateMipmaps: false }), sc = new THREE.Scene(), m = new THREE.Mesh(fullTri(), new THREE.ShaderMaterial({ depthTest: false, uniforms: { v: { value: 1 + 0.75 / 64 } }, vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: 'uniform float v; void main(){ gl_FragColor = vec4(v); }' })), px = new Float32Array(4); m.frustumCulled = false; sc.add(m);
-      renderer.setRenderTarget(q); renderer.render(sc, new THREE.Camera()); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, px); renderer.setRenderTarget(null); t.half = px[0] > 1.01 ? 0.5 : 0; q.dispose(); m.geometry.dispose(); m.material.dispose(); } catch { t.half = 0.25; }
-  } t.depthTexture.type = THREE.UnsignedShortType; return t;
+      renderer.setRenderTarget(q); renderer.render(sc, new THREE.Camera()); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, px); renderer.setRenderTarget(null); t.half = px[0] > 1.01 ? 0.625 : 0.19; q.dispose(); m.geometry.dispose(); m.material.dispose(); } catch { t.half = 0.4; } t.half = globalThis.AQ_HALF ?? t.half;
+  } else t.half = 0.625; t.depthTexture.type = THREE.UnsignedShortType; return t;
 }
 
 // the room is drawn small, blurred and used as a backdrop
