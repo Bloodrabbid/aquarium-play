@@ -7,11 +7,25 @@ const VOL = {"drop": 0.348, "thud": 0.736, "plant": 0.398, "snip": 0.225, "plate
 export function createSound() {
   let ac = null, out = null, noise = null, nextB = 0, nextF = 0, nextD = 0, fall = null, fizz = null, hum = null, motor = null, gurT = 0, on = false;
   const R = Math.random;
+  /* динамик телефона слабый и без низов, поэтому там всё громче */
+  const PHONE = !!window.matchMedia?.('(pointer: coarse)').matches, LOUD = PHONE ? 4 : 0.9;
+  /* айфон глушит Web Audio, когда звонок выключен. Тип playback ставит игру в один ряд с музыкой и видео; на старых iOS то же делает тихая запись по кругу */
+  let hush = null;
+  function session(play) {
+    const a = navigator.audioSession, want = play ? 'playback' : 'auto';
+    if (a) { try { if (a.type !== want) a.type = want; } catch { /* нет */ } return; }
+    if (!/iP(hone|ad|od)/.test(navigator.userAgent)) return;
+    if (!play) return void hush?.pause();
+    if (!hush) { const n = 4000, b = new Uint8Array(44 + n).fill(128), v = new DataView(b.buffer), w = (o, t) => [...t].forEach((c, i) => { b[o + i] = c.charCodeAt(0); }); w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true); hush = new Audio(URL.createObjectURL(new Blob([b], { type: 'audio/wav' }))); hush.loop = true; hush.setAttribute('playsinline', ''); }
+    if (hush.paused) hush.play()?.catch(() => {});
+  }
   function start() {
-    if (ac) return ac.resume();
+    session(true);
+    if (ac) { if (ac.state !== 'running') ac.resume()?.catch?.(() => {}); return; }
     const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
-    ac = new A(); const c = ac.createDynamicsCompressor(); out = ac.createGain(); out.gain.value = 0.9; out.connect(c).connect(ac.destination);
-    noise = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = R() * 2 - 1; ac.resume(); load('hits').then(() => load('pour', 'grains', 'rake', 'swirl', 'siphon'));
+    ac = new A(); const c = ac.createDynamicsCompressor(); out = ac.createGain(); out.gain.value = LOUD; out.connect(c).connect(ac.destination);
+    noise = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = R() * 2 - 1; ac.resume()?.catch?.(() => {}); const u = ac.createBufferSource(); u.buffer = ac.createBuffer(1, 1, ac.sampleRate); u.connect(ac.destination); u.start(); // пустой звук прямо в касании отпирает iOS
+    load('hits').then(() => load('pour', 'grains', 'rake', 'swirl', 'siphon'));
   }
   const ready = () => on && ac && ac.state === 'running';
   function tone(f0, f1, dur, vol, t = ac.currentTime, type = 'sine', att = 0.005) { const o = ac.createOscillator(), g = ac.createGain(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + att); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); o.connect(g).connect(out); o.start(t); o.stop(t + dur + 0.03); }
@@ -76,8 +90,12 @@ export function createSound() {
     note() { const t = ac.currentTime; tone(659, 657, 0.5, 0.035, t); tone(880, 878, 0.6, 0.025, t + 0.1); },
     purr() { const t = ac.currentTime, s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(), am = ac.createOscillator(), ag = ac.createGain(); s.buffer = noise; s.loop = true; f.type = 'lowpass'; f.frequency.value = 190; am.frequency.value = 24; ag.gain.value = 0.11; g.gain.value = 0.12; am.connect(ag).connect(g.gain); const e = ac.createGain(); e.gain.setValueAtTime(0.0001, t); for (let i = 0; i < 3; i++) { e.gain.linearRampToValueAtTime(1, t + i * 1.3 + 0.4); e.gain.linearRampToValueAtTime(0.35, t + i * 1.3 + 1.25); } e.gain.linearRampToValueAtTime(0.0001, t + 4.2); s.connect(f).connect(g).connect(e).connect(out); s.start(); am.start(); s.stop(t + 4.3); am.stop(t + 4.3); },
   };
+  /* свернули игру: фильтр не должен журчать из фона */
+  document.addEventListener('visibilitychange', () => { if (!on || !ac) return; try { if (document.hidden) { ac.suspend(); hush?.pause(); } else start(); } catch { /* нет */ } });
   return {
-    toggle(v, quiet) { on = v; if (quiet) return; try { if (v) start(); else ac?.suspend(); } catch { /* звука не будет */ } },
+    toggle(v, quiet) { on = v; if (quiet) return; try { if (v) start(); else { ac?.suspend(); session(false); } } catch { /* звука не будет */ } },
+    /* что со звуком на самом деле: off, wait (браузер ещё не разрешил) или on */
+    state: () => (!on ? 'off' : ac?.state === 'running' ? 'on' : 'wait'),
     wake() { if (on) try { start(); } catch { /* нет */ } },
     flow(n, v, p) { if (n && ready()) try { flowing(n, v, p); } catch { /* нет */ } },
     load, play(n, x) { if (ready()) try { if (LONG[n]?.(x)) return; if (REC[n] && buf.hits) REC[n](x); else FX[n]?.(x); } catch { /* нет */ } },
