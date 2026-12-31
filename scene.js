@@ -223,11 +223,11 @@ uniform sampler2D tAqC;
 uniform sampler2D tAqN;
 uniform sampler2D tAqD;
 #define AQ_SCREEN (uAq[11].w > .5 && uAq[11].w < 1.5)
-vec3 aqGrade(vec3 c, vec2 fc){
-  // exposure, vignette around the free part of the frame, filmic curve, split tone, grain
-  c = max(c, 0.) * uAq[11].z;
+float aqExpo(vec2 fc){                                    // exposure, vignette around the free part of the frame
   vec2 q = (fc / uAq[11].xy - uAq[18].xy) * vec2(min(1., uAq[11].x / uAq[11].y), 1.);
-  c *= 1. - uAq[18].z * smoothstep(.12, .95, length(q));
+  return uAq[11].z * (1. - uAq[18].z * smoothstep(.12, .95, length(q)));
+}
+vec3 aqFilmic(vec3 c, vec2 fc){                           // filmic curve, split tone, grain
   float l0 = dot(c, vec3(.2126, .7152, .0722));
   vec3 x = c * .62;
   x = (x * (2.51 * x + .03)) / (x * (2.43 * x + .59) + .14);
@@ -242,6 +242,7 @@ vec3 aqGrade(vec3 c, vec2 fc){
   vec3 h = fract(vec3(fc.xyx) * .1031 + uAq[18].w * .137); h += dot(h, h.yzx + 33.33); float n = fract((h.x + h.y) * h.z);
   return x + (n - .5) * .011;
 }
+vec3 aqGrade(vec3 c, vec2 fc){ return aqFilmic(max(c, 0.) * aqExpo(fc), fc); }
 `;
 // everything that needs the world position of a fragment
 const AQ_LIGHT = /* glsl */`
@@ -346,13 +347,62 @@ const VL_VERT = VL_IO + '\n#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n'
 void aqVertexLight(vec3 p){
   if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; }      // the lamp's shade picture has no light in it
   vec2 g = aqGrid(p); vLa = vec4(aqInside(p), g, aqLampAt(p)); vLb = vec4(1.);
-#if AQ_VL > 1
+#if AQ_VL == 2 || AQ_VL == 3
   if (vLa.x > .01) vLb = vec4(aqCaustic(p), aqShade(p));
 #endif
   vec3 b = aqSunBeam(p); vLs = aqWaterK(vec3(0.), p, 1.); vLt = vec4(aqWaterK(vec3(1.), p, 0.), uAq[14].w < .01 ? 0. : dot(b, vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4));
 }
 `;
+// The whole light of one place, with the same formulas as in three.js but put together for what is in a tank: no metal, grey shine, two lamps of
+// known kind. three.js spends about 650 instructions of a graphics chip on it, this spends half. Light that depends on caustics and shade
+// (lamp L, its shine G, sky A) is kept apart, so these two may be found for every point while the rest comes from the corners.
+const FULL_FN = /* glsl */`
+float aqGgx(vec3 L, vec3 V, vec3 N, float a, float nl, float nv, float F0){ vec3 H = normalize(L + V); float nh = clamp(dot(N, H), 0., 1.), vh = clamp(dot(V, H), 0., 1.), a2 = a * a, d = nh * nh * (a2 - 1.) + 1.;
+  float f = exp2((-5.55473 * vh - 6.98316) * vh); return .5 / max(nl * sqrt(a2 + (1. - a2) * nv * nv) + nv * sqrt(a2 + (1. - a2) * nl * nl), 1e-6) * .31830989 * a2 / (d * d) * (F0 * (1. - f) + f); }
+// g: open space, la: falloff of the lamp, sun: beam from the window. D, L, A are multiplied by the colour of the surface, S and G are added
+void aqFull(vec3 p, vec3 N, vec3 V, float ro, float in_, vec2 g, float la, vec3 sun, out vec3 D, out vec3 S, out vec3 L, out vec3 G, out vec3 A){
+  float wet = 1. - smoothstep(uAq[0].z - .05, uAq[0].z + .1, p.y), nv = clamp(dot(N, V), 0., 1.), a = ro * ro, F0 = .04 * mix(1., uAq[1].w, in_ * wet); vec3 Nw = (vec4(N, 0.) * viewMatrix).xyz;
+  L = directionalLights[0].color * uAq[10].rgb * (uAq[1].x * mix(.10 * exp(-.045 * length(p.xz * vec2(.7, 1.))), la * mix(g.x, 1., uAq[26].z * .45), in_) * (in_ > .5 ? 1.75 : 1.));
+  vec3 c1 = directionalLights[1].color * mix(1., .12 * g.y, in_) + sun * in_ * 3.; float n0 = clamp(dot(N, directionalLights[0].direction), 0., 1.), n1 = clamp(dot(N, directionalLights[1].direction), 0., 1.);
+  L *= n0; c1 *= n1; G = L * aqGgx(directionalLights[0].direction, V, N, a, n0, nv, F0); S = c1 * aqGgx(directionalLights[1].direction, V, N, a, n1, nv, F0); L *= .31830989;
+  float up = Nw.y * .5 + .5; vec3 am = (uAq[10].rgb * (uAq[1].x * la * mix(.35, 1., g.x)) * mix(uAq[19].rgb, vec3(.305, .320, .305), up) + uAq[9].rgb * (.45 + .55 * up)) * (mix(.16, 1., g.y) * in_);
+  A = am * (mix(1.12, .66, min(uAq[26].z * 1.2, 1.)) - .26); D = (c1 + ambientLightColor * (1. - in_) + mix(hemisphereLights[0].groundColor, hemisphereLights[0].skyColor, dot(N, hemisphereLights[0].direction) * .5 + .5)) * .31830989 + am * .26;
+  vec3 ibl = textureLod(tEnvI, envMapRotation * Nw, 0.).rgb * (envMapIntensity * mix(1., .12 * g.y, in_)), R = (vec4(mix(reflect(-V, N), N, a), 0.) * viewMatrix).xyz;
+  float mp = ro >= .8 ? 3. - ro * 5. : ro >= .4 ? 5. - ro * 7.5 : ro >= .305 ? (.4 - ro) / .095 + 2. : (.305 - ro) / .095 + 3.;
+  vec3 ra = (ro >= 1. ? textureLod(tEnvI, envMapRotation * R, 0.).rgb : textureLod(tEnvC, envMapRotation * R, 4. - mp).rgb) * (envMapIntensity * mix(1., mix(.25, 1., g.y), in_));
+  vec4 q = ro * vec4(-1., -.0275, -.572, .022) + vec4(1., .0425, 1.04, -.04); float a4 = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * a4 + q.zw;
+  float ss = F0 * ab.x + ab.y, Em = 1. - ab.x - ab.y, Fa = F0 + (1. - F0) * .047619, ms = ss * Fa / (1. - Em * Fa) * Em; S += ra * ss + ibl * ms; D += ibl * (1. - ss - ms);
+}
+`;
+// AQ_VL 3: all of it is found at the corners, a point is left with its colour, the outline and the film curve. For things of a few points across,
+// where the light has no room to change inside a triangle. AQ_VL 4: caustics and shade stay with the point: for leaves large enough to show them.
+const VL_FULL = /* glsl */`
+varying vec3 vVd, vVe;
+#if AQ_VL > 3
+varying vec3 vVl, vVa, vVg;
+#endif
+struct DirectionalLight { vec3 direction; vec3 color; }; uniform DirectionalLight directionalLights[2];
+struct HemisphereLight { vec3 direction; vec3 skyColor; vec3 groundColor; }; uniform HemisphereLight hemisphereLights[1];
+uniform vec3 ambientLightColor; uniform float envMapIntensity, roughness; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;
+` + FULL_FN + /* glsl */`
+void aqVertexFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){                      // C: colour known at the corner, E: light let through, as a share of the lamp
+  vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; if (!(dot(N, N) > .5)) N = V; vec3 D, S, L, G, A; aqFull(p, N, V, max(roughness, .0525), vLa.x, vLa.yz, vLa.w, aqSunBeam(p), D, S, L, G, A);
+  D += uAq[10].rgb * (uAq[1].x * vLa.w * vLa.y * E); float x = 1.; if (AQ_SCREEN) x = aqExpo((clip.xy / max(clip.w, 1e-3) * .5 + .5) * uAq[11].xy); vec3 T = vLt.rgb * x; C *= T;
+#if AQ_VL > 3
+  vVl = C * L; vVa = C * A; vVg = G * T; if (vLa.x <= .5) { vVd += vVl; vVl = vec3(0.); vVe += vVg; vVg = vec3(0.); }
+#else
+  D += L * vLb.rgb * vLb.w + A * vLb.w; S += G * vLb.rgb * vLb.w;
+#endif
+  vVd += C * D; vVe += S * T + vLs * x;
+}
+`;
 const VL_FRAG = (() => { const cut = (n) => { const a = AQ_LIGHT.indexOf(n), b = AQ_LIGHT.indexOf('\n}\n', a) + 3; return AQ_LIGHT.slice(a, b); }, line = (n) => { const a = AQ_LIGHT.indexOf(n); return AQ_LIGHT.slice(a, AQ_LIGHT.indexOf('\n', a) + 1); }; return VL_IO + /* glsl */`
+#if AQ_VL > 2
+varying vec3 vVd, vVe;
+#endif
+#if AQ_VL > 3
+varying vec3 vVl, vVa, vVg;
+#endif
 #define AQ_NOISE dot(gl_FragCoord.xy, vec2(.06711056, .00583715))
 float aqInside(vec3 p){ return vLa.x; }
 float aqLampAt(vec3 p){ return vLa.w; }
@@ -360,7 +410,7 @@ vec2 aqGrid(vec3 p){ return vLa.yz; }
 vec3 aqSunBeam(vec3 p){ return uAq[14].rgb * vLt.w; }
 vec3 aqWaterK(vec3 col, vec3 P, float keep){ return col * vLt.rgb + vLs * keep; }
 vec3 aqWater(vec3 col, vec3 P){ return col * vLt.rgb + vLs; }
-` + line('float aqWet(') + `#if AQ_VL > 1
+` + line('float aqWet(') + `#if AQ_VL == 2 || AQ_VL == 3
 vec3 aqCaustic(vec3 p){ return vLb.rgb; }
 float aqShade(vec3 p){ return vLb.w; }
 #else
@@ -374,8 +424,8 @@ function patchChunks() {
   const C = THREE.ShaderChunk, U = { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } };
   for (const k in THREE.ShaderLib) Object.assign(THREE.ShaderLib[k].uniforms, U);
   C.common += AQ_DECL;
-  C.fog_pars_vertex = '#ifdef USE_FOG\n varying vec3 vAqW;\n#ifdef AQ_VL\n' + VL_VERT + '\n#endif\n#endif';
-  C.fog_vertex = '#ifdef USE_FOG\n { vec4 aqM = vec4(mvPosition.xyz, 1.); vAqW = vec3(dot(uAq[5], aqM), dot(uAq[6], aqM), dot(uAq[7], aqM)); }\n#ifdef AQ_VL\n aqVertexLight(vAqW);\n#endif\n#endif';
+  C.fog_pars_vertex = '#ifdef USE_FOG\n varying vec3 vAqW;\n#ifdef AQ_VL\n' + VL_VERT + '\n#if AQ_VL > 2\n' + VL_FULL + GROW_V + '\n#endif\n#endif\n#endif';
+  C.fog_vertex = '#ifdef USE_FOG\n { vec4 aqM = vec4(mvPosition.xyz, 1.); vAqW = vec3(dot(uAq[5], aqM), dot(uAq[6], aqM), dot(uAq[7], aqM)); }\n#ifdef AQ_VL\n aqVertexLight(vAqW);\n#if AQ_VL > 2\n AQ_CORNER\n#endif\n#endif\n#endif';
   C.fog_pars_fragment = '#ifdef USE_FOG\n varying vec3 vAqW;\n#ifdef AQ_VL\n' + VL_FRAG + '\n#else\n' + AQ_FUNCS + '\n#endif\n#endif';
   C.cube_uv_reflection_fragment = C.cube_uv_reflection_fragment.replace('vec4 textureCubeUV( sampler2D envMap, vec3 sampleDir, float roughness ) {', `#ifdef STANDARD
   uniform samplerCube tEnvC, tEnvI;
@@ -386,7 +436,7 @@ function patchChunks() {
     if ( roughness >= 1. ) return vec4( textureLod( tEnvI, sampleDir, 0. ).rgb, 1. );      // light from all sides: so smooth that a tiny cube holds it
   #endif`);
   C.fog_fragment = '';
-  C.alphahash_fragment += '\n#ifdef USE_FOG\n if (uAq[11].w < -.5) { gl_FragColor = vec4(1. - gl_FragCoord.z, 0., 0., 1.); return; }\n#endif\n';   // the lamp's shade picture needs only the outline
+  C.alphahash_fragment += '\n#ifdef USE_FOG\n if (uAq[11].w < -.5) { gl_FragColor = vec4(1. - gl_FragCoord.z, 0., 0., 1.); return; }\n#if defined(AQ_VL) && AQ_VL > 2\n { vec3 D = vVd, S = vVe;\n#if AQ_VL > 3\n { float sh = aqShade(vAqW); vec3 q = aqCaustic(vAqW) * sh; D += vVl * q + vVa * sh; S += vVg * q; }\n#endif\n vec3 c = min(diffuseColor.rgb * D + S, vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqFilmic(max(c, 0.), gl_FragCoord.xy) : c, clamp(diffuseColor.a, 0., 1.)); return; }\n#endif\n#endif\n';   // the lamp's shade picture needs only the outline
   C.tonemapping_fragment = /* glsl */`
 #ifdef USE_FOG
   gl_FragColor.rgb = aqWater(gl_FragColor.rgb, vAqW);
@@ -422,6 +472,16 @@ gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(8.));
   iblIrradiance *= mix(1., .12 * aqG.g, aqIn); radiance *= mix(1., mix(.25, 1., aqG.g), aqIn);
 #endif
 ` + C.lights_fragment_end;
+  C.lights_physical_pars_fragment += '\n#if defined(USE_FOG) && defined(AQ_FAST)\n' + FULL_FN + '\n#endif\n';
+  C.lights_physical_fragment = `#if defined(USE_FOG) && defined(AQ_FAST)
+{ float ro = roughnessFactor, in_ = aqInside(vAqW), sh = in_ > .5 ? aqShade(vAqW) : 1.; vec3 D, S, L, G, A, q = in_ > .5 ? aqCaustic(vAqW) * sh : vec3(1.);
+#if AQ_FAST > 1
+  { vec3 d = max(abs(dFdx(nonPerturbedNormal)), abs(dFdy(nonPerturbedNormal))); ro = min(max(ro, .0525) + max(max(d.x, d.y), d.z), 1.); }
+#endif
+  aqFull(vAqW, normal, normalize(vViewPosition), ro, in_, aqGrid(vAqW), aqLampAt(vAqW), aqSunBeam(vAqW), D, S, L, G, A);
+  vec3 c = aqWater(diffuseColor.rgb * (D + L * q + A * sh) + S + G * q + totalEmissiveRadiance, vAqW); if (!(c.r + c.g + c.b < 1e4)) c = diffuseColor.rgb * .3; c = min(max(c, 0.), vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqGrade(c, gl_FragCoord.xy) : c, clamp(diffuseColor.a, 0., 1.)); return; }
+#endif
+` + C.lights_physical_fragment;
   C.lights_physical_fragment += '\n#ifdef USE_FOG\n material.specularColor *= mix(1., uAq[1].w, aqInside(vAqW) * aqWet(vAqW));\n#endif\n';
 }
 
@@ -444,11 +504,12 @@ function layEnv(renderer, tex) {
 // adds code to a built-in material. Keys: vp vn vt vb vw (vertex: declarations, normal, view normal, position, world position w)
 // fp fc fr fn fe (fragment: declarations, colour, roughness, normal, emission)
 function patch(mat, key, s) {
-  const vl = s.vl ?? 1; if (vl) mat.defines = { ...mat.defines, AQ_VL: vl };
+  const vl = s.vl ?? 1; if (vl) mat.defines = { ...mat.defines, AQ_VL: vl }; const fast = s.fast ?? (vl && vl < 3 ? 1 : 0); if (fast) mat.defines = { ...mat.defines, AQ_FAST: fast };
   mat.customProgramCacheKey = () => key;
   mat.onBeforeCompile = (sh) => {
     if (s.uniforms) Object.assign(sh.uniforms, s.uniforms);
     const V = (a, b) => { sh.vertexShader = sh.vertexShader.replace(a, () => b); }, F = (a, b) => { sh.fragmentShader = sh.fragmentShader.replace(a, () => b); };
+    if (vl > 2) V('#include <common>', '#define AQ_CORNER ' + (s.vk || 'aqVertexFull(vAqW, normalize(vNormal), normalize(vViewPosition), vec3(1.), 0., gl_Position);').replace(/\s*\n\s*/g, ' ') + '\n#include <common>');      // what a corner knows: normal, colour, light let through
     if (s.vp) V('#include <common>', '#include <common>\n' + s.vp);
     if (s.vn) V('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n' + s.vn);
     if (s.vt) V('#include <defaultnormal_vertex>', '#include <defaultnormal_vertex>\n' + s.vt);
@@ -470,6 +531,8 @@ const GROW_FC = /* glsl */`
   float m = smoothstep(1.05 - g * .75, 1.4 - g * .6, n + .25) * aqGrid(vAqW).r; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.075, .098, .018) * (.6 + n * .6), m * .85); } }
 #endif
 `;
+// the same for a corner of a small leaf
+const GROW_V = 'vec3 aqGrow(vec3 c, vec3 p){ float g = uAq[8].w * vLa.x * (1. - smoothstep(uAq[0].z - .05, uAq[0].z + .1, p.y)); if (g > .01) { float n = textureLod(tAqN, p.xz * .06 + p.y * .05, 1.).r + .35 * textureLod(tAqN, p.xy * .31, 1.).g, m = smoothstep(1.05 - g * .75, 1.4 - g * .6, n + .25) * vLa.y; c = mix(c, vec3(.075, .098, .018) * (.6 + n * .6), m * .85); } return c; }';
 // one material for everything made of plastic, metal, painted things: colour and roughness come from vertices
 function kitMaterial(extra = {}) {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, ...extra });
@@ -813,6 +876,7 @@ function mossFrond(seed) {
   return g;
 }
 
+const MOSS_C = (m) => `mix(vec3(.010, .021, .006), vec3(.022, .034, .008), ${m}.z), mix(vec3(.085, .150, .026), vec3(.215, .245, .052), ${m}.z * ${m}.z)`;      // old and young colour of a frond
 function buildMoss(ctx) {
   const { wood, stones, k, high, soilAt, hL, hW } = ctx, r = makeRng(ctx.seed + 5), N = high ? 2700 : 1400, list = [], up = V3(0, 1, 0), q = new THREE.Quaternion(), q2 = new THREE.Quaternion(), m = new THREE.Matrix4(), z = V3(0, 0, 1);
   let pool = [], centres = [];
@@ -841,15 +905,16 @@ function buildMoss(ctx) {
   // growth at which a frond appears: tied tufts first (a third of all fronds by 0.3), a full cushion at 1, a mane at 1.35
   const when = (u) => (u < 0.36 ? 0.02 + u * 0.70 : u < 0.88 ? 0.27 + (u - 0.36) * 1.27 : 0.93 + (u - 0.88) * 3.4);
   all.sort((p, q) => p.v[0] - q.v[0]).forEach((o, j) => { o.v[0] = o.tip.g = when(j / all.length); inst.setMatrixAt(j, o.m); aI.setXYZW(j, ...o.v); }); geo.setAttribute('aI', aI);
-  const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, mat = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide, alphaToCoverage: high }), 'moss' + near + high, { vl: 2, uniforms: near ? N1 : {},
-    vp: (near ? NEAR_V + 'attribute vec3 aO; attribute vec3 aK; varying vec3 vK;' : '') + 'attribute float aT; attribute vec2 aU; attribute vec4 aI; varying vec4 vM; varying vec3 vMu;' + PLANT_V + PART_V, vn: near ? 'vNm = nearM((instanceMatrix * vec4(0., .5, 0., 1.)).xyz);' : '', vt: UPN(near ? 'mix(.42, .16, aK.z * vNm)' : '.42'),
+  const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, mat = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide, alphaToCoverage: high }), 'moss' + near + high, { vl: near ? 2 : 3, uniforms: near ? N1 : {},
+    vk: `{ vec3 C = aqGrow(aqLeaf(${MOSS_C('vM')}, smoothstep(.05, 1., vM.x), vM.y), vAqW); aqVertexFull(vAqW, normalize(vNormal), normalize(vViewPosition), C, 0., gl_Position); }`,
+    vp: (near ? NEAR_V + 'attribute vec3 aO; attribute vec3 aK; varying vec3 vK;' : '') + 'attribute float aT; attribute vec2 aU; attribute vec4 aI; varying vec4 vM; varying vec3 vMu;' + PLANT_V + PART_V + (near ? '' : PLANT_F), vn: near ? 'vNm = nearM((instanceMatrix * vec4(0., .5, 0., 1.)).xyz);' : '', vt: UPN(near ? 'mix(.42, .16, aK.z * vNm)' : '.42'),
     vb: (near ? 'vK = aK; transformed += aO * vNm;' : '') + /* glsl */`float mg = uAq[12].x, ms = smoothstep(aI.x - .03, aI.x + .14, mg) * (.73 + .37 * min(mg, 1.5)) * step(aI.y, .12 + uAq[13].x * 1.4); ms *= min(aqPart(instanceMatrix[3].xyz), aqPart((instanceMatrix * vec4(0., .7, 0., 1.)).xyz)); transformed *= ms;
       vM = vec4(aT, aI.y, aI.z, 0.); vMu = vec3(aU, length(position.xy - vec2(0., .5)));`,
     vw: 'w += aqSway(w, uAq[1].y + aI.w * .25) * aT * .55;',
     fp: (near ? 'varying vec3 vK; varying float vNm;' : '') + 'varying vec4 vM; varying vec3 vMu;' + PLANT_F,
     // close up every strand is a row of overlapping leaflets, from afar just a thin strand
     fc: (near ? /* glsl */`if (vK.z > .5) {                        // a leaflet: a smooth pointed outline, hollow, thin enough to let the light through
-        float f = vK.x * vK.x - vK.y; diffuseColor.a = 1. - smoothstep(-1.1 * fwidth(f), 0., f); if (diffuseColor.a < ${high ? '.04' : '.5'}) discard; float x = abs(vMu.x), y = vMu.y; diffuseColor.rgb = vec3((.70 + .52 * y) * (1. - .16 * (1. - smoothstep(0., .18, x)) + .10 * x)); } else ` : '') + '{ float q = abs(vMu.x) / max(1. - vMu.y, .02), v = vMu.y * 8., far = smoothstep(.10, .40, fwidth(v)), f = fract(v - q * 1.05); float ed = mix(.20 + .80 * sqrt(max(1. - f, 0.)) * smoothstep(-.02, .12, f), .92, far); diffuseColor.a = 1. - smoothstep(ed - min(1.2 * fwidth(q), .3), ed + .001, q); if (diffuseColor.a < ' + (high ? '.04' : '.5') + ') discard; diffuseColor.rgb = vec3(mix(.62 + .55 * f * (1. - q * .3), 1., far)); } diffuseColor.rgb *= aqLeaf(mix(vec3(.010, .021, .006), vec3(.022, .034, .008), vM.z), mix(vec3(.085, .150, .026), vec3(.215, .245, .052), vM.z * vM.z), smoothstep(.05, 1., vM.x), vM.y);' + (near ? ' if (vK.z < .5) diffuseColor.rgb *= mix(vec3(1.), vec3(.92, .74, .60), vNm);' : '') + GROW_FC,
+        float f = vK.x * vK.x - vK.y; diffuseColor.a = 1. - smoothstep(-1.1 * fwidth(f), 0., f); if (diffuseColor.a < ${high ? '.04' : '.5'}) discard; float x = abs(vMu.x), y = vMu.y; diffuseColor.rgb = vec3((.70 + .52 * y) * (1. - .16 * (1. - smoothstep(0., .18, x)) + .10 * x)); } else ` : '') + '{ float q = abs(vMu.x) / max(1. - vMu.y, .02), v = vMu.y * 8., far = smoothstep(.10, .40, fwidth(v)), f = fract(v - q * 1.05); float ed = mix(.20 + .80 * sqrt(max(1. - f, 0.)) * smoothstep(-.02, .12, f), .92, far); diffuseColor.a = 1. - smoothstep(ed - min(1.2 * fwidth(q), .3), ed + .001, q); if (diffuseColor.a < ' + (high ? '.04' : '.5') + ') discard; diffuseColor.rgb = vec3(mix(.62 + .55 * f * (1. - q * .3), 1., far)); } ' + (near ? `diffuseColor.rgb *= aqLeaf(${MOSS_C('vM')}, smoothstep(.05, 1., vM.x), vM.y); if (vK.z < .5) diffuseColor.rgb *= mix(vec3(1.), vec3(.92, .74, .60), vNm);` + GROW_FC : ''),
     fn: 'normal = normalize(vNormal);', fe: near ? 'totalEmissiveRadiance += diffuseColor.rgb * uAq[10].rgb * uAq[1].x * aqLampAt(vAqW) * aqGrid(vAqW).r * .20 * vNm * vK.z;' : '',
   });
   inst.material = mat(''); if (high) { const rn = makeRng(23); inst.userData.near = { geo: mossNear(geo, geo.userData.strands, () => rn()), mat: mat('N'), u: N1, lo: 55, hi: 110, cap: 420 }; }
@@ -913,7 +978,7 @@ const triBuf = () => { const p = [], n = [], t = [], u = []; return { p, n, t, t
   const P = [], N = [], T = [], U = [], I = [], m = new Map(); for (let i = 0; i < t.length; i++) { const v = [p[i * 3], p[i * 3 + 1], p[i * 3 + 2], n[i * 3], n[i * 3 + 1], n[i * 3 + 2], t[i], u[i * 2], u[i * 2 + 1]], k = v.map((x) => Math.fround(x)).join(); let j = m.get(k); if (j === undefined) { m.set(k, j = T.length); P.push(v[0], v[1], v[2]); N.push(v[3], v[4], v[5]); T.push(v[6]); U.push(v[7], v[8]); } I.push(j); }
   return { p: new THREE.Float32BufferAttribute(P, 3), n: new THREE.Float32BufferAttribute(N, 3), t: new THREE.Float32BufferAttribute(T, 1), u: new THREE.Float32BufferAttribute(U, 2), i: I }; } }; };
 // one piece of stalk: half a step below the whorl to half a step above it, with a hair of overlap
-function stalk(B, half) { const h = half + 0.07, u = [-3, 0, -3, 0, -3, 0], n = [0, 0.4, 1]; B.tri([-1, -h, 0], [1, -h, 0], [1, h, 0], 0.12, 0.12, 0.12, n, u); B.tri([-1, -h, 0], [1, h, 0], [-1, h, 0], 0.12, 0.12, 0.12, n, u); }
+function stalk(B, half) { const h = half + 0.07, u = [-3, 0, -3, 0, -3, 0], n = [0, 0.4, 1]; for (const x of [-1, 0]) { B.tri([x, -h, 0], [x + 1, -h, 0], [x + 1, h, 0], 0.12, 0.12, 0.12, n, u); B.tri([x, -h, 0], [x + 1, h, 0], [x, h, 0], 0.12, 0.12, 0.12, n, u); } }      // three columns: round light from the middle to the edges
 
 function buildStems(ctx) {
   const { hL, hW, H, k, soilAt, high } = ctx, r = makeRng(ctx.seed + 9), ks = Math.min(1.15, k), lvl = H - 2;
@@ -948,17 +1013,19 @@ function buildStems(ctx) {
   // nodes are sorted by the growth at which they appear, so only the visible part of the list is drawn
   const need = (o) => Math.max((o.b[0] / o.a[3] - 0.10) / 0.84, (o.c[3] - 0.42) / 0.62), meshes = [], grow = [];
   const mk = (key, shape, step, thick, deep, tip, tip2, trans) => {
-    const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, matOf = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.6, side: THREE.DoubleSide, alphaToCoverage: high && key === 'F' }), 'stem' + key + near + high, { vl: key === 'W' ? 2 : 1,
-      vp: PUSH_V(high) + STEM_VP(step, thick, key === 'W') + (near ? '#define NEARM\n' + NEAR_V + 'attribute vec3 aO; attribute vec3 aK;' + (key === 'F' ? 'attribute vec3 aM;' : '') : ''), uniforms: near ? { ...PUSH.u, ...N1 } : PUSH.u, vt: UPN(key === 'W' ? '.6' : '.38'), vb: STEM_VB, fp: (near ? 'varying float vNm;' : '') + 'varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;' + (near && key === 'F' ? 'vec3 lfG;' : '') + PLANT_F,
+    const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, matOf = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.6, side: THREE.DoubleSide, alphaToCoverage: high && key === 'F' }), 'stem' + key + near + high, { vl: near ? (key === 'W' ? 2 : 1) : key === 'W' ? 3 : 4,
+      vk: `{ vec3 C = aqGrow(aqLeaf(${deep}, mix(${tip}, ${tip2}, smoothstep(.35, 1., fract(vSk * 13.7))), clamp(vS.x * .42 + vS.z * .62 + vS.w * .12 - .05, 0., 1.), vS.y), vAqW), N = normalize(vNormal), V = normalize(vViewPosition); float E = ${trans};
+        if (vSu.x < -2.) { float x = clamp(vSt.w, -.98, .98); N = normalize(normalize((viewMatrix * vec4(vSt.xyz, 0.)).xyz) * x + V * sqrt(1. - x * x) + (viewMatrix * vec4(0., .55, 0., 0.)).xyz); E *= .45 + .75 * (1. - vSt.w * vSt.w); } aqVertexFull(vAqW, N, V, C, E, gl_Position); }`,
+      vp: PUSH_V(high) + STEM_VP(step, thick, key === 'W') + (near ? '' : PLANT_F) + (near ? '#define NEARM\n' + NEAR_V + 'attribute vec3 aO; attribute vec3 aK;' + (key === 'F' ? 'attribute vec3 aM;' : '') : ''), uniforms: near ? { ...PUSH.u, ...N1 } : PUSH.u, vt: UPN(key === 'W' ? '.6' : '.38'), vb: STEM_VB, fp: (near ? 'varying float vNm;' : '') + 'varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;' + (near && key === 'F' ? 'vec3 lfG;' : '') + PLANT_F,
       vn: (near ? 'vNm = nearM(stemRest(aS1.x));' + (key === 'F' ? ' objectNormal = normalize(mix(objectNormal, aM, vNm));' : '') : '') + 'objectNormal = vec3(objectNormal.x * cos(aS1.y) - objectNormal.z * sin(aS1.y), objectNormal.y, objectNormal.x * sin(aS1.y) + objectNormal.z * cos(aS1.y));',
-      fc: `{ float sk = fract(vSk * 13.7); diffuseColor.rgb = aqLeaf(${deep}, mix(${tip}, ${tip2}, smoothstep(.35, 1., sk)), clamp(vS.x * .42 + vS.z * .62 + vS.w * .12 - .05, 0., 1.), vS.y); }
+      fc: (near ? `{ float sk = fract(vSk * 13.7); diffuseColor.rgb = aqLeaf(${deep}, mix(${tip}, ${tip2}, smoothstep(.35, 1., sk)), clamp(vS.x * .42 + vS.z * .62 + vS.w * .12 - .05, 0., 1.), vS.y); }` : 'diffuseColor.rgb = vec3(1.);') + `
       if (vSu.x < -2.) { float fw = fwidth(vSt.w), near = 1. - smoothstep(.12, .6, fw); float n = texture2D(tAqN, vec2(vSt.w * .05 + vSk * 9., vAqW.y * .10)).g, n2 = texture2D(tAqN, vec2(vSk * 5., vAqW.y * .035)).r, ring = exp(-pow(vSu.y / .045, 2.)); diffuseColor.rgb *= 1. + near * ((n - .5) * .55 + (n2 - .5) * .5 - ring * .30 + .18 * exp(-pow((vSu.y + .10) / .05, 2.))); }` + (key === 'W' && near ? `
       else { float x = clamp(vSu.y, -1., 1.); diffuseColor.rgb *= 1. + .10 - .34 * x * x + .22 * (texture2D(tAqN, vec2(clamp(vSu.x, 0., 1.) * .35 + vSk * 7., vS.y)).g - .5); }                                // a round needle` : key === 'W' ? `
       else { float near = 1. - smoothstep(.10, .5, fwidth(vSu.y)); diffuseColor.rgb *= 1. + near * (.20 - .44 * smoothstep(.15, 1., abs(vSu.y) / max(1. - vSu.x, .10))); }                                // a needle: lit ridge, darker flanks` : '') + (key === 'F' ? `if (vSu.x > -.5) { float ed = pow(max(sin(3.1416 * pow(vSu.x * .97 + .015, .78)), 0.), .72) * .88, fw = fwidth(vSu.y); diffuseColor.a = 1. - smoothstep(ed - min(1.2 * fw, .3), ed + .001, vSu.y); if (diffuseColor.a < ${high ? '.04' : '.5'}) discard;
         float near = 1. - smoothstep(.05, .2, fw), rib = 1. - smoothstep(.03, .10, vSu.y), vn = 1. - smoothstep(0., .35, abs(fract(vSu.x * 7. - vSu.y * .9) - .5) * 2.); diffuseColor.rgb *= 1. + near * (.32 * rib + .14 * vn - .16 * smoothstep(.55, 1., vSu.y / max(ed, .05)));${near ? ` float cl = texture2D(tAqN, vSu * vec2(.9, .5) + vS.y * 5.).g, q2 = vSu.x * 28. - vSu.y * 6., k2 = 1. - smoothstep(.12, .34, fwidth(q2)), t2 = fract(q2) - .5, t1 = fract(vSu.x * 7. - vSu.y * .9) - .5, v2 = (1. - smoothstep(0., .5, abs(t2) * 2.)) * k2;
           // relief of ribs, veins and cells: every slope by formula, so that no net of dots appears at the scale of a pixel
           float x1 = clamp(abs(t1) / .175, 0., 1.), x2 = clamp(abs(t2) * 4., 0., 1.), x3 = clamp((vSu.y - .03) / .07, 0., 1.), d1 = -6. * x1 * (1. - x1) / .175 * sign(t1) * .55, d2 = -24. * x2 * (1. - x2) * sign(t2) * .12 * k2, d3 = -6. * x3 * (1. - x3) / .07 * .9;
-          vec2 sl = (texture2D(tAqD, vSu * vec2(.9, .5) + vS.y * 5.).xy - .502) * float(textureSize(tAqD, 0).x) * .333 * .5 * vec2(.9, .5); lfG = aqUvSlope(vAqW, vSu, vec2(d1 * 7. + d2 * 28., d1 * -.9 - d2 * 6. + d3) + sl) * (.020 * vNm); lfG *= min(1., 1.2 / (length(lfG) + 1e-6)); diffuseColor.rgb *= 1. + vNm * ((cl - .5) * .34 + v2 * .05); if (!gl_FrontFacing) diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 1.06, 1.15) + .006, vNm);` : ''} }` : '') + GROW_FC, fn: 'if (vSu.x < -2.) { float x = clamp(vSt.w, -.98, .98); vec3 sd = (viewMatrix * vec4(vSt.xyz, 0.)).xyz; normal = normalize(normalize(sd) * x + normalize(vViewPosition) * sqrt(1. - x * x) + (viewMatrix * vec4(0., .55, 0., 0.)).xyz); } else ' + (near && key === 'W' ? '{ float x = clamp(vSt.w, -.96, .96); vec3 sd = normalize((viewMatrix * vec4(vSt.xyz, 0.)).xyz), cy = normalize(sd * x + normalize(vViewPosition) * sqrt(1. - x * x)); normal = normalize(mix(normalize(vNormal), cy, .62 * vNm)); }' : near ? '{ normal = aqTilt(normalize(vNormal), lfG, 1.); }' : 'normal = normalize(vNormal);'),
+          vec2 sl = (texture2D(tAqD, vSu * vec2(.9, .5) + vS.y * 5.).xy - .502) * float(textureSize(tAqD, 0).x) * .333 * .5 * vec2(.9, .5); lfG = aqUvSlope(vAqW, vSu, vec2(d1 * 7. + d2 * 28., d1 * -.9 - d2 * 6. + d3) + sl) * (.020 * vNm); lfG *= min(1., 1.2 / (length(lfG) + 1e-6)); diffuseColor.rgb *= 1. + vNm * ((cl - .5) * .34 + v2 * .05); if (!gl_FrontFacing) diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 1.06, 1.15) + .006, vNm);` : ''} }` : '') + (near ? GROW_FC : ''), fn: 'if (vSu.x < -2.) { float x = clamp(vSt.w, -.98, .98); vec3 sd = (viewMatrix * vec4(vSt.xyz, 0.)).xyz; normal = normalize(normalize(sd) * x + normalize(vViewPosition) * sqrt(1. - x * x) + (viewMatrix * vec4(0., .55, 0., 0.)).xyz); } else ' + (near && key === 'W' ? '{ float x = clamp(vSt.w, -.96, .96); vec3 sd = normalize((viewMatrix * vec4(vSt.xyz, 0.)).xyz), cy = normalize(sd * x + normalize(vViewPosition) * sqrt(1. - x * x)); normal = normalize(mix(normalize(vNormal), cy, .62 * vNm)); }' : near ? '{ normal = aqTilt(normalize(vNormal), lfG, 1.); }' : 'normal = normalize(vNormal);'),
       fe: `totalEmissiveRadiance += diffuseColor.rgb * uAq[10].rgb * uAq[1].x * aqLampAt(vAqW) * aqGrid(vAqW).r * (vSu.x < -2. ? ${trans} * (.45 + .75 * (1. - vSt.w * vSt.w)) : ${trans});`,
     });
     const mat = matOf(''), det = high ? key === 'W' ? whorlNear(makeRng, ctx.seed + 9, 13, 0.5) : pairNear(3, 0.5) : null; let dg = null; if (det) { dg = new THREE.BufferGeometry(); for (const [k, v] of [['position', det.p], ['normal', det.n], ['aT', det.t], ['aU', det.u], ['aO', det.o], ['aK', det.k], ...(det.m ? [['aM', det.m]] : [])]) dg.setAttribute(k, v); dg.setIndex(det.idx); }
@@ -1487,7 +1554,7 @@ function buildDebris(ctx) {
   for (let i = 0; i < P.count; i++) { const h = 0.5 + 0.9 * hash3(Math.round(P.getX(i) * 40), Math.round(P.getY(i) * 40), Math.round(P.getZ(i) * 40)); P.setXYZ(i, P.getX(i) * h, P.getY(i) * h, P.getZ(i) * h); }
   const inst = new THREE.InstancedMesh(g, null, N), aI = instAttr(N, 2), m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
   for (let i = 0; i < N; i++) { let x, z, t = 0; do { x = r.range(-0.97, 0.97) * hL; z = r.range(-0.97, 0.99) * hW; } while (fbm3(x * 0.16, z * 0.16, 4, 3) < 0.02 && t++ < 6); const s = r.range(0.07, 0.24); m.compose(V3(x, groundAt(x, z) + s * 0.12, z), q.setFromEuler(e.set(r.gauss() * 0.4, r() * 6, r.gauss() * 0.4)), V3(s * r.range(0.8, 1.9), s * 0.38, s)); inst.setMatrixAt(i, m); aI.setXY(i, r(), r()); }
-  g.setAttribute('aI', aI); inst.material = patch(new THREE.MeshStandardMaterial({ roughness: 1 }), 'mulm', { vl: 2, uniforms: CLEAN.u, vp: 'attribute vec2 aI; varying float vR; uniform sampler2D tCln; ' + PLANT_V, vb: 'transformed *= smoothstep(aI.x * .9 + .03, aI.x * .9 + .13, uAq[13].z * (1. - texture2D(tCln, instanceMatrix[3].xz / (2. * uAq[0].xy) + .5).r)); vR = aI.y;', vw: 'w += aqSway(w, uAq[1].y) * .05;', fp: 'varying float vR;', vt: UPN('.6'), fc: 'diffuseColor.rgb = mix(vec3(.075, .048, .024), vec3(.165, .115, .062), vR);' });
+  g.setAttribute('aI', aI); inst.material = patch(new THREE.MeshStandardMaterial({ roughness: 1 }), 'mulm', { vl: 3, uniforms: CLEAN.u, vp: 'attribute vec2 aI; varying float vR; uniform sampler2D tCln; ' + PLANT_V, vb: 'transformed *= smoothstep(aI.x * .9 + .03, aI.x * .9 + .13, uAq[13].z * (1. - texture2D(tCln, instanceMatrix[3].xz / (2. * uAq[0].xy) + .5).r)); vR = aI.y;', vw: 'w += aqSway(w, uAq[1].y) * .05;', fp: 'varying float vR;', vt: UPN('.6'), fc: 'diffuseColor.rgb = mix(vec3(.075, .048, .024), vec3(.165, .115, .062), vR);' });
   inst.frustumCulled = false;
   // ramshorn clutches: clear jelly with pale dots on the glass; nerite eggs: white grains on wood
   const eg = new THREE.IcosahedronGeometry(1, 0), E = high ? 90 : 50, eggs = (eg.setAttribute('normal', eg.attributes.position.clone()), new THREE.InstancedMesh(eg, null, E)), eI = instAttr(E, 2); let n = 0;
