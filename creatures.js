@@ -2034,8 +2034,8 @@ class SnailLife {
 const FISH_KINDS = ['neon', 'cory', 'oto', 'ancistrus', 'betta'];
 const FISH = {
   neon: {
-    body: [[0.5, -0.002, -0.010, 0.004], [0.485, 0.020, -0.026, 0.017], [0.46, 0.041, -0.043, 0.030], [0.42, 0.064, -0.061, 0.041], [0.35, 0.090, -0.083, 0.049], [0.25, 0.111, -0.106, 0.054], [0.13, 0.119, -0.118, 0.055], [0.0, 0.108, -0.110, 0.049], [-0.10, 0.088, -0.086, 0.039], [-0.19, 0.064, -0.058, 0.027], [-0.26, 0.050, -0.044, 0.018], [-0.33, 0.040, -0.037, 0.003]],
-    eye: [0.425, 0.012, 0.036, 0.032], round: 2.1, floor: 0,
+    body: [[0.5, 0.003, -0.016, 0.008], [0.488, 0.022, -0.030, 0.022], [0.46, 0.043, -0.046, 0.033], [0.42, 0.065, -0.063, 0.042], [0.35, 0.090, -0.083, 0.049], [0.25, 0.111, -0.106, 0.054], [0.13, 0.119, -0.118, 0.055], [0.0, 0.108, -0.110, 0.049], [-0.10, 0.088, -0.086, 0.039], [-0.19, 0.064, -0.058, 0.027], [-0.26, 0.050, -0.044, 0.018], [-0.33, 0.040, -0.037, 0.003]],
+    eye: [0.410, 0.013, 0.0385, 0.034], round: 2.1, floor: 0,
   },
   cory: {
     body: [[0.5, -0.035, -0.052, 0.012], [0.485, -0.004, -0.066, 0.028], [0.45, 0.040, -0.078, 0.046], [0.40, 0.082, -0.088, 0.060], [0.33, 0.116, -0.095, 0.070], [0.24, 0.132, -0.098, 0.072], [0.13, 0.122, -0.094, 0.066], [0.0, 0.098, -0.080, 0.052], [-0.10, 0.078, -0.064, 0.038], [-0.19, 0.060, -0.048, 0.025], [-0.26, 0.048, -0.040, 0.016], [-0.33, 0.039, -0.034, 0.003]],
@@ -2060,10 +2060,10 @@ function buildFishGeometry(kind, far = false) {
   const asc = (i) => curve([...st].reverse().map((s) => [s[0], s[i]]));
   const top = asc(1), bot = asc(2), wid = asc(3), rows = far ? 15 : 30, cols = far ? 11 : 19;
   const xs = Array.from({ length: rows }, (_, r) => { const t = r / (rows - 1); return lerp(0.5, st[st.length - 1][0], 0.55 * t + 0.45 * t * t); });
-  b.grid(rows, cols, (r, c) => {
+  const xe = st[st.length - 1][0], trunk = () => b.grid(rows, cols, (r, c) => {
     const x = xs[r], a = (c / (cols - 1) * 2 - 1) * Math.PI, T = top(x), B = bot(x), W = wid(x), e = 2 / F.round, cs = Math.cos(a), sn = Math.sin(a), mid = lerp(B, T, kind === 'neon' ? 0.5 : 0.42);
     const y = cs > 0 ? mid + Math.pow(cs, e) * (T - mid) : mid - Math.pow(-cs, kind === 'neon' ? e : 0.62) * (mid - B); // flat belly for the bottom dwellers
-    return [x, y, Math.sign(sn) * Math.pow(Math.abs(sn), e) * W, x, (y - B) / Math.max(1e-4, T - B), 0, k, 0, 0];
+    const q = (y - B) / Math.max(1e-4, T - B), end = kind === 'betta' ? 0 : 0.034 * Math.pow(clamp((xe + 0.09 - x) / 0.09, 0, 1), 1.5) * (1 - Math.pow(2 * q - 1, 2)); return [x - end, y, Math.sign(sn) * Math.pow(Math.abs(sn), e) * W, x, q, 0, k, 0, 0];
   });
   // fin: rays leave the base line from A to B; dir0/dir1 at both ends, len(u) along the base
   const fin = (id, A, Bp, d0, d1, len, nu = 9, nv = 5, curlZ = 0) => {
@@ -2078,7 +2078,7 @@ function buildFishGeometry(kind, far = false) {
     const u = r / (nu - 1), t = c / (nv - 1), l = len(u) * (1 + 0.035 * Math.sin(u * 46)) * t, dx = lerp(d0[0], d1[0], u), dy = lerp(d0[1], d1[1], u), q = Math.hypot(dx, dy); return [lerp(A[0], Bp[0], u) + dx / q * l - 0.10 * l * t, lerp(A[1], Bp[1], u) + dy / q * l - hang * t * t * len(u), 0, u, t, 1, k, id, t];
   }, { both: true }); };
   if (kind === 'betta') {
-    const T = (x) => top(x) * 0.90, B = (x) => bot(x) * 0.90;
+    trunk(); const T = (x) => top(x) * 0.90, B = (x) => bot(x) * 0.90;
     veil(0, [-0.112, T(-0.12), 0], [-0.112, B(-0.12), 0], [-0.80, 0.62, 0], [-0.72, -0.72, 0], (u) => 0.300 + 0.070 * Math.sin(u * 2.6 + 0.5), 0.34, 25, 11);
     veil(1, [0.135, T(0.135), 0], [-0.045, T(-0.045), 0], [-0.42, 0.92, 0], [-0.92, 0.42, 0], (u) => 0.165 + 0.075 * Math.sin(u * 2.4), 0.10, 15, 8);
     veil(3, [0.215, B(0.215), 0], [-0.090, B(-0.09), 0], [-0.22, -0.98, 0], [-0.72, -0.70, 0], (u) => 0.105 + 0.185 * Math.pow(u, 0.75), 0.06, 23, 9);
@@ -2089,9 +2089,10 @@ function buildFishGeometry(kind, far = false) {
     const [ex, ey, ez, er] = F.eye; for (const s of [-1, 1]) b.ellipsoid(ex, ey, s * (ez - er * 0.35), er, er, er * 0.75, far ? 5 : 10, far ? 8 : 14, [2, k, s, 0]);
     return b.build();
   }
-  const px = st[st.length - 1][0] + 0.034, pt = top(px) * 0.92, pb = bot(px) * 0.92;
+  const px = xe + 0.012, pt = top(px) * 0.97, pb = bot(px) * 0.97;
   const fork = { neon: 0.48, cory: 0.42, oto: 0.22, ancistrus: 0.02 }[kind], tail = { neon: 0.225, cory: 0.215, oto: 0.21, ancistrus: 0.22 }[kind];
   fin(0, [px, pt, 0], [px, pb, 0], kind === 'ancistrus' ? [-0.95, 0.42, 0] : [-0.88, 0.50, 0], kind === 'ancistrus' ? [-0.98, -0.30, 0] : [-0.88, -0.50, 0], (u) => tail * (1 - fork + fork * Math.pow(Math.abs(2 * u - 1), 1.3)) * (kind === 'ancistrus' ? 0.94 + 0.12 * u : 1) * (1 - 0.18 * Math.pow(Math.abs(2 * u - 1), 8)), 17, 6);
+  trunk();
   const D = { neon: [0.055, -0.045, 0.125, 0.045], cory: [0.185, 0.050, 0.150, 0.060], oto: [0.150, 0.045, 0.130, 0.062], ancistrus: [0.175, -0.060, 0.155, 0.120] }[kind];
   fin(1, [D[0], top(D[0]) - 0.006, 0], [D[1], top(D[1]) - 0.006, 0], [-0.52, 0.85, 0], [-0.86, 0.50, 0], (u) => lerp(D[2], D[3], Math.pow(u, 0.8)) * (1 - 0.15 * Math.pow(1 - u, 6)), 11, 5);
   if (kind === 'neon' || kind === 'cory') fin(2, [-0.150, top(-0.15) - 0.005, 0], [-0.185, top(-0.185) - 0.004, 0], [-0.6, 0.75, 0], [-0.95, 0.3, 0], () => 0.042, 4, 3); // adipose fin
@@ -2113,9 +2114,9 @@ function buildFishGeometry(kind, far = false) {
   }
   const hair = (x, y, z, dx, dy, dz, r) => { // tapered three-sided strand
     if (far) return;
-    b.grid(5, 4, (i, c) => { const t = i / 4, a = c / 3 * TAU, q = r * (1 - 0.8 * t); return [x + dx * t, y + dy * t - 0.3 * Math.hypot(dx, dz) * t * t * (dy < 0 ? 1 : -0.4), z + dz * t + q * Math.sin(a) * 0.8 * (dz >= 0 ? 1 : 1), t, c / 3, 3, k, 0, t].map((n, j) => (j === 1 ? n + q * Math.cos(a) : n)); }, { both: true });
+    b.grid(9, 6, (i, c) => { const t = i / 8, a = c / 5 * TAU, q = r * (1 - 0.82 * t); return [x + dx * t, y + dy * t - 0.3 * Math.hypot(dx, dz) * t * t * (dy < 0 ? 1 : -0.4), z + dz * t + q * Math.sin(a) * 0.8, t, c / 5, 3, k, 0, t].map((n, j) => (j === 1 ? n + q * Math.cos(a) : n)); }, { both: true });
   };
-  if (kind === 'cory') for (const s of [-1, 1]) { hair(0.482, -0.058, 0.014 * s, 0.045, -0.040, 0.028 * s, 0.004); hair(0.480, -0.062, 0.008 * s, 0.018, -0.050, 0.012 * s, 0.0035); hair(0.476, -0.064, 0.020 * s, 0.000, -0.044, 0.040 * s, 0.0035); }
+  if (kind === 'cory') { for (const s of [-1, 1]) { hair(0.484, -0.056, 0.016 * s, 0.072, -0.044, 0.050 * s, 0.0068); hair(0.478, -0.060, 0.021 * s, 0.028, -0.050, 0.070 * s, 0.0062); hair(0.488, -0.060, 0.006 * s, 0.034, -0.036, 0.012 * s, 0.0044); } if (!far) { b.ellipsoid(0.484, -0.055, 0, 0.013, 0.0085, 0.024, 8, 14, [3, k, 1, 0]); b.ellipsoid(0.474, -0.066, 0, 0.012, 0.006, 0.019, 8, 14, [3, k, 1, 0]); } }
   if (kind === 'ancistrus') for (let i = 0; i < 9; i++) { const q = i / 8 * 2 - 1, L = 0.030 + 0.028 * ((i * 5) % 4) / 4; hair(0.496 - 0.036 * q * q, -0.018 + 0.010 * ((i * 3) % 3), 0.075 * q, L * (0.8 - 0.3 * Math.abs(q)), L * 0.35, L * 0.8 * q, 0.0045); }
   if (suck) b.ellipsoid(0.425, bot(0.42) + 0.004, 0, 0.044, 0.010, wid(0.42) * 0.72, 8, 14, [4, k, 0, 0]); // sucker mouth, seen on the front glass
   return b.build();
@@ -2158,6 +2159,7 @@ cNor = normalize(cNor + vec3(-dz * cNor.z, 0.0, dz * cNor.x));
 cPos.x += dz * -0.5 * (cPos.z - wave(position.x)) * 0.6;
 `;
 const FISH_FRAG_PARS = /* glsl */`
+vec4 eyeOf(int k) { return k == 0 ? vec4(0.410, 0.013, 0.0385, 0.034) : k == 1 ? vec4(0.375, 0.036, 0.060, 0.028) : k == 2 ? vec4(0.375, 0.030, 0.061, 0.025) : k == 4 ? vec4(0.432, 0.016, 0.037, 0.0175) : vec4(0.365, 0.066, 0.082, 0.017); }
 uniform sampler2D uNoise;
 varying vec4 vPart; varying vec2 vTex; varying vec4 vA; varying vec2 vC; varying vec3 vBody; varying float vSize;
 `;
@@ -2169,8 +2171,9 @@ const FISH_FRAG = /* glsl */`
   float nv0 = abs(dot(N0, V0));
   vec4 n = texture2D(uNoise, vec2(x, y) * 1.3 + seed), m = texture2D(uNoise, vec2(x, y) * 4.0 + seed * 3.0);
   // overlapping scales in rows
-  vec2 sc = vec2(x * 25.0, y * 30.0) * (kind == 4 ? 1.35 : 1.0); float net = abs(sin(3.1416 * (sc.x + sc.y))) * abs(sin(3.1416 * (sc.x - sc.y)));
-  float scale = mix(0.6, smoothstep(0.02, 0.62, net) * (0.8 + 0.35 * fract(sc.x + 0.5)), kind == 4 ? 0.8 : 0.5);
+  float sk = kind == 4 ? 1.35 : 1.0, su = -x * 27.0 * sk, sw = y * 31.0 * sk + 0.5 * mod(floor(su), 2.0), sy = fract(sw) - 0.5, sv = fract(su) + 1.7 * sy * sy; // each scale is a plate rounded towards the tail and lying over the next one
+  float nxt = step(1.0, sv), sfw = fwidth(x) * 27.0 * sk, plate = fract(sin(dot(vec2(floor(su) + nxt, floor(sw + 0.5 * nxt)), vec2(12.98, 78.23)) + seed * 9.0) * 4375.5);
+  float scale = mix(0.72, (0.62 + 0.34 * fract(sv)) * mix(1.0, smoothstep(0.0, 0.16 + sfw, abs(sv - 1.0)), 0.55) + 0.26 * plate, clamp(1.4 - sfw * 2.2, 0.0, 1.0));
   vec3 c = vec3(0.5);
   if (part == 0) {
     cRough = 0.30; gThin = 0.35;
@@ -2181,11 +2184,13 @@ const FISH_FRAG = /* glsl */`
       red *= smoothstep(0.02, 0.22, vTex.y + 0.35 * smoothstep(-0.05, -0.2, x));
       vec3 back = mix(vec3(0.075, 0.080, 0.040), vec3(0.20, 0.18, 0.09), n.r * 0.6);
       vec3 belly = mix(vec3(0.50, 0.52, 0.50), vec3(0.78, 0.80, 0.80), scale * 0.5 + 0.3 * m.r);
-      belly = mix(belly, belly * vec3(0.86, 0.90, 0.88), smoothstep(-0.02, -0.09, y)); c = mix(belly, back, smoothstep(line - 0.005, line + 0.03, y));
+      belly = mix(belly, belly * vec3(0.86, 0.90, 0.88), smoothstep(-0.02, -0.09, y)); belly = mix(belly, vec3(0.62, 0.70, 0.72) * (0.85 + 0.3 * m.r), smoothstep(0.30, 0.335, x) * 0.7); c = mix(belly, back, smoothstep(line - 0.005, line + 0.03, y));
       c = mix(c, vec3(0.50, 0.018, 0.015) * (0.75 + 0.4 * scale), red * 0.95);
       vec3 shimmer = mix(vec3(0.005, 0.18, 0.42), vec3(0.02, 0.44, 0.52), clamp(0.55 + 0.9 * dot(N0, vec3(0.0, 0.8, 0.3)) - 0.3 * nv0, 0.0, 1.0));
       c = mix(c, shimmer, blue); cEmit = shimmer * blue * 0.05;
-      c = mix(c, vec3(0.10, 0.10, 0.06), smoothstep(0.44, 0.49, x) * 0.6);
+      c = mix(c, vec3(0.16, 0.155, 0.095), smoothstep(0.445, 0.495, x) * smoothstep(-0.034, 0.0, y) * 0.75); c = mix(c, vec3(0.50, 0.50, 0.44), smoothstep(0.455, 0.485, x) * smoothstep(-0.012, -0.022, y) * 0.5);
+      float slit = abs(y + 0.009 + (0.5 - x) * 0.40), jaw = smoothstep(0.452, 0.468, x); c = mix(c, vec3(0.055, 0.035, 0.028), jaw * smoothstep(0.0048, 0.0016, slit) * 0.9); c *= 1.0 + 0.20 * jaw * smoothstep(0.004, 0.007, slit) * smoothstep(0.013, 0.008, slit); // mouth with a paler lip
+      c = mix(c, vec3(0.03), smoothstep(0.0052, 0.0026, length(vec2(x - 0.466, y - 0.021))) * 0.85);                                        // nostril
       gFilm = 1.2; cRough = mix(0.26, 0.18, blue);
     } else if (kind == 1) {                            // pygmy cory: silver with a black line from nose to tail
       float mid = 0.010 + 0.012 * smoothstep(0.1, 0.4, x);
@@ -2223,14 +2228,16 @@ const FISH_FRAG = /* glsl */`
       c = mix(c, vec3(0.16, 0.12, 0.09), smoothstep(-0.045, -0.058, y) * 0.8);
       cRough = 0.48; gFilm = 0.7; gThin = 0.1; cBump = vSize * 0.0011 * scale;
     }
-    float gill = smoothstep(0.012, 0.0, abs(x - 0.315 - 0.25 * y * y * 8.0 + 0.02)) * smoothstep(0.075, 0.04, abs(y));
-    c *= 1.0 - 0.35 * gill; cBump += vSize * 0.00022 * scale;
+    float ga = x - 0.297 - 2.0 * y * y, gill = smoothstep(0.010, 0.0, abs(ga)) * smoothstep(0.080, 0.045, abs(y + 0.006)), pre = smoothstep(0.006, 0.0, abs(x - 0.352 - 3.4 * (y + 0.01) * (y + 0.01))) * smoothstep(0.052, 0.03, abs(y + 0.018));
+    c *= 1.0 - 0.42 * gill - (kind == 0 || kind == 1 ? 0.16 * pre : 0.0); c *= 1.0 + 0.16 * smoothstep(0.004, 0.012, ga) * smoothstep(0.030, 0.014, ga) * smoothstep(0.075, 0.03, abs(y)); cBump += vSize * 0.0011 * smoothstep(-0.004, 0.006, ga);
+    if (kind != 4) { float te = smoothstep(-0.300, -0.352, x), rr = smoothstep(0.34, 0.12, abs(fract(v * 9.0) - 0.5)); vec3 ft = kind == 0 ? mix(vec3(0.62, 0.62, 0.56), vec3(0.45, 0.05, 0.04), 0.7) : kind == 1 ? vec3(0.55, 0.50, 0.40) : kind == 2 ? vec3(0.06, 0.045, 0.03) : vec3(0.11, 0.085, 0.06); c = mix(c, ft * (0.75 + 0.4 * rr), te * 0.65); A = 1.0 - te * (0.80 - 0.30 * rr); } // scales thin out over the roots of the tail rays cBump += vSize * 0.00022 * scale;
     if (kind < 3 && y < 0.0) c = mix(c, c * vec3(0.95, 0.74, 0.66), vA.y * 0.5 * smoothstep(0.3, 0.1, x) * smoothstep(-0.1, 0.05, x)); // hollow belly looks grey-pink
   } else if (part == 1) {                              // fin: clear membrane between rays
     float id = vPart.z, t = vPart.w, rays = id < 0.5 ? 18.0 : id < 1.5 ? 9.0 : id < 2.5 ? 2.0 : 8.0;
-    float ray = smoothstep(0.34, 0.10, abs(fract(vTex.x * rays) - 0.5)) * (1.0 - 0.35 * t), lead = smoothstep(0.05, 0.0, vTex.x) + (id < 0.5 ? smoothstep(0.95, 1.0, vTex.x) : 0.0);
+    float fx = vTex.x * rays, fa = fwidth(fx), split = smoothstep(0.35, 0.62, t); // every ray forks on its way to the hem
+    float ray = mix(smoothstep(0.24 + fa, 0.08, abs(fract(fx) - 0.5)), smoothstep(0.28 + 2.0 * fa, 0.10, abs(fract(fx * 2.0) - 0.5)) * 0.8, split) * (1.0 - 0.30 * t) * (0.93 + 0.07 * sin(t * 70.0)), lead = smoothstep(0.05, 0.0, vTex.x) + (id < 0.5 ? smoothstep(0.95, 1.0, vTex.x) : 0.0);
     vec3 tint = kind == 0 ? vec3(0.62, 0.62, 0.56) : kind == 1 ? vec3(0.55, 0.50, 0.40) : kind == 2 ? vec3(0.50, 0.44, 0.32) : vec3(0.11, 0.085, 0.06);
-    A = 0.15 + 0.34 * ray + 0.40 * lead;
+    A = 0.23 + 0.28 * ray + 0.34 * lead;
     if (kind == 2) { float row = smoothstep(0.35, 0.7, sin(t * 16.0 + vTex.x * 2.0)) * ray; tint = mix(tint, vec3(0.10, 0.07, 0.04), row); A += 0.35 * row; if (id < 0.5) { float w = smoothstep(0.30, 0.0, t); tint = mix(tint, vec3(0.05, 0.035, 0.025), w); A = max(A, 0.85 * w); } }
     if (kind == 1 && id < 0.5) A *= 0.8;
     if (kind == 0 && id < 0.5) { tint = mix(tint, vec3(0.45, 0.05, 0.04), smoothstep(0.35, 0.0, t) * 0.7); A += 0.3 * smoothstep(0.3, 0.0, t); }
@@ -2243,13 +2250,14 @@ const FISH_FRAG = /* glsl */`
     A *= 1.0 - 0.45 * smoothstep(0.86, 1.0, t);
     c = tint; gThin = 0.9; gFilm = 0.4; cRough = 0.35;
   } else if (part == 2) {                              // eye: black pupil, metallic iris, dark rim
-    vec2 e = vec2(vBody.x, vBody.y) - (kind == 0 ? vec2(0.425, 0.012) : kind == 1 ? vec2(0.375, 0.036) : kind == 2 ? vec2(0.375, 0.030) : kind == 4 ? vec2(0.432, 0.016) : vec2(0.365, 0.066)); e.y += 0.013 * vC.y; // a cory blinks by turning the eye down
-    float r = length(e) / (kind == 0 ? 0.032 : kind == 1 ? 0.028 : kind == 2 ? 0.025 : kind == 4 ? 0.0175 : 0.017);
+    vec4 E = eyeOf(kind); float sd = vBody.z < 0.0 ? -1.0 : 1.0; vec3 e3 = (vBody - vec3(E.x, E.y, sd * (E.z - E.w * 0.42))) / vec3(E.w, E.w, E.w * 0.72); e3.y += 0.46 * vC.y; // a cory blinks by turning the eye down
+    float r = acos(clamp(dot(normalize(e3), normalize(vec3(kind == 1 ? 0.16 : 0.10, kind == 1 ? 0.26 : 0.05, sd))), -1.0, 1.0)) / 1.16;   // round from any side
     vec3 iris = kind == 0 ? vec3(0.42, 0.55, 0.55) : kind == 1 ? vec3(0.46, 0.38, 0.20) : kind == 2 ? vec3(0.52, 0.40, 0.17) : kind == 4 ? vec3(0.035, 0.085, 0.110) : vec3(0.20, 0.13, 0.06);
-    if (kind == 0) iris = mix(iris, vec3(0.05, 0.42, 0.55), smoothstep(-0.2, 0.7, e.y / 0.032));
-    c = mix(vec3(0.004), iris * (0.8 + 0.5 * m.b), smoothstep(0.50, 0.58, r)); c = mix(c, vec3(0.02), smoothstep(0.86, 0.98, r));
+    if (kind == 0) iris = mix(vec3(0.66, 0.72, 0.70), vec3(0.04, 0.46, 0.60), smoothstep(-0.1, 0.6, e3.y));
+    float pu = kind == 4 ? 0.50 : 0.44; c = mix(vec3(0.004), iris * (0.72 + 0.6 * m.b) * (1.0 + 0.5 * smoothstep(pu + 0.12, pu + 0.03, r)), smoothstep(pu, pu + 0.05, r)); c = mix(c, vec3(0.018), smoothstep(0.84, 0.95, r));
+    c += vec3(0.75, 0.80, 0.80) * smoothstep(0.955, 0.985, dot(N0, normalize(V0 + (viewMatrix * vec4(-0.35, 0.95, 0.25, 0.0)).xyz))) * 0.55;
     cRough = 0.10; gFilm = 1.6;
-  } else if (part == 3) { c = kind == 1 ? vec3(0.42, 0.34, 0.24) : vec3(0.13, 0.095, 0.06); A = 0.92; gThin = 0.5; }
+  } else if (part == 3) { c = kind == 1 ? mix(vec3(0.60, 0.44, 0.34), vec3(0.66, 0.56, 0.42), vPart.w) * (vPart.z > 0.5 ? 1.05 : 0.9) : vec3(0.13, 0.095, 0.06); A = 0.95; gThin = 0.5; }
   else { float r = length(vec2((vBody.x - 0.425) / 0.044, vBody.z / 0.055)); c = mix(vec3(0.20, 0.10, 0.085), vec3(0.62, 0.46, 0.38), smoothstep(0.35, 0.75, r)); gThin = 0.4; }
   if (vA.z > 0.0 && part != 2) { c = mix(c, vec3(0.55, 0.50, 0.44) * (0.7 + 0.4 * n.r), vA.z * 0.6); gFilm *= 1.0 - 0.6 * vA.z; }
   if (vA.z > 0.5 && part == 2) c = mix(c, vec3(0.55, 0.55, 0.52), 0.7);

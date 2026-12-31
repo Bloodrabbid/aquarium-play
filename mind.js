@@ -12,7 +12,7 @@ export function natureText(id, male, only) { const n = typeof id === 'object' ? 
 export function newMind(id, r) { return { n: nature(id), hun: 0.3 + 0.3 * r, fear: 0, tire: r * 0.5, itch: r, cur: 0.4, act: 'graze', why: '', meal: null, scare: null, at: 0 }; }
 // dt — секунды сцены; e — сытость из модели (0..1); film — сколько налёта под ногами
 export function feel(m, dt, { e = 1, busy = 'graze', film = 0.5, night = 0, threat = 0, brood = 0, tiny = 0, calm = false }) {
-  const need = clamp(1.15 - e); m.hun = clamp(m.hun + dt * (0.0035 + 0.004 * m.n.greedy) - (busy === 'graze' ? dt * 0.016 * film : busy === 'feast' ? dt * 0.05 : 0), need * 0.8, 1);
+  const need = clamp(1.15 - e); m.hun = clamp(m.hun + dt * (0.0035 + 0.004 * m.n.greedy) - (busy === 'graze' ? dt * 0.016 * film : busy === 'feast' ? dt * 0.05 : 0), need * 0.8, clamp(0.34 + (1 - e) * 1.1));   // сытая креветка щиплет налёт от скуки, но не голодает
   m.fear = clamp(Math.max(m.fear - dt * (0.05 + 0.07 * m.n.bold), threat * (1.15 - 0.6 * m.n.bold), brood * 0.16 + tiny * 0.22));
   m.tire = clamp(m.tire + dt * (busy === 'swim' ? 0.03 : busy === 'rest' ? -0.05 : 0.0022) * (night > 0.5 ? 0.6 : 1)); m.itch = clamp(m.itch + dt * (0.006 + 0.012 * m.n.tidy) - (busy === 'groom' ? dt * 0.16 : 0));
   m.cur = clamp(m.cur + dt * (0.004 + 0.01 * m.n.lively) * (night > 0.5 ? 1.5 : 1) * (calm ? 0.4 : 1) - (busy === 'swim' ? dt * 0.12 : 0)); if (m.meal) { m.meal.k -= dt * 0.0006; if (m.meal.k <= 0) m.meal = null; } if (m.scare) { m.scare.k -= dt * 0.02; if (m.scare.k <= 0) m.scare = null; }

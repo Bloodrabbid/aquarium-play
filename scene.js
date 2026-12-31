@@ -820,7 +820,7 @@ function stemGeometry(base, nodes) {
 }
 const triBuf = () => { const p = [], n = [], t = [], u = []; return { p, n, t, tri(a, b, c, ta, tb, tc, nn = [0, 1, 0], uv = [-1, 0, -1, 0, -1, 0]) { p.push(...a, ...b, ...c); t.push(ta, tb, tc); u.push(...uv); n.push(...nn, ...nn, ...nn); }, done: () => ({ p: new THREE.Float32BufferAttribute(p, 3), n: new THREE.Float32BufferAttribute(n, 3), t: new THREE.Float32BufferAttribute(t, 1), u: new THREE.Float32BufferAttribute(u, 2) }) }; };
 // one piece of stalk: half a step below the whorl to half a step above it, with a hair of overlap
-function stalk(B, half) { const h = half + 0.02, u = [-3, 0, -3, 0, -3, 0], n = [0, 0.4, 1]; B.tri([-1, -h, 0], [1, -h, 0], [1, h, 0], 0.12, 0.12, 0.12, n, u); B.tri([-1, -h, 0], [1, h, 0], [-1, h, 0], 0.12, 0.12, 0.12, n, u); }
+function stalk(B, half) { const h = half + 0.07, u = [-3, 0, -3, 0, -3, 0], n = [0, 0.4, 1]; B.tri([-1, -h, 0], [1, -h, 0], [1, h, 0], 0.12, 0.12, 0.12, n, u); B.tri([-1, -h, 0], [1, h, 0], [-1, h, 0], 0.12, 0.12, 0.12, n, u); }
 
 function buildStems(ctx) {
   const { hL, hW, H, k, soilAt, high } = ctx, r = makeRng(ctx.seed + 9), ks = Math.min(1.15, k), lvl = H - 2;
@@ -1559,12 +1559,16 @@ function buildRoom(roomScene, shared) {
     all.add(new THREE.Mesh(chestGeometry(x0, x1, zw + 1, zf, fy), chestMat));
     const G = new Geo(), white = 0xd9d6cf; G.add(rbox(500, 7, 1.6, 0.4), white, 0.55, 0, at(0, fy + 3.5, zw + 0.8));
     const kn = name === 'printer' ? 0.5 : 0.5; for (const s of [-1, 1]) for (const y of [-13, -36]) if (y - 4 > fy + 10) G.add(new THREE.SphereGeometry(1.0, 16, 10), 0xa9824c, 0.32, 0.9, at(lerp(x0, x1, 0.5 + s * 0.25), y, zf + 0.7));
-    if (name === 'chest') { shelfParts(G, zw, Math.max(30, ctx.hL + 12)); wallParts(G, zw, Math.min(-37, -ctx.hL - 15)); } if (ctx.land && name !== 'printer') careParts(G, ctx, zw); if (name === 'window') windowParts(G, zw); if (name === 'radiator') radiatorParts(G, x1 + 3, zw, fy); if (name === 'printer') printerParts(G, ctx.hL + 27, zw + 21, -1.1);
+    if (name === 'chest') { shelfParts(G, zw, Math.max(30, ctx.hL + 12)); wallParts(G, zw, Math.min(-37, -ctx.hL - 15)); cornerParts(G, zw, fy, x1 + 27); lampAt(x1 + 56, zw + 17, fy, zw); } if (ctx.land && name !== 'printer') careParts(G, ctx, zw); if (name === 'window') windowParts(G, zw); if (name === 'radiator') radiatorParts(G, x1 + 3, zw, fy); if (name === 'printer') printerParts(G, ctx.hL + 27, zw + 21, -1.1);
     place.add(new THREE.Mesh(G.build(), trim));
     if (name === 'window') { outMat = outsideMaterial(shared); const o = new THREE.Mesh(new THREE.PlaneGeometry(80, 95), outMat); o.position.set(-25, 51.5, zw - 10.5); place.add(o); }
     return { x0, x1, zf, zw, fy };
   };
   let outMat = null;
+  // торшер за растением: вечером правый угол комнаты тёплый, а не чёрный
+  const shadeMat = roomShader(/* glsl */`void main(){ float n = clamp(max(uAq[9].w, 1.1 - 1.3 * uAq[17].w), 0., 1.), y = vUv.y; vec3 day = vec3(.62, .55, .45) * (roomAmb(vW, vec3(0., 0., 1.)) + roomDirect(vW, vec3(0., 0., 1.)) * .5); vec3 lit = vec3(1.55, .84, .36) * (1.15 - .55 * abs(y - .42)); gl_FragColor = vec4(mix(day, lit, n), 1.); }`, { side: THREE.DoubleSide });
+  const haloMat = roomShader(/* glsl */`void main(){ vec2 q = (vUv - .5) * 2.; float d = length(q * vec2(1., .92)), a = pow(max(1. - d, 0.), 2.2) * clamp(max(uAq[9].w, 1.1 - 1.3 * uAq[17].w), 0., 1.); gl_FragColor = vec4(vec3(.50, .235, .085) * a, a); }`, { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+  const lampAt = (x, z, fy, zw) => { const s = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 13, 19, 36, 1, true), shadeMat); s.position.set(x, 46, z); place.add(s); const h = new THREE.Mesh(new THREE.PlaneGeometry(170, 150), haloMat); h.position.set(x - 4, 44, zw + 0.4); h.renderOrder = 5; place.add(h); };
   return { setPlace, group: all };
 }
 
@@ -1587,6 +1591,14 @@ function wallParts(G, zw, cx) {
   const frame = (x, y, w, h, wood) => { G.add(rbox(w, h, 1.6, 0.35), wood, 0.5, 0, at(x, y, zw + 0.5)); G.add(rbox(w - 2.4, h - 2.4, 0.5, 0.05), 0xe9dfc8, 0.9, 0, at(x, y, zw + 1.35)); };
   frame(cx - 6, 47, 21, 29, 0x3b2719); G.add(tube([V3(cx - 7, 36.5, zw + 1.75), V3(cx - 6.2, 46, zw + 1.75), V3(cx - 4.8, 57, zw + 1.75)], 0.18, 5, 12), 0x4a5a2c, 0.9); for (let i = 0; i < 9; i++) { const t = i / 9, sd = i % 2 ? 1 : -1; blade(cx - 6.9 + t * 1.8, 38.5 + t * 17, -sd * (1.15 - 0.4 * t), 7.2 * (1 - 0.45 * t), 1.5 * (1 - 0.4 * t), [0x47632e, 0x5c7a3a, 0x38522a][i % 3]); } blade(cx - 4.9, 56, -0.1, 3.6, 0.8, 0x5c7a3a);
   frame(cx + 10.5, 36, 12.5, 16, 0x8a6236); for (let i = 0; i < 7; i++) blade(cx + 10.5, 31.5, (i - 3) * 0.30, 8.6 - Math.abs(i - 3) * 1.0, 0.95, [0x7a3b34, 0x8f5a3c, 0x5d6a34][i % 3]);
+}
+// a tall floor plant right of the chest, in front of the standing lamp
+function cornerParts(G, zw, fy, x) {
+  const r = makeRng(31), z = zw + 20, greens = [0x568f48, 0x6aa556, 0x467d3c, 0x82b566], top = fy + 27;
+  G.add(new THREE.LatheGeometry([[0, 0], [9, 0], [11.5, 2], [13.2, 22], [13.6, 26], [12.4, 26.6], [12, 24.5], [0, 24]].map((q) => new THREE.Vector2(...q)), 36), 0xb8a48c, 0.8, 0, at(x, fy, z)); G.add(cyl(12, 12, 0.6, 28), 0x2a1e16, 1, 0, at(x, fy + 24.6, z));
+  G.add(cyl(1.3, 1.3, 124, 12), 0x2b2622, 0.4, 0.8, at(x + 29, fy + 62, zw + 17)); G.add(cyl(11, 12, 2, 32), 0x2b2622, 0.4, 0.8, at(x + 29, fy + 1, zw + 17));
+  const blade = () => { const p = [], n = 54; for (let i = 0; i <= n; i++) { const a = -Math.PI + i / n * Math.PI * 2, b = Math.abs(a), cut = b > 0.5 && b < 2.5 ? Math.pow(Math.max(0, Math.sin(b * 8.2)), 5) * 0.42 : 0, q = (9.6 + 2.2 * Math.cos(a) - (b > 2.75 ? (b - 2.75) * 9 : 0)) * (1 - cut); p.push(new THREE.Vector2(q * Math.sin(a), q * Math.cos(a) * 1.12 + 7)); } const g = new THREE.ShapeGeometry(new THREE.Shape(p), 1), P = g.attributes.position; for (let i = 0; i < P.count; i++) { const X = P.getX(i), Y = P.getY(i); P.setZ(i, 0.16 * Math.abs(X) - 0.012 * Y * Y); } g.computeVertexNormals(); return g; };
+  for (let i = 0; i < 17; i++) { const t = i / 16, a = i * 2.4 + 0.6, h = lerp(26, 112, Math.pow(t, 0.8)) + r() * 8, q = lerp(26, 9, t) + r() * 7, e = V3(x + Math.cos(a) * q, top + h, z + 4 + Math.sin(a) * q * 0.45), s = lerp(1.15, 0.8, t) * (0.85 + 0.3 * r()); G.add(tube([V3(x + Math.cos(a) * 3, top - 3, z), V3(x + Math.cos(a) * q * 0.35, top + h * 0.62, z + 2), e.clone()], 0.55, 6, 14), 0x4e6a35, 0.7); const m = new THREE.Matrix4().compose(e, new THREE.Quaternion().setFromEuler(new THREE.Euler(2.15 + r() * 0.45, Math.cos(a) * 0.75, -Math.cos(a) * 0.55, 'YXZ')), V3(s, s, s)), c = greens[i % 4]; G.add(blade(), c, 0.9, 0, m); G.add(blade().scale(-1, 1, 1), c, 0.9, 0, m); }
 }
 // beside the big world: a glass mister on the left, a stoneware vase with dry branches behind on the right
 function careParts(G, ctx, zw) {
@@ -2251,7 +2263,8 @@ export function createScene(canvas, opts = {}) {
       case 'tray': return { t: V3(0, 0.6, 0), yaw: 0, pitch: 1.12, w: tray.size.L + 1.9, h: tray.size.W + 1.2, d: 2, fov: 30 };   // straight down into the white tray
       case 'bag': return T.bag.frame();
       case 'test': return { t: V3(0.06 * hL, H * 0.40, 0), yaw: -0.05, pitch: 0.10, w: L * 0.5, h: H * 0.62, d: hW, fov: 34 };
-      default: return wideTank() ? { t: V3(0, (H + 4.6) / 2 - 0.8, 0), yaw: -0.075, pitch: 0.13, w: L + 3.4, h: H + 9.5, d: hW, fov: 34 } : fitTank();
+      default: { const cn = (cat === 'near' || cat === 'sleep') && frameR.right > viewW * 0.12 ? (S.place === 'radiator' || S.place === 'printer' ? -1 : 1) : 0;   // the cat beside the tank peeks out from under the panel
+        return wideTank() ? { t: V3(cn * 5.5, (H + 4.6) / 2 - 0.8, 0), yaw: -0.075, pitch: 0.13, w: L + 3.4 + (cn ? 13 : 0), h: H + 9.5, d: hW, fov: 34 } : fitTank(); }
     }
   }
   // A phone held upright: the whole frame of the tank and the lamp fit exactly between the sides. The taller the free space,
@@ -2301,6 +2314,8 @@ export function createScene(canvas, opts = {}) {
   // places worth a look: finds, bare plants, the pipe that shrimp climb, a dead shrimp on the ground
   function spotOf(kind) {
     if (!ctx) return null; const s = critters.where(kind, ctx, W.level); if (s) return s; const L = Math.max(4, W.level), { hL, hW } = ctx;
+    if (kind === 'plants' && T.stems.pts?.length) { // the thickest clump that is not hidden behind wood or stones
+      const a = T.stems.pts; let b = null, bs = -1; for (let i = 0; i < a.length; i += Math.max(1, Math.floor(a.length / 36))) { const p = a[i], y = ctx.soilAt(p.x, p.z) + 5; let s = 0; for (const q of a) if (Math.abs(q.x - p.x) < 5 && Math.abs(q.z - p.z) < 5) s++; eyeV.set(p.x, y, p.z + 1.5); tmp.set(0, 0.12, 1).normalize(); if (march(eyeV, tmp, 0.2, 60) < Infinity) s *= 0.12; if (s > bs) { bs = s; b = p; } } return { p: V3(b.x, ctx.soilAt(b.x, b.z) + 5.5, b.z + 1), w: 13, pitch: 0.12 }; }
     if (kind === 'plants') { const a = T.stems.pts || [], n = a.length || 1, x = a.length ? a.reduce((q, p) => q + p.x, 0) / n : 0.5 * hL, side = a.filter((p) => p.x > 0.3 * hL), l = side.length > 3 ? side : a, cx = l.length ? l.reduce((q, p) => q + p.x, 0) / l.length : x, cz = l.length ? l.reduce((q, p) => q + p.z, 0) / l.length : -0.4 * hW; return { p: V3(cx, ctx.soilAt(cx, cz) + 5.5, cz + 1), w: 13, pitch: 0.12 }; }
     if (kind === 'vroot') { const v = T.vine, q = S.gear.vine; if (!v || !q || q.jar) return null; const d = Math.min(q.rt * 0.5, L * 0.42); return { p: V3(v.base.x * 0.94, L - d, v.base.z + 1), w: clamp(q.rt * 0.8, 11, 20), pitch: 0.06 }; }
     if (kind === 'vleaf') { const v = T.vine; return v ? { p: V3(v.base.x * 0.86, ctx.H + 4.5, v.base.z + 1), w: 21, pitch: 0.10 } : null; }
