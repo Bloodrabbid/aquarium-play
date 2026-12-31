@@ -80,7 +80,7 @@ class Geo {
   }
   // long: no edge stays longer than this (cm, 0 = as it is). Smooth light is worked out at the corners, so they must not be too far apart. An edge is
   // always cut in its middle, whichever side asks for it, so no cracks open between neighbours
-  build(long = 4) {
+  build(long = 7) {
     if (long) {
       const { p, n, uv, c, m } = this, L = long * long, mid = new Map(), out = [], todo = this.i, d2 = (a, b) => (p[a * 3] - p[b * 3]) ** 2 + (p[a * 3 + 1] - p[b * 3 + 1]) ** 2 + (p[a * 3 + 2] - p[b * 3 + 2]) ** 2;
       const half = (a, b) => { const k = a < b ? a * 1e6 + b : b * 1e6 + a; let q = mid.get(k); if (q !== undefined) return q; q = p.length / 3; mid.set(k, q); for (let i = 0; i < 3; i++) { p.push((p[a * 3 + i] + p[b * 3 + i]) / 2); c.push((c[a * 3 + i] + c[b * 3 + i]) / 2); } const x = n[a * 3] + n[b * 3], y = n[a * 3 + 1] + n[b * 3 + 1], z = n[a * 3 + 2] + n[b * 3 + 2], l = Math.hypot(x, y, z) || 1; n.push(x / l, y / l, z / l); for (let i = 0; i < 2; i++) { uv.push((uv[a * 2 + i] + uv[b * 2 + i]) / 2); m.push((m[a * 2 + i] + m[b * 2 + i]) / 2); } return q; };
@@ -589,7 +589,7 @@ const GROW_V = 'vec3 aqGrow(vec3 c, vec3 p){ float g = uAq[8].w * vLa.x * (1. - 
 // one material for everything made of plastic, metal, painted things: colour and roughness come from vertices
 function kitMaterial(extra = {}) {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, ...extra });
-  m.defines = { ...m.defines, AQ_METAL: '' }; m.defines.AQ_SHARP = ''; return patch(m, 'kit', { vl: 1, fast: 2,                          // long boxes and tubes are cut to pieces of 4 cm in Geo.build; the edge of the water is found for every point
+  m.defines = { ...m.defines, AQ_METAL: '' }; m.defines.AQ_SHARP = ''; return patch(m, 'kit', { vl: 1, fast: 2,                          // long boxes and tubes are cut to pieces of 7 cm in Geo.build; the edge of the water is found for every point
     vp: 'attribute vec2 aRM; varying vec2 vRM;', vb: 'vRM = aRM;', fp: 'varying vec2 vRM;',
     fr: 'roughnessFactor = vRM.x;', fn: 'metalnessFactor = vRM.y;',
   });
@@ -2860,7 +2860,7 @@ export function createScene(canvas, opts = {}) {
   // every pass of a frame shows the same world: places of things are worked out once, not again for each mirror, shade and main picture
   function draw(dt) { const dist = placeCamera(dt); try { passes(dt, dist); } finally { scene.matrixWorldAutoUpdate = true; } }
   function passes(dt, dist) {
-    if (T.soil?.userData.macro && foc.q) T.soil.userData.macro(foc.q.x, foc.q.z, macro > 0.3 && foc.ln < 9); W.lampZ = damp(W.lampZ, view === 'surface' ? -ctx.hW * 0.66 : 0, dt > 0.09 ? 40 : 7, dt); T.top.lamp.position.z = W.lampZ; T.top.lamp.rotation.z = shakeA > 0.01 ? Math.sin(time * 9) * 0.012 * shakeA : 0; life?.show(); renderer.getDrawingBufferSize(size); shared.uPx.value = size.y / Math.tan(camera.fov * PI / 360) / 2 * camera.zoom; scene.updateMatrixWorld(); scene.matrixWorldAutoUpdate = false; { let q = AQ[102] > 0 ? 8 : 0; const a = PUSH.now; for (let i = 3; i < a.length && a[i] > 0; i += 4) if (a[i] > q) q = a[i]; near.run(T, ctx, camera, W.level, q, creatureG.children.find((o) => o.name === 'cat'), shared.uPx.value, macro > 0.3 ? dist : zm.z > 2 ? zm.focus : 0, macro > 0.3 ? (foc.ok ? foc.len * 0.42 : 5) + 3 : 11); } renderer.info.reset();
+    if (T.soil?.userData.macro && foc.q) T.soil.userData.macro(foc.q.x, foc.q.z, macro > 0.3 && foc.ln < 9); W.lampZ = damp(W.lampZ, view === 'surface' ? -ctx.hW * 0.66 : 0, dt > 0.09 ? 40 : 7, dt); T.top.lamp.position.z = W.lampZ; T.top.lamp.rotation.z = shakeA > 0.01 ? Math.sin(time * 9) * 0.012 * shakeA : 0; life?.show(); renderer.getDrawingBufferSize(size); shared.uPx.value = size.y / Math.tan(camera.fov * PI / 360) / 2 * camera.zoom; scene.updateMatrixWorld(); scene.matrixWorldAutoUpdate = false; { let q = AQ[102] > 0 ? 8 : 0; const a = PUSH.now; for (let i = 3; i < a.length && a[i] > 0; i += 4) if (a[i] > q) q = a[i]; if (!T.solid) { T.solid = []; tankG.traverse((o) => { if (o.isMesh && !o.isInstancedMesh && (o.material === shared.kit || o.material === shared.rubber) && o.geometry.index?.count > 2400) T.solid.push(o); }); } near.run(T, ctx, camera, W.level, q, creatureG.children.find((o) => o.name === 'cat'), shared.uPx.value, macro > 0.3 ? dist : zm.z > 2 ? zm.focus : 0, macro > 0.3 ? (foc.ok ? foc.len * 0.42 : 5) + 3 : 11); } renderer.info.reset();
     // corners read the shade and the stems of the frame before, see NODES
     if (SHADE.fresh) turnShade();
     const eye = camera.position, jump = (eye.x - nodeEye.x) ** 2 + (eye.y - nodeEye.y) ** 2 + (eye.z - nodeEye.z) ** 2 > 4 || dt > 0.09;
