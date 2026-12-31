@@ -5,8 +5,8 @@ const pair = (a, b) => el(`<div class="cnt two2"><div><b>${a[0]}</b><span>${a[1]
 
 export function createAssembly(X) {
   const { C, E, nf, plural, setLine, setPrim, setEnter, sfx, flow, buzz } = X, G = () => X.G, c = () => X.G.cfg, A = () => (X.G.asm ||= {}), B = () => X.scene()?.bench;
-  const dock = (o) => X.dock({ ...o, sec: [], chips: (o.sec || []).filter(Boolean) }); // побочные действия лежат плашками на самой сцене, внизу одна главная кнопка
-  let run = null, tid = 0; // run — то, что крутится каждый кадр у текущего шага
+  const dock = (o) => X.dock({ ...o, sec: [], chips: [...(o.sec || []).filter(Boolean), ...(o.id === 'build' && many ? [['Всё сразу', () => { fast(); done(); }, 'Поставить всё из этого похода за меня']] : [])] }); // побочные действия лежат плашками на самой сцене, внизу одна главная кнопка
+  let many = false, run = null, tid = 0; // run — то, что крутится каждый кадр у текущего шага
   const loop = (f) => { const id = ++tid; let last = performance.now(); run = f; const t = (n) => { if (id !== tid) return; const dt = min(0.05, (n - last) / 1000); last = n; f(dt); if (id === tid) requestAnimationFrame(t); }; requestAnimationFrame(t); };
   const halt = () => { tid++; run = null; B()?.stop(); flow(null); }, wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const use = (k, a, h) => { const t = B().use(k, a, h); X.hud(); return t; }; // с инструментом в руке появляется кнопка камеры
@@ -18,21 +18,22 @@ export function createAssembly(X) {
   /* ───────── шаги ───────── */
   const hard = () => c().wood || c().stone !== 'none' || c().cave || c().items.length;
   const ALL = [['level', () => 1], ['rinse', () => c().soil !== 'none' && c().soil !== 'active'], ['soil', () => c().soil !== 'none'], ['wood', () => c().wood], ['stone', () => c().stone !== 'none'], ['cave', () => c().cave], ['items', () => c().items.length], ['filter', () => c().filter !== 'none'], ['heater', () => c().heater], ['plants', () => c().plants === 'many' && c().soil !== 'none'], ['ties', () => c().plants !== 'none' && hard()], ['cable', () => 1]];
-  const list = () => ALL.filter((s) => s[1]()).map((s) => s[0]);
+  const hands = () => C.TRIPS[G().trip]?.hands, list = () => ALL.filter((s) => s[1]() && (!hands() || hands().includes(s[0]))).map((s) => s[0]);   // в походе только шаги для того, что куплено в нём
   function step(i = 0) {
-    halt(); const L = list(), k = L[i]; if (!B()) { fast(); return done(); } if (!k) return done(); X.mark({ s: 'build', i }); X.bucket(null);
+    halt(); const L = list(), k = L[i]; many = G().trip != null && !i && L.length > 1; if (!B()) { fast(); return done(); } if (!k) return done(); X.mark({ s: 'build', i }); X.bucket(null);
     const go = () => step(i + 1), back = i ? () => step(i - 1) : null; S[k]({ aux: `${i + 1} из ${L.length}`, back, go, first: !i });
   }
-  function done() { halt(); B()?.unstone?.(); E.spend(G(), 'setup', 40); E.setup(G()); G().phase = 'fill'; X.mark({ s: 'fill' }); X.toFill(); }
+  function done() { halt(); many = false; B()?.unstone?.(); if (G().trip != null) { if (G().trip < C.TRIPS.length - 1) { E.spend(G(), 'setup', 12); return X.nextTrip(); } delete G().trip; } E.spend(G(), 'setup', 40); E.setup(G()); G().phase = 'fill'; X.mark({ s: 'fill' }); X.toFill(); }
   function fast() { // всё за хозяина и по плану, без анимации
-    const g = c(); g.level = true; g.rinsed = 1; g.soaked = true; g.loop = true; if (g.soil !== 'none') { g.soilDepth = 3; g.hmap = null; g.hv = (g.hv || 0) + 1; } g.beds = g.ties = g.woodT = g.stoneT = g.caveT = null; G().asm = { soil: 1, wood: 1, stone: 1, cave: 1, items: 1, filter: 1, heater: 1, plants: 1, ties: 1, lamp: 1 }; E.spend(G(), 'setup', 75); X.paint(); }
+    const g = c(), h = hands(), on = (k) => !h || h.includes(k); if (on('level')) g.level = true; if (on('soil')) { g.rinsed = 1; g.soaked = true; if (g.soil !== 'none') { g.soilDepth = 3; g.hmap = null; g.hv = (g.hv || 0) + 1; } g.woodT = g.stoneT = g.caveT = null; } if (on('plants')) { g.loop = true; g.beds = g.ties = null; }
+    const all = { soil: 1, wood: 1, stone: 1, cave: 1, items: 1, filter: 1, heater: 1, plants: 1, ties: 2, lamp: 1 }; if (!h) G().asm = all; else for (const k in all) if (on(k === 'lamp' ? 'cable' : k)) A()[k] = all[k]; E.spend(G(), 'setup', h ? 6 * h.length : 75); X.paint(); }
   const me = (f) => ['За меня', f, 'Сделать этот шаг за меня'];
 
   const S = {
     /* ── ровно ли стоит ── */
     level(o) {
       X.cam('tank'); X.paint(); const g = G(), a0 = A().tilt ?? (E.hash(g.seed, 77) < 0.5 ? -1 : 1) * (1.4 + 1.2 * E.hash(g.seed, 78)); let ok = 0, a = a0, said = false; const box = el('<div class="lvl" aria-hidden="true"><i></i><s></s><s></s></div>'), fin = () => { c().level = abs(a) < 0.35; A().tilt = a; E.spend(G(), 'setup', c().level ? 10 : 2); o.go(); };
-      dock({ id: 'build', title: 'Поставить ровно', aux: o.aux, line: 'Комод с перекосом. Потяни край аквариума вверх или вниз: пузырёк должен встать между рисками.', short: 1, back: null, hint: 'План: поверхность ровная, под дно тонкая пенка. На перекошенном стекле шов через месяц-другой может потечь.', body: box, hold: HOLD, sec: [me(() => { t.auto = true; }), ...(o.first ? [['Всё сразу', () => { fast(); done(); }, 'Собрать весь аквариум за меня']] : [])], prim: ['Оставить так', fin] });
+      dock({ id: 'build', title: 'Поставить ровно', aux: o.aux, line: 'Комод с перекосом. Потяни край аквариума вверх или вниз: пузырёк должен встать между рисками.', short: 1, back: null, hint: 'План: поверхность ровная, под дно тонкая пенка. На перекошенном стекле шов через месяц-другой может потечь.', body: box, hold: HOLD, sec: [me(() => { t.auto = true; }), ...(o.first && G().trip == null ? [['Всё сразу', () => { fast(); done(); }, 'Собрать весь аквариум за меня']] : [])], prim: ['Оставить так', fin] });
       const t = use('level', a0, { level(x, v) { a = x; box.firstElementChild.style.transform = `translateX(${clamp(x / 2.4, -1, 1) * 118}px)`; const good = abs(x) < 0.16 && abs(v) < 0.6; ok = good ? ok + 1 : 0; if (ok === 14 && !said) { said = true; sfx('click'); buzz(12); setLine('Ровно. Под дно ложится тонкая пенка, она сгладит мелкие неровности.'); setPrim('Дальше'); box.classList.add('ok'); } if (said && abs(x) > 0.35) { said = false; box.classList.remove('ok'); setPrim('Оставить так'); } }, grab() { sfx('scrape'); } });
     },
     /* ── промыть грунт ── */

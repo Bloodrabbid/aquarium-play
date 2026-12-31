@@ -16,6 +16,7 @@ export const GREEN = {
 };
 const NP = 18, NL = 10, NI = 0.32, NS = 0.0022;        // мг азота: на г растений, на г опавшего листа, в одной мокрице, в одной ногохвостке
 export const crabN = (c) => 0.9 + 26 * Math.pow(c.L / 25, 3);
+export const leak = (L) => (L.tight ? 0.008 : 0.036);   // литров в сутки уходит под закрытой крышкой: через вырез, где идёт провод насоса, или только сквозь стык
 export const inWorld = (G) => G.land || null;
 export const green = (L) => Object.keys(GREEN).reduce((a, k) => a + (L.g[k] || 0), 0);
 export const share = (L, k) => clamp((L.g[k] || 0) / GREEN[k].cap);
@@ -32,6 +33,7 @@ export function addIso(G, n = 25) { G.land.iso += n; G.N.in += n * NI; G.cost.li
 export function addCrabs(G, n, X, price = 700) { const L = G.land, H = (s) => X.hash(G.seed, L.id, s); for (let i = 0; i < n; i++) { const have = L.crab.filter((c) => c.L > 15), x = i === 0 && !have.some((c) => c.x === 'm') ? 'm' : i < 4 ? 'f' : H(3) < 0.4 ? 'm' : 'f'; L.crab.push({ i: 7e6 + L.id, x, L: +(19 + 4 * H(1)).toFixed(1), e: 0.8, b: G.h - D * (120 + 100 * H(2)), eg: 0, m: H(4), c: floor(H(5) * 3) }); G.N.in += crabN(L.crab.at(-1)); L.id++; } G.cost.life += n * price; touch(G); }
 export function addMini(G, n, X) { const L = G.land; for (let i = 0; i < n; i++) { L.mini.push({ i: 8e6 + L.id, L: 9, b: G.h - D * (60 + 60 * X.hash(G.seed, L.id, 11)) }); L.id++; } G.cost.life += n * 180; touch(G); }
 export const touch = (G) => { const L = G.land; L.best = max(L.best || 0, L.calm || 0); L.hands = G.h; L.pause = max(L.pause || 0, G.h + 4 * D); };   // после вмешательства счёт дней стоит четыре дня: мир привыкает
+export const tend = (G) => { G.land.hands = G.h; };                                                                 // корм, сепия, доливка и промывка губки — обычный уход, счёт дней от них не стоит
 export const quiet = (G) => floor((G.h - (G.land.hands ?? G.land.h0)) / D);                                       // сколько дней внутрь никто не лез
 
 /* ───────── воздух под крышкой: вентилятор и лёд остужают, плед держит тепло ───────── */
@@ -42,7 +44,7 @@ export function airOver(G, t) { const L = G.land, c = L.cool; if (c && G.h >= c.
 export function landHour(G, q, X) {
   const L = G.land, { dt } = q, out = { t: 0, n: 0, dead: 0, ev: 0 }; if (!L) return out; L.o2d = min(L.o2d ?? 99, G.w.o2); if ((10 + G.h) % 24 === 11) { L.o2n = L.o2d; L.o2d = 99; } const F = L.f, k5 = exp(-dt / 5), flow = (n, v) => { F[n] = (F[n] || 0) * k5 + v * (1 - k5) / dt; };
   // влага: под закрытой крышкой вода ходит по кругу, щель выпускает её в комнату
-  const to = clamp(0.985 - 0.42 * L.vent - 0.10 * (1 - clamp(green(L) / 60)) - (q.power ? 0 : 0.03), 0.4, 0.99); L.hum += (to - L.hum) * dt * 5; out.ev = ((L.tight ? 0.0006 : 0.003) + 0.6 * L.vent) * dt * (1.1 - L.hum * 0.4); L.lost += out.ev;
+  const to = clamp(0.985 - 0.42 * L.vent - 0.10 * (1 - clamp(green(L) / 60)) - (q.power ? 0 : 0.03) - 0.22 * (1 - clamp(q.V / 9)), 0.4, 0.99); L.hum += (to - L.hum) * dt * 5; out.ev = (leak(L) + 0.6 * L.vent) * dt * (1.1 - L.hum * 0.4) * clamp((q.V - 1) / 7); if (G.w.gh > 28) { const k = 1 - exp(-0.12 * dt); G.w.gh -= (G.w.gh - 28) * k; G.w.kh = max(1, G.w.kh - (G.w.kh - 12) * k * (G.w.kh > 12)); } L.lost += out.ev;
   L.cond = clamp(L.cond + ((L.hum - 0.72) * (q.lamp > 0 ? 0.6 : 2.2) - L.cond * (q.lamp > 0 ? 1.6 : 0.5) - L.vent * 3 * L.cond) * dt * 3, 0, 1);
   const wet = clamp((L.hum - 0.5) / 0.4), warm = clamp(Math.pow(2, (q.T - 24) / 10), 0.5, 1.4), I = q.lamp * 1.5 + q.sun * 0.25;
   // растения
@@ -59,13 +61,13 @@ export function landHour(G, q, X) {
   // мокрицы: едят сам лист
   { const eat = min(L.lit * 0.05, L.iso * 0.0011 * warm * dt); L.lit -= eat; const N = eat * NL, K = 40 + 2.6 * L.lit, b = L.iso * (0.044 * lq * wet * warm - 0.011) * dt * (1 - min(1, L.iso / K)) - max(0, L.iso - K) * 0.03 * dt, dn = b * NI; L.iso = max(0, L.iso + b); if (L.iso < 0.6) { L.min += L.iso * NI; L.iso = 0; } L.min += N * 0.6 - dn; L.org += N * 0.4; flow('iso', N); }
   // крабы
-  const big = L.crab.filter((c) => c.L >= 15), males = big.filter((c) => c.x === 'm').length, slow = 1 - 0.7 * clamp((21.5 - q.T) / 4); let gone = null, waste = 0;   // на холоде краб почти не ест и не растёт
+  const big = L.crab.filter((c) => c.L >= 15), males = big.filter((c) => c.x === 'm').length, slow = 1 - 0.7 * clamp((21.5 - q.T) / 4); let gone = null, waste = 0; const fd = G.demo ? 1 : DIET[L.diet]?.k || 0; if (G.demo) L.ca = 1; else if (L.crab.length) L.ca = max(0, (L.ca ?? 0.5) - (0.0022 + 0.0011 * big.length) * dt);   // на холоде краб почти не ест и не растёт
   for (const c of L.crab) {
     const m = c.L / 25 * slow, need = 0.045 * (c.L / 25) * (0.45 + 0.55 * slow) * dt, eI = min(L.iso * 0.02 * dt, 0.20 * m * dt * L.iso * L.iso / (L.iso * L.iso + 4200) * (1.6 - c.e)), eS = min(L.sp * 0.02 * dt, 30 * m * dt * L.sp / (L.sp + 2600)), eL = min(L.lit * 0.01, 0.009 * m * dt * lq); L.iso -= eI; L.sp -= eS; L.lit -= eL; const N = eI * NI + eS * NS + eL * NL; waste += N; flow('crab', N);
-    const got = eI * 0.17 + eS * 0.0009 + eL * 3.0 + 0.013 * m * dt; c.e = clamp(c.e + (got - need) / max(0.2, c.L / 25) * 1.25, 0, 1); c.hs = (c.hs || 0) * exp(-dt / 6);
-    const Z = { hunger: c.e < 0.12 ? 0.05 : 0, dry: L.hum < 0.62 ? 0.06 : 0, heat: 0.011 * max(0, q.T - 29), cold: 0.0035 * max(0, 20 - q.T) + 0.02 * max(0, 17.5 - q.T), small: c.L < 9 ? 0.028 * (L.sp < 400 ? 3 : 1) * clamp(L.crab.length / 9, 0.3, 4) : 0, age: (G.h - c.b) / D > 900 ? 0.01 : 0, fight: c.L >= 15 && big.length > 7 ? 0.006 * (big.length - 7) : 0, molt: 0.0002, water: 0.03 * max(0, G.w.tan * 1.29 + G.w.no2 * 3.28 - 0.8) }, z = (c.Z ||= {}); let h = 0; for (const k in Z) { h += Z[k]; if (Z[k]) z[k] = (z[k] || 0) + Z[k] * dt; } c.H = (c.H || 0) + h * dt; if (c.H > 1.2 * -Math.log(max(1e-4, X.hash(G.seed, c.i, 21)))) { gone = c; continue; }
+    const got = eI * 0.10 + eS * 0.0005 + eL * 1.6 + (0.004 + 0.030 * fd) * m * dt; if (fd) { const n = 0.9 * fd * m * dt; G.N.in += n; waste += n; flow('meal', n); } c.e = clamp(c.e + (got - need) / max(0.2, c.L / 25) * 1.25, 0, 1); c.hs = (c.hs || 0) * exp(-dt / 6);
+    const Z = { hunger: c.e < 0.1 ? 0.018 : 0, dry: L.hum < 0.62 ? 0.06 : 0, heat: 0.011 * max(0, q.T - 29), cold: 0.0035 * max(0, 20 - q.T) + 0.02 * max(0, 17.5 - q.T), small: c.L < 9 ? 0.028 * (L.sp < 400 ? 3 : 1) * clamp(L.crab.length / 9, 0.3, 4) : 0, age: (G.h - c.b) / D > 900 ? 0.01 : 0, fight: c.L >= 15 && big.length > 7 ? 0.006 * (big.length - 7) : 0, molt: 0.0002, water: 0.03 * max(0, G.w.tan * 1.29 + G.w.no2 * 3.28 - 0.8) }, z = (c.Z ||= {}); let h = 0; for (const k in Z) { h += Z[k]; if (Z[k]) z[k] = (z[k] || 0) + Z[k] * dt; } c.H = (c.H || 0) + h * dt; if (c.H > 1.2 * -Math.log(max(1e-4, X.hash(G.seed, c.i, 21)))) { gone = c; continue; }
     if (c.L < 25) { const g = 0.055 * (1 - c.L / 26) * clamp(c.e * 1.5) * dt * warm * slow * (c.L < 10 ? 2 : 1), dN = 78 * Math.pow(c.L / 25, 2) / 25 * g; if (L.min > dN) { L.min -= dN; c.L += g; } }
-    c.m += dt / (12 + c.L * 1.4); if (c.m >= 1) { c.m = 0; c.hid = G.h + D * 4; }                                         // перед линькой закапывается и несколько дней не выходит
+    c.m += dt / (12 + c.L * 1.4); if (c.m >= 1) { c.m = 0; c.hid = G.h + D * 4; const r = { lime: (L.ca ?? 0.5) > 0.02 ? 0 : 0.32, hunger: c.e < 0.3 ? 0.18 : 0, dry: L.hum < 0.7 ? 0.35 : 0 }; for (const k in r) if (r[k]) { c.H += r[k]; c.Z[k] = (c.Z[k] || 0) + r[k]; } }                                         // перед линькой закапывается и несколько дней не выходит
     if (c.x === 'f' && c.L >= 18 && males && L.hum > 0.74 && q.T > 21 && !c.eg && c.e > 0.55 && (G.h - (c.lay || -1e6)) > D * 45 && X.hash(G.seed, c.i, G.h, 22) < 0.03 * dt * 4) { c.eg = 0.001; c.lay = G.h; }
     if (c.eg > 0) { c.eg += dt / 28; if (c.eg >= 1) { c.eg = 0; L.born = { h: G.h, n: 14 + floor(10 * X.hash(G.seed, c.i, G.h, 23)), i: c.i }; } }
   }
@@ -81,18 +83,28 @@ export function landHour(G, q, X) {
   for (const k of ['brom', 'orch', 'bego']) if (L.g[k] > 0) { const s = L.bl[k] ||= { b: 0, on: 0 }, sz = clamp(L.g[k] / (GREEN[k].b * (k === 'orch' ? 1.9 : 1.6))), sp = { brom: 1 / 150, orch: 1 / 190, bego: 1 / 45 }[k] * (0.7 + 0.7 * X.hash(G.seed, k.length * 7 + k.charCodeAt(0), (s.n || 0) + 31)); if (s.on > 0) { s.on = max(0, s.on - dt / { brom: 70, orch: 60, bego: 40 }[k]); } else { s.b += sp * sz * clamp((L.hum - 0.5) * 3) * (I > 0 ? 2.2 : 0.2) * dt; if (s.b >= 1) { s.b = 0; s.on = 1; s.n = (s.n || 0) + 1; L.bloom = { h: G.h, k }; } } }
   return out;
 }
+// чем кормят крабов: k — доля полного рациона
+export const DIET = {
+  day2: { n: 'Через день', s: 'щепотка на плоский камень', k: 1, d: 'Гранула для рачков, кусочек огурца или сушёный гаммарус. Остатки через сутки убирают, иначе заплесневеют. По распорядку это делается само.' },
+  week: { n: 'Раз в неделю', s: 'остальное найдут сами', k: 0.28, d: 'Между кормёжками крабы живут листьями, мокрицами и ногохвостками. Взрослым хватит впритык, икры будет мало.' },
+  none: { n: 'Не кормить', s: 'только то, что живёт на берегу', k: 0, d: 'Мокриц и листьев хватает ненадолго. Через пару месяцев крабы ослабнут, и линька станет опасной.' },
+};
+export function feedPlan(G, v) { const L = G.land; L.diet = v; tend(G); }
+export function giveBone(G, k = 1) { const L = G.land; L.ca = max(L.ca || 0, k); G.cost.run += k >= 1 ? 150 : 0; tend(G); }
+export function handFeed(G) { const L = G.land, n = 0.5; for (const c of L.crab) if (!(c.hid > G.h)) c.e = min(1, c.e + 0.012); G.N.in += n; L.org += n; L.hand = G.h; tend(G); }
+export const crabMood = (G) => { const a = G.land.crab.filter((c) => c.L >= 15); return a.length ? a.reduce((s, c) => s + c.e, 0) / a.length : 1; };
 export const landN = (G) => { const L = G.land; return L ? green(L) * NP + L.lit * NL + L.min + (L.org || 0) + L.iso * NI + L.sp * NS + L.crab.reduce((a, c) => a + crabN(c), 0) : 0; };
 
 /* ───────── устойчивость: пять кругов ───────── */
 const num = (x, d = 1) => x.toFixed(d).replace('.', ',');
 export function balance(G) {
-  const L = G.land, no3 = G.w.no3 * 4.43, ad = G.s.filter((s) => s.L >= 9), sh = ad.length ? ad.reduce((a, s) => a + s.e, 0) / ad.length : 1, cr = L.crab.length ? L.crab.reduce((a, c) => a + c.e, 0) / L.crab.length : 1, lvl = G.V / WORLD.vol;
+  const L = G.land, no3 = G.w.no3 * 4.43, ad = G.s.filter((s) => s.L >= 9), sh = ad.length ? ad.reduce((a, s) => a + s.e, 0) / ad.length : 1, cr = L.crab.length ? L.crab.reduce((a, c) => a + c.e, 0) / L.crab.length : 1, bone = !L.crab.length || G.demo || (L.ca ?? 0.5) > 0.03, lvl = G.V / WORLD.vol;
   const r = [
-    { id: 'water', n: 'Вода', v: clamp((L.hum - 0.55) / 0.3) * clamp((lvl - 0.58) / 0.3) * clamp((19 - G.w.gh) / 6), t: lvl < 0.8 ? (G.w.gh > 10 ? `уровень упал, соли сгустились: GH ${G.w.gh.toFixed(0)}` : 'уровень упал, пора долить') : G.w.gh > 13 ? `соли копятся: GH ${G.w.gh.toFixed(0)}` : L.hum < 0.7 ? 'сохнет: крышка открыта слишком широко' : `за месяц уходит ${((0.003 + 0.6 * L.vent) * 30 * (1.1 - L.hum * 0.4)).toFixed(1).replace('.', ',')} л` },
+    { id: 'water', n: 'Вода', v: clamp((L.hum - 0.55) / 0.3) * clamp((lvl - 0.58) / 0.3) * clamp((19 - G.w.gh) / 6), t: lvl < 0.8 ? (G.w.gh > 10 ? `уровень упал, соли сгустились: GH ${G.w.gh.toFixed(0)}` : 'уровень упал, пора долить') : G.w.gh > 13 ? `соли копятся: GH ${G.w.gh.toFixed(0)}` : L.hum < 0.7 ? 'сохнет: крышка открыта слишком широко' : `за месяц уходит ${((leak(L) + 0.6 * L.vent) * 30 * (1.1 - L.hum * 0.4)).toFixed(1).replace('.', ',')} л` },
     { id: 'o2', n: 'Кислород', v: clamp(((L.o2n ?? G.w.o2) - 2) / 3.6), t: (L.o2n ?? G.w.o2) < 3.2 ? `ночью ${num(L.o2n ?? G.w.o2)} мг/л, креветки задыхаются` : G.b.clog > 0.6 ? `водопад слабеет, ночью ${num(L.o2n ?? G.w.o2)} мг/л` : `ночью ${num(L.o2n ?? G.w.o2)} мг/л, дышать легко` },
     { id: 'air', n: 'Нитраты', v: clamp(1.25 - no3 / 45) * clamp(1.3 - G.w.tan * 2.2 - G.w.no2 * 2.2), t: G.w.tan + G.w.no2 > 0.25 ? 'фильтр ещё не справляется' : no3 > 30 ? 'растений мало, отходы копятся' : 'корни всё выпивают' },
     { id: 'leaf', n: 'Опад', v: clamp(1.15 - L.mold * 2.4) * clamp(L.lit / 12) * clamp(0.35 + L.sp / 900), t: L.mold > 0.3 ? 'плесень обгоняет ногохвосток' : L.lit < 8 ? 'листьев почти не осталось, мокрицам нечего есть' : L.sp < 300 ? 'ногохвосток мало' : 'листья исчезают без следа' },
-    { id: 'food', n: 'Еда', v: clamp(min(sh, cr) * 1.45), t: sh < 0.45 ? 'креветкам тесно, налёта на всех не хватает' : cr < 0.45 ? 'крабы голодают' : !ad.length && !L.crab.length ? 'есть пока некому' : 'все сыты' },
+    { id: 'food', n: 'Еда', v: clamp(min(sh, cr) * 1.45) * (bone ? 1 : 0.55), t: !bone ? 'крабам не хватает кальция' : sh < 0.45 ? 'креветкам тесно, налёта на всех не хватает' : cr < 0.45 ? 'крабы голодают' : !ad.length && !L.crab.length ? 'есть пока некому' : 'все сыты' },
   ]; const w = r.reduce((a, b) => (b.v < a.v ? b : a)); return { r, w, v: r.reduce((a, b) => a * (0.25 + 0.75 * b.v), 1) ** 0.5 };
 }
 // созрел ли мир для жильцов
@@ -111,9 +123,12 @@ export function landDay(G, X) {
   if (L.magnet && G.b.alg > 1.2) G.b.alg *= 0.6;
   if (L.dim && h >= L.dim.till) { G.set.lightH = L.dim.h; L.dim = null; }
   for (const f of L.fu || []) if (!f.done && h - f.h >= f.d * D) { f.done = 1; const x = LATER[f.id]?.[f.v]?.(G, f); if (x) out.push({ k: 'land', id: 'after', t: LASK[f.id].t, x }); } if (L.fu) L.fu = L.fu.filter((f) => !f.done);
+  if (L.rota && !G.demo) { const d = X.dayNo(G); if (d % 7 === 2 && WORLD.vol - G.V > 0.3) topWorld(G, X); if (d % 28 === 5 && G.b.clog > 0.15) { G.b.clog = 0.06; G.b.mulmN *= 0.8; tend(G); X.spend(G, 'clean', 10); } if (L.crab.length && (L.ca ?? 0.5) < 0.1 && L.diet !== 'none') giveBone(G); }   // распорядок: доливка раз в неделю, губка раз в четыре недели, сепия по мере нужды
   { // вопросы: не чаще одного в десять дней, срочные раньше остальных
     const ad = L.crab.filter((c) => c.L >= 15), male = ad.filter((c) => c.x === 'm').length, live = G.s.length + ad.length, T = G.w.T, o2 = L.o2n ?? 9, H = (k) => X.hash(G.seed, X.dayNo(G), k), ask = (id, gap, ok, chance = 1) => { if (out.some((e) => e.ask) || !ok || h - (L.qh ?? -1e6) < (gap < 50 ? 5 : 10) * D || H(id.length * 13 + id.charCodeAt(0)) > chance || !once('q_' + id, gap)) return; L.qh = h; out.push({ k: 'land', id, ask: 1 }); };
-    if (days > 20 && live) { ask('breath', 40, G.s.length > 4 && o2 < 3.2); ask('hot', 150, T > 28.6 && !L.cool); ask('chill', 200, T < 20.4 && ad.length && !(G.cfg.heater > 0)); ask('weak', 130, G.b.clog > 0.56 && !(L.lazy > h)); ask('shed', 260, ad.some((c) => c.hid > h) && ad.length > 1, 0.5); ask('fight', 200, male > 1, 0.12); ask('seep', 240, L.g.moss > 13 && days > 60, 0.05); ask('fungi', 280, L.hum > 0.86 && L.org > 1500 && days > 45, 0.05); ask('nursery', 230, L.born && h - L.born.h < 6 * D && L.crab.some((c) => c.L < 6)); ask('escape', 320, L.vent >= 0.12 && !L.mesh && ad.length > 1 && days > 30, 0.05); ask('gift', 700, days > 70 && L.g.fern > 1, 0.03); ask('sprout', 380, days > 50, 0.03); ask('keiki', 500, L.g.orch > 2.5 && days > 100, 0.04); ask('glass', 160, G.b.alg > 5 && !L.magnet && days > 40, 0.2); ask('slug', 420, L.g.bego > 2 && days > 35, 0.05); }
+    if (ad.length && L.diet == null && !out.some((e) => e.ask) && once('q_diet', 30)) { L.qh = h; out.push({ k: 'land', id: 'diet', ask: 1 }); }
+    if (ad.length) { ask('lime', 60, (L.ca ?? 0.5) < 0.04); ask('hungry', 60, crabMood(G) < 0.36 && L.diet !== 'day2' && L.diet != null); }
+    if (days > 20 && live) { ask('breath', 40, G.s.length > 4 && o2 < 3.2); ask('hot', 150, T > 28.6 && !L.cool); ask('chill', 200, T < 20.4 && ad.length && !(G.cfg.heater > 0)); ask('weak', 45, G.b.clog > 0.5 && !(L.lazy > h)); ask('shed', 260, ad.some((c) => c.hid > h) && ad.length > 1, 0.5); ask('fight', 200, male > 1, 0.12); ask('seep', 240, L.g.moss > 13 && days > 60, 0.05); ask('fungi', 280, L.hum > 0.86 && L.org > 1500 && days > 45, 0.05); ask('nursery', 230, L.born && h - L.born.h < 6 * D && L.crab.some((c) => c.L < 6)); ask('escape', 320, L.vent >= 0.12 && !L.mesh && ad.length > 1 && days > 30, 0.05); ask('gift', 700, days > 70 && L.g.fern > 1, 0.03); ask('sprout', 380, days > 50, 0.03); ask('keiki', 500, L.g.orch > 2.5 && days > 100, 0.04); ask('glass', 160, G.b.alg > 5 && !L.magnet && days > 40, 0.2); ask('slug', 420, L.g.bego > 2 && days > 35, 0.05); }
   }
   if (L.mold > 0.28 && once('mold', 30)) out.push({ k: 'land', id: 'mold', ask: 1 });
   if (L.bloom && h - L.bloom.h < D && once('bloom_' + L.bloom.k, 80)) out.push({ k: 'land', id: 'bloom', p: L.bloom.k });
@@ -122,7 +137,7 @@ export function landDay(G, X) {
   { const c = L.crab.find((q) => q.L > 15 && q.hid > h); if (c && days > 20 && once('hid', 200)) out.push({ k: 'land', id: 'hid', i: c.i }); }
   if (L.crab.filter((c) => c.L >= 15).length > 9 && once('crowd', 60)) out.push({ k: 'land', id: 'crowd', ask: 1, n: L.crab.filter((c) => c.L >= 15).length });
   if (green(L) > 105 && once('jungle', 90)) out.push({ k: 'land', id: 'jungle', ask: 1 });
-  if (G.V / WORLD.vol < 0.78 && once('level', 40)) out.push({ k: 'land', id: 'level', ask: 1 });
+  if (G.V / WORLD.vol < 0.84 && once('level', 40)) out.push({ k: 'land', id: 'level', ask: 1 });
   if (L.lit < 6 && L.iso > 8 && days > 40 && once('bare', 45)) out.push({ k: 'land', id: 'bare', ask: 1 });
   if (L.sp < 150 && L.crab.length && days > 30 && once('spring', 60)) out.push({ k: 'land', id: 'spring' });
   if (days > 12 && days < 60 && L.sp > 1500 && once('jump')) out.push({ k: 'land', id: 'jump' });
@@ -141,14 +156,27 @@ export const LASK = {
     { v: 'trim', n: 'Подстричь и оставить внутри', d: 'Срезанное станет листовым опадом и вернётся в почву. Мокрицы будут рады.', r: 'Обрезки лежат на берегу. Из круговорота ничего не ушло.' },
     { v: 'out', n: 'Подстричь и вынести', d: 'Светлее сразу. Но вместе с листьями из мира уйдёт азот, и расти станет медленнее.', r: 'Полный пакет зелени. Внутри снова видно заднюю стенку.' },
     { v: 'leave', n: 'Не трогать', d: 'Лес сам найдёт равновесие. Нижние листья опадут, водным растениям станет темно.', r: 'Внизу зелёные сумерки.' }] },
-  level: { t: 'Воды стало меньше', line: (G) => `По стеклу видно старую границу: вода опустилась на четыре сантиметра. ${G.land.vent > 0.05 ? 'Она ушла через щель в крышке.' : 'Крышка закрыта, но там, где выходит провод насоса, пар всё равно находит дорогу. За месяцы набежало семь литров.'}`, opts: (G) => [
-    { v: 'top', n: 'Долить обратного осмоса', d: 'Соли остались внутри, поэтому доливают чистую воду. Счёт дней ненадолго встанет.', r: 'Уровень вернулся, водопад зашумел ровнее.' },
-    G.land.vent > 0.05 ? { v: 'shut', n: 'Закрыть щель', d: 'Больше уходить не будет. Стекло запотеет, а ушедшее не вернётся.', r: 'Крышка легла плотно. Через час по стеклу побежали первые капли.' } : { v: 'shut', n: 'Замазать место у провода', d: '200 ₽ за герметик. Больше уходить не будет, но и ушедшее не вернётся.', r: 'Полоска силикона легла вокруг провода. К вечеру стекло запотело доверху.' },
+  level: { t: 'Воды стало меньше', line: (G) => `По стеклу видно старую границу: вода опустилась на ${pl(round((WORLD.vol - G.V) / 1.5), 'сантиметр', 'сантиметра', 'сантиметров')}, не хватает ${pl(round(WORLD.vol - G.V), 'литра', 'литров', 'литров')}. ${G.land.vent > 0.05 ? 'Вода ушла через щель в крышке.' : 'Крышка закрыта, но там, где выходит провод насоса, пар всё равно находит дорогу.'}${G.w.gh > 8.5 ? ` Соли остались внутри: GH уже ${G.w.gh.toFixed(0)}.` : ''}`, opts: (G) => [
+    { v: 'top', n: 'Долить обратного осмоса', d: 'Соли остались внутри, поэтому доливают чистую воду. В живом палюдариуме это делают каждую неделю понемногу.', r: 'Уровень вернулся, водопад зашумел ровнее.' },
+    G.land.vent > 0.05 ? { v: 'shut', n: 'Закрыть щель', d: 'Больше уходить не будет. Стекло запотеет, а ушедшее не вернётся.', r: 'Крышка легла плотно. Через час по стеклу побежали первые капли.' } : { v: 'shut', n: 'Замазать место у провода', d: '200 ₽ за герметик. Уходить будет вчетверо меньше, но ушедшее не вернётся.', r: 'Полоска силикона легла вокруг провода. К вечеру стекло запотело доверху.' },
     { v: 'leave', n: 'Оставить', d: 'Креветкам пока хватает. Но соли остаются в меньшем объёме, а насос скоро начнёт хватать воздух.', r: 'Мелководье стало шире. Насос иногда хлюпает.' }] },
-  weak: { t: 'Водопад ослаб', line: 'Струя стала вдвое тоньше. Губка насоса забилась илом, и вода в бухте перемешивается хуже.', opts: [
-    { v: 'rinse', n: 'Промыть губку в воде из бухты', d: 'Десять минут с открытой крышкой, счёт дней ненадолго встанет. Бактерии останутся живы.', r: 'Из губки вышло облако ила. Водопад снова шумит.' },
+  weak: { t: 'Водопад ослаб', line: 'Струя стала вдвое тоньше. Губка насоса забилась илом, и вода в бухте перемешивается хуже.', opts: (G) => [
+    { v: 'rinse', n: 'Промыть губку в воде из бухты', d: 'Десять минут с открытой крышкой. Бактерии останутся живы. В живом палюдариуме губку моют раз в месяц-полтора.', r: 'Из губки вышло облако ила. Водопад снова шумит.' },
+    ...((G.land.nr || 0) >= 2 ? [{ v: 'rota', n: 'Промыть и записать в распорядок', d: 'Губка раз в месяц, доливка раз в неделю, сепия по мере нужды. Дальше это делается само, отменить можно в разделе «Крышка».', r: 'Губка промыта, на холодильнике висит список. Следующий раз через месяц.' }] : []),
     { v: 'tap', n: 'Промыть под краном', d: 'Выйдет чище. Но хлорамин из крана убьёт бактерии, которые живут в губке.', r: 'Губка как новая. Бактериям теперь расти заново.' },
-    { v: 'leave', n: 'Оставить как есть', d: 'Креветки сами объедают губку. Пока их немного, хватит и такой струи.', r: 'Струйка журчит по камням. Крышка осталась закрытой.' }] },
+    { v: 'leave', n: 'Оставить как есть', d: 'Креветки объедают губку, но ил копится быстрее. Через пару месяцев останутся капли, и ночью в бухте станет душно.', r: 'Струйка журчит по камням. Крышка осталась закрытой.' }] },
+  diet: { t: 'Чем кормить крабов', line: 'На берегу есть листья, мокрицы и ногохвостки, но для крабов это только перекус. Дома их подкармливают несколько раз в неделю и держат рядом кусок сепии: кальций нужен для нового панциря.', opts: [
+    { v: 'day2', n: 'Кормить через день и положить сепию', d: 'Щепотка корма для рачков на плоский камень. Дальше это делается само, как и уборка остатков. Сепия стоит 150 ₽, её хватит месяцев на пять.', r: 'К вечеру первый краб утащил гранулу под корень. Сепия лежит у стенки, на ней уже видны царапины.' },
+    { v: 'week', n: 'Кормить раз в неделю и положить сепию', d: 'Остальное крабы найдут сами. Взрослым хватит впритык, икры будет мало.', r: 'Корм исчез за ночь. Теперь до следующей недели крабы ищут еду сами.' },
+    { v: 'none', n: 'Не кормить', d: 'Посмотреть, прокормит ли их берег. В жизни так не делают: через пару месяцев крабы слабеют, и линька становится опасной.', r: 'Крабы разошлись по берегу искать еду.' }] },
+  hungry: { t: 'Крабы вышли днём', line: (G) => `Обычно днём их не видно, а сегодня крабы ходят по берегу при свете и щиплют мох. ${G.land.iso < 25 ? 'Мокриц почти не осталось.' : 'Мокриц они ловят быстрее, чем те плодятся.'} Берег их не прокормит.`, opts: [
+    { v: 'day2', n: 'Кормить через день', d: 'Щепотка на плоский камень, дальше всё само. Силы вернутся за пару недель.', r: 'Через час на камне не осталось ни крошки.' },
+    { v: 'give', n: 'Отдать двоих', d: 'Меньше ртов, и оставшимся хватит дольше. За каждого дадут 500 ₽.', r: 'Двое уехали в коробке с мокрым мхом.' },
+    { v: 'leave', n: 'Ничего не менять', d: 'Голодный краб плохо линяет и нападает на соседей. Первыми погибнут самые слабые.', r: 'К вечеру один краб объел край папоротника.' }] },
+  lime: { t: 'Сепия кончилась', line: 'От белого куска остались крошки. Без кальция новый панцирь не твердеет, и краб может не пережить линьку.', opts: [
+    { v: 'bone', n: 'Положить новую', d: '150 ₽ в зоомагазине, в отделе для попугаев. Хватит месяцев на пять.', r: 'Кусок лёг у стенки. Ночью к нему пришли двое.' },
+    { v: 'egg', n: 'Насыпать толчёной скорлупы', d: 'Скорлупу варёного яйца сушат и толкут. Бесплатно, но хватит месяца на два.', r: 'Белые крошки лежат на мху. Крабы собирают их по одной.' },
+    { v: 'leave', n: 'Обойтись без неё', d: 'Часть кальция крабы вернут, когда съедят старый панцирь. Но не весь.', r: 'Крабы перебирают последние крошки.' }] },
   breath: { t: 'Креветки у водопада', line: (G) => `Утром вся бухта собралась под струёй. Ночью кислорода было ${num(G.land.o2n ?? G.w.o2)} мг/л, а нужно хотя бы 4.`, opts: [
     { v: 'rinse', n: 'Промыть насос', d: 'Струя станет сильнее, и воды с воздухом будет больше. Крышку придётся открыть.', r: 'Водопад зашумел, креветки разошлись по камням.' },
     { v: 'give', n: 'Отселить половину креветок', d: 'Дышать будет вдвое меньше ртов. Самое надёжное, если колония переросла бухту.', r: 'Половина уехала в ведре с водой из бухты.' },
@@ -214,7 +242,10 @@ export const LASK = {
 // чем кончилось: приходит через недели запиской
 const crabs = (G) => G.land.crab.filter((c) => c.L >= 15).length, lostS = (G, f) => (G.s.length < f.s * 0.8 ? ` Креветок было ${f.s}, осталось ${G.s.length}.` : ''), lostC = (G, f) => (crabs(G) < f.c ? ` Крабов было ${f.c}, осталось ${crabs(G)}.` : '');
 const LATER = {
-  weak: { d: 50, leave: (G, f) => (G.b.clog < 0.6 ? 'Струя тонкая, но не слабеет: креветки и улитки каждый день объедают губку.' : `Струя всё тоньше. Кислорода ночью ${num(G.land.o2n ?? G.w.o2)} мг/л.`) + lostS(G, f), tap: (G, f) => (G.w.tan + G.w.no2 > 0.12 ? 'Бактерии после крана ещё не восстановились, в воде снова аммоний.' : 'Бактерии вернулись: они жили ещё и на камнях, и в грунте.') + lostS(G, f) },
+  diet: { d: 60, none: (G, f) => (crabMood(G) < 0.4 ? 'Берег их не прокормил: крабы похудели и выходят даже днём.' : 'Пока крабам хватает того, что они находят.') + ` Мокриц было ${Math.round(f.i)}, стало ${Math.round(G.land.iso)}.${lostC(G, f)}` },
+  hungry: { d: 40, leave: (G, f) => (crabMood(G) < 0.4 ? 'Крабы по-прежнему голодают.' : 'Крабов стало меньше, и еды оставшимся хватает.') + lostC(G, f) },
+  lime: { d: 55, leave: (G, f) => (crabs(G) < f.c ? 'Линьку пережили не все: новый панцирь не затвердел.' : 'Пока все живы, но панцири у крабов тонкие.') + lostC(G, f) },
+  weak: { d: 50, leave: (G, f) => `${G.b.clog < 0.5 ? 'Губку всё-таки промыли, струя снова сильная.' : 'Струя всё тоньше.'} Кислорода ночью ${num(G.land.o2n ?? G.w.o2)} мг/л.` + lostS(G, f), tap: (G, f) => (G.w.tan + G.w.no2 > 0.12 ? 'Бактерии после крана ещё не восстановились, в воде снова аммоний.' : 'Бактерии вернулись: они жили ещё и на камнях, и в грунте.') + lostS(G, f) },
   breath: { d: 25, wait: (G, f) => (G.s.length < f.s * 0.8 ? 'Душных ночей оказалось много.' : 'Обошлось: ночи стали прохладнее, дышать легче.') + lostS(G, f), light: (G, f) => `Ночью кислорода ${num(G.land.o2n ?? G.w.o2)} мг/л. Лампа помогает мало: растений в бухте немного.${lostS(G, f)}` },
   hot: { d: 38, fan: (G, f) => `С вентилятором выше ${num(G.land.cool?.max || G.w.T)} °C не поднималось. Воды в бухте осталось ${num(G.V)} л, её пора долить.${lostC(G, f)}`, dark: (G, f) => `В сумерках было прохладнее на градус-другой. Цветов за лето не прибавилось.${lostC(G, f)}`, ice: (G, f) => `Бутылка со льдом сглаживала жару днём, ночью всё возвращалось.${lostS(G, f)}${lostC(G, f)}`, wait: (G, f) => (crabs(G) < f.c ? 'Жара оказалась долгой.' : 'Жару пересидели в воде.') + lostC(G, f) },
   chill: { d: 30, wrap: (G, f) => `Под пледом было теплее градуса на два. Крабы выходили, хоть и ненадолго.${lostC(G, f)}`, wait: (G, f) => (crabs(G) < f.c ? 'Холод затянулся.' : 'Крабы пересидели холод в норах и снова вышли.') + lostC(G, f) },
@@ -238,7 +269,10 @@ export function landDecide(G, id, v, X) {
   if (id === 'level') { if (v === 'top') topWorld(G, X); if (v === 'shut') { if (L.vent <= 0.05) { L.tight = 1; G.cost.gear += 200; } L.vent = 0; } }
   if (id === 'bare' && v === 'add') addLitter(G, 40);
   const ad = L.crab.filter((c) => c.L >= 15), hurt = (c, k) => { if (c) { c.H = (c.H || 0) + k; (c.Z ||= {}).wound = (c.Z.wound || 0) + k; } }, b = G.b, n0 = G.s.length; let move = null;
-  if ((id === 'weak' || id === 'breath') && (v === 'rinse' || v === 'tap')) { b.clog = 0.06; b.mulmN *= 0.75; if (v === 'tap') { b.af *= 0.25; b.nf *= 0.2; } touch(G); X.spend(G, 'clean', 10); } if (id === 'weak' && v === 'leave') L.lazy = G.h + 60 * D;
+  if ((id === 'weak' || id === 'breath') && (v === 'rinse' || v === 'tap' || v === 'rota')) { L.nr = (L.nr || 0) + 1; if (v === 'rota') L.rota = 1; b.clog = 0.06; b.mulmN *= 0.75; if (v === 'tap') { b.af *= 0.25; b.nf *= 0.2; touch(G); } else tend(G); X.spend(G, 'clean', 10); } if (id === 'weak' && v === 'leave') L.lazy = G.h + 50 * D;
+  if (id === 'diet') { feedPlan(G, v); if (v !== 'none') giveBone(G); else L.ca = max(L.ca ?? 0, 0.5); }
+  if (id === 'hungry') { if (v === 'day2') feedPlan(G, 'day2'); if (v === 'give') { const l = L.crab.filter((c) => c.L >= 15 && !c.eg).sort((p, q) => p.e - q.e); let m = l.filter((c) => c.x === 'm').length, n = 0; for (const c of l) { if (n >= 2 || c.x === 'm' && m <= 1) continue; if (c.x === 'm') m--; n++; L.crab.splice(L.crab.indexOf(c), 1); G.N.out += crabN(c); G.earn += 500; } touch(G); } }
+  if (id === 'lime') { if (v === 'bone') giveBone(G); if (v === 'egg') giveBone(G, 0.45); }
   if (id === 'breath') { if (v === 'give') { move = [...G.s].sort((p, q) => X.hash(G.seed, p.i, 81) - X.hash(G.seed, q.i, 81)).slice(0, floor(n0 / 2)).map((s) => s.i); touch(G); } if (v === 'light') { L.dim = { till: G.h + 30 * D, h: G.set.lightH }; G.set.lightH = 16; } }
   if (id === 'hot') { if (v === 'fan') { L.cool = { till: G.h + 45 * D, k: 4.5, vent: L.vent, from: G.h }; L.vent = max(L.vent, 0.22); G.cost.gear += G.flags.fan ? 0 : 900; G.flags.fan = 1; touch(G); } if (v === 'dark') { L.dim = { till: G.h + 40 * D, h: G.set.lightH }; G.set.lightH = 6; L.cool = { till: G.h + 40 * D, k: 1.3, vent: L.vent, from: G.h }; } if (v === 'ice') { L.cool = { till: G.h + 28 * D, k: 2.2, vent: L.vent, from: G.h }; for (const s of G.s) s.sh += 0.35 * X.hash(G.seed, s.i, 82); touch(G); X.spend(G, 'other', 60); } }
   if (id === 'chill') { if (v === 'heat') { G.cfg.heater = 50; G.set.heatT = 23; G.cost.gear += 1100; touch(G); } if (v === 'wrap') L.wrap = G.h + 60 * D; }
@@ -257,7 +291,7 @@ export function landDecide(G, id, v, X) {
   if (LATER[id]?.[v]) (L.fu ||= []).push({ id, v, h: G.h, d: LATER[id].d, s: n0, c: ad.length, i: L.iso, p: L.sp }); if (move) return { move };
   return 0;
 }
-export function topWorld(G, X) { const add = max(0, WORLD.vol - G.V), V1 = G.V + add; for (const k of ['tan', 'no2', 'no3', 'clm', 'gh', 'kh', 'cu', 'ins', 'tann']) G.w[k] *= G.V / V1; G.V = V1; touch(G); X.spend(G, 'water', 12); return add; }
+export function topWorld(G, X) { const add = max(0, WORLD.vol - G.V), V1 = G.V + add; for (const k of ['tan', 'no2', 'no3', 'clm', 'gh', 'kh', 'cu', 'ins', 'tann']) G.w[k] *= G.V / V1; G.V = V1; tend(G); X.spend(G, 'water', 12); return add; }
 
 /* ───────── кто живёт на берегу: справка ───────── */
 export const WHO = {

@@ -149,7 +149,7 @@ export function geo(G) {
 const DK = 3.2, JK = 0.5; // тесная колония: самки носят реже, мальков выживает меньше. Половина силы при трёх креветках на литр
 const LFILM = 0.045; // г налёта в сутки на мокрых камнях под водопадом: сюда вода всё время приносит крошки листьев
 function surfaces(G, g) { // где растёт налёт, м²
-  return g.side * 0.9 + g.top * (G.cfg.soil === 'none' ? 1 : 2.4) + (G.cfg.wood ? 0.14 : 0) + (G.cfg.stone !== 'none' ? 0.08 : 0) + (G.cfg.cave ? 0.03 : 0) + itemSum(G.cfg.items, g).surf + 0.06 * G.cfg.leaves + 0.11 * G.p.moss + 0.05 * G.p.stems + 0.03 * G.p.floats + 0.04 * G.p.anub + vineSurf(G) + (G.land ? 0.34 : 0); // у большого мира ещё каменная кладка и ступени водопада
+  return g.side * 0.9 + g.top * (G.cfg.soil === 'none' ? 1 : 2.4) + (G.cfg.wood ? 0.14 : 0) + (G.cfg.stone !== 'none' ? 0.08 : 0) + (G.cfg.cave ? 0.03 : 0) + itemSum(G.cfg.items, g).surf + 0.06 * G.cfg.leaves + 0.11 * G.p.moss + 0.05 * G.p.stems + 0.03 * G.p.floats + 0.04 * G.p.anub + vineSurf(G) + (G.land ? 0.34 * (G.demo ? 1 : clamp((1.05 - G.b.clog) * 1.8, 0.1, 1)) : 0); // у большого мира ещё каменная кладка и ступени водопада
 }
 const PL = { // растения: рост в сутки, предел г сухой массы на 30 л, свет/тень
   moss: { mu: 0.066, cap: 6, k: 0.42, r: 0.0042 }, stems: { mu: 0.075, cap: 9, k: 1.0 }, floats: { mu: 0.1, cap: 3, k: 0.7 }, anub: { mu: 0.021, cap: 5, k: 0.35, r: 0.0042 },
@@ -321,7 +321,7 @@ export function step(G) {
   /* прочее в воде */
   w.clm *= exp(-(0.5 + 0.6 * b.bio) * dt); w.cu = max(0, w.cu * exp(-0.035 * dt)); w.ins *= exp(-0.06 * dt); w.tann += (cfg.wood ? (cfg.soaked ? 0.012 : 0.06) * exp(-h / 900) : 0) * dt * (26 / V1) + 0.004 * cfg.leaves * dt; w.tann *= exp(-0.012 * dt);
   b.dust *= exp(-(0.25 + 0.75 * flow) * dt); b.film = clamp(b.film + ((E.printing ? 0.22 : 0.012) + 0.02 * min(1, b.foodN / 60) - b.film * (0.08 + 0.5 * flow * (cfg.filter === 'sponge' ? 1 : 0.7))) * dt, 0, 1);
-  if (pump) b.clog = clamp(b.clog + (0.004 + 0.00006 * b.mulmN) * dt * (1 - b.clog) - (G.land ? 0.0065 * b.clog * dt : 0), 0, 0.98); // в большом мире губку объедают креветки и микрокрабы
+  if (pump) b.clog = clamp(b.clog + ((G.land && !G.demo ? 0.0085 : 0.004) + 0.00006 * b.mulmN) * dt * (1 - b.clog) - (G.land ? (G.demo ? 0.0065 : 0.0022) * b.clog * dt : 0), 0, 0.98); // в большом мире губка маленькая и забивается за пару месяцев, креветки объедают её лишь понемногу
   if (b.pl > 0) b.pl = clamp(b.pl + b.pl * (0.16 * clamp(b.foodN / 14, 0, 1.4) - 0.05) * dt, 0.001, 1);
   G.stat.maxNo2 = max(G.stat.maxNo2, w.no2); G.stat.maxTan = max(G.stat.maxTan, w.tan);
 
@@ -382,7 +382,7 @@ function live(G, dt, ph, flow, out, S) {
   const o2h = w.o2 < 2.6 ? min(1.5, 3.2 * pow(2.6 - w.o2, 2)) : 0;
   const th = T > 29 ? 0.0008 * exp(0.9 * (T - 31)) : T < 12 ? 0.015 * pow(12 - T, 1.7) : 0;
   const male = G.s.some((s) => s.x === 'm' && s.k === 'n' && s.L > 13), no3h = max(0, w.no3 - 40) * 0.0006;
-  const bm = G.s.reduce((a, s) => a + wet(s.L), 0) / G.V, big7 = G.s.reduce((a, s) => a + (s.L >= 7 ? 1 : 0.55), 0), dens = big7 / G.V, crowd = G.land ? clamp(0.3 + G.b.bio / (0.006 * (G.s.length + 6))) / (1 + pow(big7 / 55, 2)) : 1 / (1 + pow(dens / DK, 2)); // в закрытом мире самки носят икру реже, когда налёта мало
+  const room = clamp(G.V / 32, 0.12, 1), bm = G.s.reduce((a, s) => a + wet(s.L), 0) / G.V, big7 = G.s.reduce((a, s) => a + (s.L >= 7 ? 1 : 0.55), 0), dens = big7 / G.V, crowd = G.land ? clamp(0.3 + G.b.bio / (0.006 * (G.s.length + 6))) / (1 + pow(big7 / (55 * room), 2)) : 1 / (1 + pow(dens / DK, 2)); // в закрытом мире самки носят икру реже, когда налёта мало
   const mineral = w.gh - (G.care.shells === 'out' ? 1 : 0); // съеденный панцирь возвращает кальций
   const babies = [], dead = [], ageF = Q(1.8, T, 23), inc = incubation(T);
   for (const s of G.s) {
@@ -392,7 +392,7 @@ function live(G, dt, ph, flow, out, S) {
     hz(CI.o2, o2h * dt); hz(CI.temp, th * dt * (small ? 1.5 : 1)); hz(CI.shock, 0.02 * s.sh * dt * (small ? 1.5 : 1)); s.sh *= exp(-dt / 2.2);
     if (s.e < 0.12) hz(CI.starve, (0.12 - s.e) * 2.6 * dt);
     s.a = (s.a ?? max(0, age)) + ageF * dt; hz(CI.age, 7e-6 * exp(0.0165 * (s.k === 'a' ? s.a * 0.45 : s.a)) * dt);
-    if (small && s.k === 'n') { hz(CI.juv, (s.L < 5 ? 0.034 : 0.011) * (1 + 3 * min(1, bm)) * (G.land ? 1 + 5 * pow(big7 / 65, 3) : (1 + JK * pow(dens / DK, 3)) * (1 + 0.45 * (G.inb || 0))) * open * litter * dt); if (harm.fry && s.L < 5) hz(CI.pred, harm.fry * dt); if (s.L < 6.5) { if (suck) hz(CI.filter, suck * dt); hz(CI.pred, ((pred * (30 / G.V) * (s.L < 5 ? 1 : 0.4)) / hide + 0.16 * max(0, G.b.pl - 0.12)) * dt); } }
+    if (small && s.k === 'n') { hz(CI.juv, (s.L < 5 ? 0.034 : 0.011) * (1 + 3 * min(1, bm)) * (G.land ? 1 + 5 * pow(big7 / (65 * room), 3) : (1 + JK * pow(dens / DK, 3)) * (1 + 0.45 * (G.inb || 0))) * open * litter * dt); if (harm.fry && s.L < 5) hz(CI.pred, harm.fry * dt); if (s.L < 6.5) { if (suck) hz(CI.filter, suck * dt); hz(CI.pred, ((pred * (30 / G.V) * (s.L < 5 ? 1 : 0.4)) / hide + 0.16 * max(0, G.b.pl - 0.12)) * dt); } }
     if (bigP && s.L >= 6.5 && s.L < 20) hz(CI.pred, (bigP * (20 - s.L)) / 8 / (0.6 + 0.4 * hide) * dt);
     hz(CI.base, (0.00035 + (s.weak || 0) + (small ? 0 : harm.all)) * dt); hz(CI.no3, no3h * dt); hz(CI.acid, ac * (small ? 1.5 : 1) * dt); if (s.weak) s.weak *= exp(-dt / 6);
     // линька
