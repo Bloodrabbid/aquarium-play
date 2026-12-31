@@ -213,6 +213,7 @@ vec3 surroundings(vec3 r, float rough) {
 //   vertPars / vert   must define `vec3 cPos` and `vec3 cNor` in instance space
 //   fragPars / frag   edit diffuseColor, may set cRough, gThin, gThinColor, gFilm, cBump, cEmit
 function creatureMaterial({ name, uniforms, vertPars = '', vert, fragPars = '', frag, defines = {}, transparent = false, bump = true, side = THREE.FrontSide }) {
+  defines = { AQ_VL: defines.LOD > 1 ? 2 : 1, ...defines };      // light by vertices, see scene.js: bodies are made of small triangles
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0, transparent, side });
   m.name = name;
   m.defines = { ...m.defines, ...defines };
@@ -1269,7 +1270,7 @@ class Crowd {
       const l = _d.length(); if (l < 0.02) _d.set(p.x - q.x + 0.01, p.y - q.y + 0.02, p.z - q.z); out.addScaledVector(_d.normalize(), (range - gap) / range);
     };
     for (const o of this.fish) add(o, o.pos, o.fwd, o.len, o.w * o.len);
-    for (const o of this.shrimp) add(o, o.mid, o.f0, o.len, 0.085 * o.len);
+    const R = half + r + range; for (const o of this.shrimp) { const e = R + o.len * 0.506, m = o.mid; if (p.x - m.x > e || m.x - p.x > e || p.z - m.z > e || m.z - p.z > e || p.y - m.y > e || m.y - p.y > e) continue; add(o, m, o.f0, o.len, 0.085 * o.len); }
     return least;
   }
   // Room for a body at rest? Looks at where the others are and at where they are going to land.
@@ -1661,6 +1662,10 @@ class ShrimpColony {
   // Bodies never cross: neighbours on the soil are pushed apart, of two on perches one moves on.
   separate(dt) {
     const l = this.all, sits = (a) => !WET.has(a.mode) && a.mode !== 'climb', step = Math.min(0.06, dt * 2.6);
+    // a net of squares, so that everybody is compared only with those around: 1.2 cm to spare for what is pushed during this pass
+    let big = 0; for (const a of l) if (a.len > big) big = a.len; const Q = big + 1.2, x0 = -this.h.L / 2 - 2, z0 = -this.h.W / 2 - 2, nx = Math.max(1, Math.ceil((this.h.L + 4) / Q)), nz = Math.max(1, Math.ceil((this.h.W + 4) / Q)), net = this.net ||= { head: new Int32Array(0), next: new Int32Array(0), at: new Int32Array(0), near: [] }; if (net.head.length < nx * nz) net.head = new Int32Array(nx * nz); if (net.next.length < l.length) { net.next = new Int32Array(l.length + 32); net.at = new Int32Array(l.length + 32); }
+    net.head.fill(-1); for (let i = l.length - 1; i >= 0; i--) { const p = l[i].base, c = clamp(((p.x - x0) / Q) | 0, 0, nx - 1) + nx * clamp(((p.z - z0) / Q) | 0, 0, nz - 1); net.at[i] = c; net.next[i] = net.head[c]; net.head[c] = i; }
+    const near = net.near, up = (p, q) => p - q;
     for (let i = 0; i < l.length; i++) {
       const a = l[i]; if (!sits(a)) continue;
       if (!a.spot && a.mode !== 'lie' && a !== this.focus) { // pushed against a branch or under a stone: works its way out
@@ -1668,8 +1673,9 @@ class ShrimpColony {
         if (a.pinned) { if (a.pinned === 2) { a.pinned = 0; a.crowd = true; a.mode = 'graze'; a.timer = 0; } else { this.h.inside(a.base.x + Math.cos(a.way) * step, a.base.z + Math.sin(a.way) * step, 0.9, _a); this.h.soil(_a.x, _a.z, a.base, null); } }
       }
       if (this.focus && a !== this.focus && !a.spot && this.inView(a.base, a)) { const t = this.toEye, s = Math.sign((a.base.x - this.focus.base.x) * t.z - (a.base.z - this.focus.base.z) * t.x) || 1; this.nudge(a, t.z * s * step, -t.x * s * step); }
-      for (let j = i + 1; j < l.length; j++) {
-        const b = l[j], reach = (a.len + b.len) * 0.5; if (Math.abs(a.base.x - b.base.x) > reach || Math.abs(a.base.z - b.base.z) > reach || Math.abs(a.base.y - b.base.y) > reach || !sits(b)) continue;
+      near.length = 0; { const c = net.at[i], cx = c % nx, cz = (c / nx) | 0; for (let v = Math.max(0, cz - 1); v <= Math.min(nz - 1, cz + 1); v++) for (let u = Math.max(0, cx - 1); u <= Math.min(nx - 1, cx + 1); u++) for (let j = net.head[v * nx + u]; j >= 0; j = net.next[j]) if (j > i) near.push(j); near.sort(up); }
+      for (let n = 0; n < near.length; n++) {
+        const b = l[near[n]], reach = (a.len + b.len) * 0.5; if (Math.abs(a.base.x - b.base.x) > reach || Math.abs(a.base.z - b.base.z) > reach || Math.abs(a.base.y - b.base.y) > reach || !sits(b)) continue;
         const need = (a.len + b.len) * 0.11 + 0.05, d = bodyDistance(a.mid, a.f0, a.len * 0.42, b.mid, b.f0, b.len * 0.42, _c); if (d >= need) continue;
         let x = _c.x, z = _c.z, m = Math.hypot(x, z); if (m < 0.02) { x = a.base.x - b.base.x + 0.01; z = a.base.z - b.base.z; m = Math.hypot(x, z) || 1; }
         const ahead = (b.base.x - a.base.x) * a.f0.x + (b.base.z - a.base.z) * a.f0.z; if (a.mode === 'walk' && ahead > 0) a.wait = 0.5; if (b.mode === 'walk' && (a.base.x - b.base.x) * b.f0.x + (a.base.z - b.base.z) * b.f0.z > 0) b.wait = 0.5; // let the other one pass
