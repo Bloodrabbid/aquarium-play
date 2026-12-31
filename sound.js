@@ -3,7 +3,7 @@
 import { FIRST, HITS, BEDS } from './snd/map.js';
 const DIR = new URL('./snd/', import.meta.url);
 /* громкость каждой записи */
-const VOL = {"drop": 0.348, "thud": 0.736, "plant": 0.398, "snip": 0.225, "plate": 0.512, "plug": 0.397, "zap": 0.442, "feeder": 0.164, "feed": 0.255, "pop": 0.283, "scrape": 0.202, "tick": 0.048, "click": 0.407, "no": 0.183, "good": 0.471, "soft": 0.238, "sponge": 0.096, "sparse": 0.147, "internal": 0.086, "fall": 0.103, "pour": 0.22, "grains": 0.267, "rake": 0.15, "swirl": 0.211, "siphon": 0.088, "purr": 0.14, "pump": 0.038};
+const VOL = {"drop": 0.348, "thud": 0.736, "plant": 0.398, "snip": 0.225, "plate": 0.512, "plug": 0.397, "zap": 0.442, "feeder": 0.164, "feed": 0.255, "pop": 0.283, "scrape": 0.202, "tick": 0.048, "click": 0.407, "no": 0.183, "good": 0.471, "bad": 0.67, "soft": 0.238, "sponge": 0.096, "sparse": 0.147, "internal": 0.086, "fall": 0.103, "pour": 0.22, "grains": 0.267, "rake": 0.15, "swirl": 0.211, "siphon": 0.088, "purr": 0.14, "pump": 0.038};
 export function createSound() {
   let ac = null, out = null, noise = null, nextB = 0, nextF = 0, nextD = 0, fall = null, fizz = null, hum = null, motor = null, gurT = 0, on = false;
   const R = Math.random;
@@ -49,12 +49,12 @@ export function createSound() {
   function hold(n, v) { if (!v && !beds[n]) return false; const b = bed(n); if (!b) return false; b.g.setTargetAtTime(VOL[n] * v, ac.currentTime, 0.4); return true; }
   /* звук, пока длится дело: сам гаснет, если его перестали просить */
   function run(n, v, sec, { rate = 1, up = 0.06, down = 0.07 } = {}) { const b = bed(n); if (!b) return false; const t = ac.currentTime; b.g.cancelScheduledValues(t); b.g.setTargetAtTime(VOL[n] * v, t, up); b.g.setTargetAtTime(0, t + sec, down); b.r.setTargetAtTime(rate, t, 0.1); return true; }
-  /* «касание», «вопрос» и «беда» остались синтезом: так выбрал Кирилл */
+  /* «касание» и «вопрос» остались синтезом: так выбрал Кирилл */
   const REC = {
     thud(k = 1) { hit('thud', Math.min(1.3, 0.35 + k), { rate: 1.14 - 0.24 * Math.min(1, k) }); }, bump(k = 1) { hit('thud', 0.45 * k, { rate: 1.3 }); },
     plug() { hit('plug'); hit('soft', 0.8, { at: 0.28, spread: 0 }); }, drip() { hit('drop'); }, drop() { hit('drop', 1, { at: 0.24 }); },
     feed() { hit('feed', 1, { gap: 0.3, spread: 0.08 }); }, tick() { hit('tick', 1, { spread: 0.1 }); },
-    good() { hit('good', 1, { spread: 0 }); }, soft() { hit('soft', 1, { spread: 0 }); },
+    good() { hit('good', 1, { spread: 0 }); }, bad() { hit('bad', 1, { spread: 0 }); }, soft() { hit('soft', 1, { spread: 0 }); },
   };
   for (const n of ['pop', 'plant', 'click', 'no', 'zap', 'plate', 'scrape', 'snip', 'feeder']) REC[n] = () => hit(n);
   const LONG = { pour: (s = 2.3) => run('pour', 0.9, s, { up: 0.12, down: 0.16 }), siphon: () => run('siphon', 1, 0.7, { up: 0.05, down: 0.14 }), purr: () => run('purr', 1, 4.6, { up: 0.5, down: 0.6 }) };
