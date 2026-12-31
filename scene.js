@@ -9,8 +9,8 @@
 //     hardscape change. It replaces shadow maps and ambient occlusion.
 //  3. ROOM. A separate scene is rendered to a small target, blurred by depth and drawn as a backdrop.
 //     It is redrawn only when the camera or the room changes. Glass samples it, which looks like refraction.
-//  4. MIRRORS. The water surface from below and the side panes show total internal reflection:
-//     three small planar mirrors, refreshed in turn.
+//  4. MIRRORS. The water surface from below and the side panes show total internal reflection. A side pane is drawn
+//     pixel for pixel: only the part of it that is on the screen, every frame, or every second one when both are seen.
 import * as THREE from 'three';
 import { createCreatures } from './creatures.js';
 import { createTrayView } from './tray.js';
@@ -339,6 +339,9 @@ function patchChunks() {
   gl_FragColor.rgb = aqWater(gl_FragColor.rgb, vAqW);
 #endif
 if (AQ_SCREEN) gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy);
+if (!(gl_FragColor.a >= 0. && gl_FragColor.a <= 1.)) gl_FragColor.a = 1.;                              // a needle seen edge-on may have no normal: no white sparks from it
+if (!(dot(gl_FragColor.rgb, vec3(1.)) < 1e4)) gl_FragColor.rgb = diffuseColor.rgb * .3;
+gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(8.));
 `;
   // light 0 is the tank lamp, light 1 the window
   C.lights_fragment_begin = C.lights_fragment_begin
@@ -369,6 +372,8 @@ if (AQ_SCREEN) gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy);
   C.lights_physical_fragment += '\n#ifdef USE_FOG\n material.specularColor *= mix(1., uAq[1].w, aqInside(vAqW) * aqWet(vAqW));\n#endif\n';
 }
 
+// The close-up lens cuts away whatever swims in front of its subject by moving the near plane. The ground must stay: its depth stops at that plane.
+const KEEP_NEAR = 'if (gl_Position.w > 0.) gl_Position.z = max(gl_Position.z, -.9999 * gl_Position.w);';
 // adds code to a built-in material. Keys: vp vn vt vb vw (vertex: declarations, normal, view normal, position, world position w)
 // fp fc fr fn fe (fragment: declarations, colour, roughness, normal, emission)
 function patch(mat, key, s) {
@@ -381,6 +386,7 @@ function patch(mat, key, s) {
     if (s.vt) V('#include <defaultnormal_vertex>', '#include <defaultnormal_vertex>\n' + s.vt);
     if (s.vb) V('#include <begin_vertex>', '#include <begin_vertex>\n' + s.vb);
     if (s.vw) V('#include <project_vertex>', 'vec4 mvPosition = vec4(transformed, 1.);\n#ifdef USE_INSTANCING\n mvPosition = instanceMatrix * mvPosition;\n#endif\n{ vec3 w = mvPosition.xyz;\n' + s.vw + '\n mvPosition.xyz = w; }\nmvPosition = modelViewMatrix * mvPosition; gl_Position = projectionMatrix * mvPosition;');
+    if (s.keepNear) V('#include <fog_vertex>', '#include <fog_vertex>\n' + KEEP_NEAR);
     if (s.fp) F('#include <lights_physical_pars_fragment>', '#include <lights_physical_pars_fragment>\n' + s.fp);
     if (s.fc) F('#include <color_fragment>', '#include <color_fragment>\n' + s.fc);
     if (s.fr) F('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + s.fr);
@@ -638,7 +644,7 @@ function buildSoil(ctx, kind) {
   wall(nx, (t) => [lerp(-hL, hL, t), hW - 0.02, lerp(-hL, hL, t)]); wall(nz, (t) => [hL - 0.02, lerp(hW, -hW, t), -lerp(hW, -hW, t)]); wall(nz, (t) => [-hL + 0.02, lerp(-hW, hW, t), lerp(-hW, hW, t)]);
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('aSec', new THREE.Float32BufferAttribute(sec, 2)); g.setIndex(idx); g.computeVertexNormals();
   const mat = patch(new THREE.MeshStandardMaterial({ map: tx(kind + '_c'), normalMap: tx(kind + '_n'), normalScale: new THREE.Vector2(1.15, 1.15), roughness: K.rough }), 'soil', {
-    vp: 'attribute vec2 aSec; varying vec2 vSec;', vb: 'vSec = aSec;', fp: 'varying vec2 vSec; uniform sampler2D tCln; float slW;', uniforms: CLEAN.u,
+    keepNear: true, vp: 'attribute vec2 aSec; varying vec2 vSec;', vb: 'vSec = aSec;', fp: 'varying vec2 vSec; uniform sampler2D tCln; float slW;', uniforms: CLEAN.u,
     fc: /* glsl */`{ vec3 px = dFdx(vAqW), py = dFdy(vAqW), gn = abs(normalize(cross(px, py))); bool fz = gn.z > gn.x; slW = vSec.x < -.1 ? smoothstep(.82, .55, gn.y) : 0.; vec2 su = (fz ? vAqW.xy : vAqW.zy) * SOILT; vec3 sc = textureGrad(map, su, (fz ? px.xy : px.zy) * SOILT, (fz ? py.xy : py.zy) * SOILT).rgb; diffuseColor.rgb = mix(diffuseColor.rgb, sc, slW); }
       if (vSec.x < -.5 && vAqW.y < .04 + .30 * texture2D(tAqN, vAqW.xz * .63).g * texture2D(tAqN, vAqW.xz * .21).r) discard; diffuseColor.rgb *= 1.12 * mix(vec3(1.), vec3(1.10, 1.0, .84), smoothstep(.12, .45, dot(diffuseColor.rgb, vec3(.33))));
       { vec2 q = vAqW.xz; float n = texture2D(tAqN, q * .023).r, n2 = texture2D(tAqN, q * .11 + .5).r;
@@ -652,7 +658,7 @@ function buildSoil(ctx, kind) {
   // loose grains give the surface a real edge; more of them near the viewer. Each is two triangles with a shaded crystal or ball drawn on them
   const N = high ? 6900 : 2500, gg = new THREE.PlaneGeometry(2, 2), aG = instAttr(N, 2), round = K.round > 0.5;
   const grains = new THREE.InstancedMesh(gg, patch(new THREE.MeshStandardMaterial({ roughness: K.rough, alphaToCoverage: high }), 'grain' + round + high, {
-    vp: 'attribute vec2 aG; varying vec4 vG;', vb: 'vG = vec4(position.xy, aG);',
+    keepNear: true, vp: 'attribute vec2 aG; varying vec4 vG;', vb: 'vG = vec4(position.xy, aG);',
     vw: 'vec3 rt = vec3(uAq[5].x, uAq[6].x, uAq[7].x), up = vec3(uAq[5].y, uAq[6].y, uAq[7].y); w = instanceMatrix[3].xyz + (rt * position.x * instanceMatrix[0].x + up * position.y * instanceMatrix[1].y);',
     fp: `varying vec4 vG; vec3 grN; uniform sampler2D tCln;\n#define CUT ${high ? '.04' : '.5'}`,
     fc: round ? '{ float r = dot(vG.xy, vG.xy); diffuseColor.a = 1. - smoothstep(1. - 1.5 * fwidth(r), 1., r); if (diffuseColor.a < CUT) discard; grN = vec3(vG.xy, sqrt(1. - r)); diffuseColor.rgb *= mix(.45, 1.15, vG.y * .5 + .5); }'
@@ -866,7 +872,7 @@ function buildStems(ctx) {
     });
     const list = nodes[key].map((o) => [need(o), o]).sort((p, q) => p[0] - q[0]);
     for (const third of [false, true]) {                    // the thinner copy is seen only by the mirrors
-      const l = third ? list.filter(([, o]) => o.i % 8 === 4) : list, mesh = new THREE.Mesh(stemGeometry(shape(third ? 4 : 0.5), l.map((q) => q[1])), mat); mesh.frustumCulled = false; mesh.userData = { type: 'plant', id: 'stems' }; mesh.layers.set(third ? 1 : 0); meshes.push(mesh);
+      const l = third ? list.filter(([, o]) => (high ? o.i % 2 === 1 : o.i % 8 === 4)) : list, mesh = new THREE.Mesh(stemGeometry(shape(third ? (high ? 1 : 4) : 0.5), l.map((q) => q[1])), mat); mesh.frustumCulled = false; mesh.userData = { type: 'plant', id: 'stems' }; mesh.layers.set(third ? 1 : 0); meshes.push(mesh);
       const gs = l.map((q) => q[0]); grow.push((g) => { let a = 0, b = gs.length; while (a < b) { const m = (a + b) >> 1; gs[m] < g + 0.002 ? (a = m + 1) : (b = m); } mesh.geometry.instanceCount = a; });
     }
   };
@@ -981,6 +987,43 @@ class Mirror {
   dispose() { this.rt.dispose(); }
 }
 
+// A side pane as a mirror. The mirrored eye looks straight through the pane and its frustum is cut to the piece of the pane
+// that is on the screen, so one texel is about one pixel, whatever the angle.
+class PaneMirror {
+  constructor(w, h, samples, k = 1) {
+    this.rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthBuffer: true, generateMipmaps: false, samples }); this.rt.scissorTest = true; this.k = k;
+    this.cam = new THREE.PerspectiveCamera(40, 1, 1, 600); this.cam.layers.set(1); this.mtx = new THREE.Matrix4(); this.lim = new THREE.Vector4(0, 0, 1, 1); this.vp = new THREE.Matrix4(); this.sx = 1;
+    this.a = []; this.b = [];
+  }
+  set(sx, hL, hW, H) { this.sx = sx; this.hL = hL; this.hW = hW; this.H = H; return this; }
+  // what is left of the pane inside the camera's frustum: [z, y, clip x, y, w]
+  cut(camera) {
+    const e = this.vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements, x = this.sx * this.hL; let P = this.a, Q = this.b; P.length = 0;
+    for (const [z, y] of [[this.hW, 0], [-this.hW, 0], [-this.hW, this.H], [this.hW, this.H]]) P.push([z, y, e[0] * x + e[4] * y + e[8] * z + e[12], e[1] * x + e[5] * y + e[9] * z + e[13], e[3] * x + e[7] * y + e[11] * z + e[15]]);
+    for (let k = 0; k < 5; k++) {
+      const f = (v) => (k === 0 ? v[4] - 0.5 : k === 1 ? v[4] + v[2] : k === 2 ? v[4] - v[2] : k === 3 ? v[4] + v[3] : v[4] - v[3]); Q.length = 0;
+      for (let i = 0; i < P.length; i++) { const u = P[i], v = P[(i + 1) % P.length], fu = f(u), fv = f(v); if (fu >= 0) Q.push(u); if (fu >= 0 !== fv >= 0) { const t = fu / (fu - fv); Q.push(u.map((q, j) => q + (v[j] - q) * t)); } }
+      [P, Q] = [Q, P]; if (P.length < 3) return null;
+    }
+    return P;
+  }
+  aim(camera, sw, sh) {                                   // false: not seen, nothing to draw
+    const E = camera.position, d = this.hL - this.sx * E.x; if (d < 0.4) return false; const P = this.cut(camera); if (!P) return false;
+    let z0 = 1e9, z1 = -1e9, y0 = 1e9, y1 = -1e9, x0 = 1e9, x1 = -1e9, v0 = 1e9, v1 = -1e9, den = 0;
+    for (const q of P) { z0 = Math.min(z0, q[0]); z1 = Math.max(z1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); const X = q[2] / q[4], Y = q[3] / q[4]; x0 = Math.min(x0, X); x1 = Math.max(x1, X); v0 = Math.min(v0, Y); v1 = Math.max(v1, Y); den = Math.max(den, 1 / q[4]); }
+    const wpx = (x1 - x0) * sw / 2, hpx = Math.max((v1 - v0) * sh / 2, 1); if (wpx < 1.5) return false;
+    const pz = (z1 - z0) * 0.02 + 0.05, py = (y1 - y0) * 0.02 + 0.05; z0 -= pz; z1 += pz; y0 -= py; y1 += py;
+    const W = this.rt.width, H = this.rt.height, step = (v, m) => Math.min(m, Math.max(48, Math.ceil(v * this.k / 16) * 16)), w = step(wpx * 1.5, W), h = step(hpx * 1.04, H);
+    this.rt.viewport.set(0, 0, w, h); this.rt.scissor.set(0, 0, w, h); this.w = w; this.h = h;
+    const c = this.cam, s = this.sx, near = Math.max(0.3, d * 0.985), q = near / d, r = [-s * (z0 - E.z), -s * (z1 - E.z)], l = Math.min(...r), R = Math.max(...r), b = y0 - E.y, t = y1 - E.y;
+    c.position.set(s * 2 * this.hL - E.x, E.y, E.z); c.up.set(0, 1, 0); c.lookAt(c.position.x - s, E.y, E.z); c.near = near; c.updateMatrixWorld();
+    c.projectionMatrix.makePerspective(l * q, R * q, t * q, b * q, near, c.far, c.coordinateSystem); c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
+    const ku = w / W / (R - l), kv = h / H / (t - b); this.mtx.set(0, 0, -s * ku, (s * E.z - l) * ku, 0, kv, 0, (-E.y - b) * kv, 0, 0, 0, 0, 0, 0, 0, 1);
+    this.lim.set(0.5 / W, 0.5 / H, (w - 0.5) / W, (h - 0.5) / H); return true;
+  }
+  dispose() { this.rt.dispose(); }
+}
+
 const quad = (a, b, c, d, o, uvs = [0, 0, 1, 0, 1, 1, 0, 1]) => { const i = o.p.length / 3; o.p.push(...a, ...b, ...c, ...d); o.uv.push(...uvs); o.i.push(i, i + 1, i + 2, i, i + 2, i + 3); };
 const quadGeo = (o) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(o.p, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(o.uv, 2)); if (o.k) g.setAttribute('aK', new THREE.Float32BufferAttribute(o.k, 4)); g.setIndex(o.i); return g; };
 
@@ -989,18 +1032,19 @@ function buildGlass(ctx, shared) {
   const { hL, hW, H, L, W } = ctx, grp = new THREE.Group(), out = { grp };
   // --- inner faces of the back and side panes. They are opaque and show either the blurred room or a mirror image
   const paneFS = /* glsl */`
-    uniform sampler2D tMir, tRoom; uniform mat4 uMir; uniform float uKind; uniform vec4 uBg; ${RIPPLE}
+    uniform sampler2D tMir, tRoom; uniform mat4 uMir; uniform vec4 uLim; uniform float uKind; uniform vec4 uBg; ${RIPPLE}
     void main(){
       vec3 p = vW, rv = normalize(p - uAq[8].xyz); float wet = aqWet(p), lamp = uAq[1].x; vec2 scr = gl_FragCoord.xy / uAq[11].xy;
       vec3 room = uAq[4].rgb * .5 + vec3(.004);
       if (uAq[11].w > .5) room = texture2D(tRoom, mix(uAq[18].xy, scr, mix(.985, .90, wet))).rgb;
+      else if (uKind < .5) { vec2 k = uAq[18].xy; room = (texture2D(tRoom, k + vec2(-.10, .04)).rgb + texture2D(tRoom, k + vec2(.10, .04)).rgb + texture2D(tRoom, k + vec2(-.05, -.05)).rgb + texture2D(tRoom, k + vec2(.05, .10)).rgb) * .25; }   // seen in a mirror: the same wall behind the film
       vec3 lampL = uAq[10].rgb * lamp * aqLampAt(p); vec3 col; float e; vec2 ac;
       if (uKind < .5) {                                    // back pane with a smoky film on the outside
                 col = room * vec3(.40, .41, .405) + aqFilm(p);
         if (uBg.w > .01) { float gy = clamp(p.y / uAq[0].w, 0., 1.); vec3 film = uBg.rgb * mix(1., uBg.w > 1.5 ? 2.6 : 1.25, gy * gy) * (lampL * (.30 + .55 * gy) + uAq[9].rgb + uAq[17].rgb * .10) + aqFilm(p) * mix(.08, .5, smoothstep(.02, .2, uBg.r + uBg.g + uBg.b)); col = mix(col, film, .995); }
         e = min(uAq[0].x - abs(p.x), min(p.y, uAq[0].w - p.y)); ac = p.xy;
       } else {
-        vec4 q = uMir * vec4(p, 1.); vec2 uv = q.xy / q.w; vec2 mp = vec2(1.1 / float(textureSize(tMir, 0).x), 0.); vec3 mir = uAq[11].w > .5 ? (texture2D(tMir, uv + mp.xy + mp.yx * .4).rgb + texture2D(tMir, uv - mp.xy - mp.yx * .4).rgb + texture2D(tMir, uv + mp.yx - mp.xy * .4).rgb + texture2D(tMir, uv - mp.yx + mp.xy * .4).rgb) * .25 : uAq[3].rgb * lampL * .3;
+        vec3 mir = uAq[11].w > .5 ? texture2D(tMir, clamp((uMir * vec4(p, 1.)).xy, uLim.xy, uLim.zw)).rgb : uAq[3].rgb * lampL * .3;
         float c = abs(rv.x), f = clamp((.04 + .96 * pow(1. - c, 5.)) * 1.7, 0., .9);
         col = mix(room * vec3(.84, .93, .90), mir, mix(f, .93, wet)); col += lampL * .006;
         e = min(uAq[0].y - abs(p.z), min(p.y, uAq[0].w - p.y)); ac = p.zy + 50.;
@@ -1011,7 +1055,7 @@ function buildGlass(ctx, shared) {
     }`;
   const pane = (kind, mir, a, b, c, d) => {
     const o = { p: [], uv: [], i: [] }; quad(a, b, c, d, o);
-    const m = new THREE.Mesh(quadGeo(o), aqShader({ vs: VS_PLAIN, fs: paneFS, uniforms: { tMir: { value: mir ? mir.rt.texture : null }, uMir: { value: mir ? mir.mtx : new THREE.Matrix4() }, tRoom: shared.tRoom, uKind: { value: kind }, uBg: BG } }));
+    const m = new THREE.Mesh(quadGeo(o), aqShader({ vs: VS_PLAIN, fs: paneFS, uniforms: { tMir: { value: mir ? mir.rt.texture : null }, uMir: { value: mir ? mir.mtx : new THREE.Matrix4() }, uLim: { value: mir ? mir.lim : new THREE.Vector4(0, 0, 1, 1) }, tRoom: shared.tRoom, uKind: { value: kind }, uBg: BG } }));
     m.userData = { type: 'glass' }; grp.add(m); return m;
   };
   out.back = pane(0, null, [-hL, 0, -hW], [hL, 0, -hW], [hL, H, -hW], [-hL, H, -hW]); out.back.layers.enable(1);
@@ -1034,7 +1078,7 @@ function buildGlass(ctx, shared) {
   edge([X, -T, Z], [X, 0, Z], [X, 0, -Z], [X, -T, -Z], W, 4); edge([-X, -T, -Z], [-X, 0, -Z], [-X, 0, Z], [-X, -T, Z], W, 4);
   out.edges = new THREE.Mesh(quadGeo(E), aqShader({
     side: THREE.DoubleSide,
-    vs: 'attribute vec4 aK; varying vec4 vK; void main(){ vUv = uv; vK = aK; vW = position; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.); }',
+    vs: 'attribute vec4 aK; varying vec4 vK; void main(){ vUv = uv; vK = aK; vW = position; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.); ' + KEEP_NEAR + ' }',
     fs: /* glsl */`varying vec4 vK; void main(){
       vec3 p = vW; float a = vK.x, s = vK.w > 2.5 ? p.x + p.z * 1.3 : p.y, lamp = uAq[1].x;
       float n = texture2D(tAqN, vec2(a * .035 + p.x * .01, s * .006)).g, n2 = texture2D(tAqN, vec2(a * .12, s * .021 + .3)).r;
@@ -2064,7 +2108,7 @@ export function createScene(canvas, opts = {}) {
 
   // ---- shared materials and targets
   const keep = (m) => { m.userData.shared = true; return m; }, scrData = new Uint8Array(96 * 80), scrTex = dataTex(96, 80, scrData, { repeat: false, mips: false, fmt: THREE.RedFormat }); scrTex.unpackAlignment = 1;
-  const shared = { kit: keep(kitMaterial()), rubber: keep(kitMaterial({ side: THREE.DoubleSide })), kitRoom: keep(kitMaterial()), clear: keep(clearMaterial()), hose: keep(clearMaterial('vec3(.70,.86,.84)', 0.16)), dot: makeDotTex(), tRoom: { value: null }, uPx: { value: 1000 }, scrData, scrTex, mirL: new Mirror(high ? 448 : 192), mirR: new Mirror(high ? 448 : 192), mirT: new Mirror(high ? 384 : 224) };
+  const shared = { kit: keep(kitMaterial()), rubber: keep(kitMaterial({ side: THREE.DoubleSide })), kitRoom: keep(kitMaterial()), clear: keep(clearMaterial()), hose: keep(clearMaterial('vec3(.70,.86,.84)', 0.16)), dot: makeDotTex(), tRoom: { value: null }, uPx: { value: 1000 }, scrData, scrTex, mirL: new PaneMirror(high ? 512 : 256, high ? 1024 : 512, high ? 4 : 0, high ? 1 : 0.6), mirR: new PaneMirror(high ? 512 : 256, high ? 1024 : 512, high ? 4 : 0, high ? 1 : 0.6), mirT: new Mirror(high ? 512 : 224) };
   shared.drop = keep(aqShader({ transparent: true, vs: 'varying vec3 vN; void main(){ vUv = uv; vec4 q = vec4(position, 1.); vec3 n = normal;\n#ifdef USE_INSTANCING\n q = instanceMatrix * q;\n#endif\n vec4 w = modelMatrix * q; vW = w.xyz; vN = n; gl_Position = projectionMatrix * viewMatrix * w; }', fs: `varying vec3 vN; void main(){ vec3 N = normalize(vN), V = normalize(uAq[8].xyz - vW); float c = max(dot(N, V), 0.); vec3 L = uAq[10].rgb * uAq[1].x * .8 + uAq[17].rgb * .9; vec3 col = L * (vec3(.7, .86, .86) * (.10 + .9 * pow(1. - c, 2.)) + pow(max(dot(N, normalize(vec3(-.3, .8, .5))), 0.), 40.) * 1.6 + smoothstep(.3, 1., -N.y) * .35); gl_FragColor = vec4(col, .35 + .6 * pow(1. - c, 1.5) + .3 * smoothstep(.9, 1., c)); ${OUT} }` }));
   const dblur = new DepthBlur(), blur = new RoomLayer(shared, dblur); scene.add(blur.back); let lens = null, probe = null, pr = 0, lensMode = high ? 4 : 0, lensOk = false;   // lensMode: MSAA samples of the macro lens, −1 = lens off
   const phone = buildPhone(scene); const room = buildRoom(roomScene, shared), chestM = chestMaterial(true); let knobs = null, chest = null, roomInfo = null;
@@ -2086,7 +2130,7 @@ export function createScene(canvas, opts = {}) {
     ctx = { id: (ctx ? ctx.id : 0) + 1, L, H, W: Wd, hL, hW, k, high, seed, bush: S.hard.bush, field, beds: S.hard.beds, ties: S.hard.ties, woodT: S.hard.woodT, stoneT: S.hard.stoneT, caveT: S.hard.caveT, soilAt, groundAt: soilAt, land: null, stones: [], stonePts: [], wood: null, bub: { x: -0.8 * hL, z: -0.52 * hW }, pearls: [] };
     if (S.land) { ctx.land = terrain(ctx, S.land.side, fbm3); ctx.soilAt = ctx.groundAt = ctx.land.sand; }
     T = { items: {} }; const add = (o, mir = true) => { tankG.add(o); if (mir) o.traverse((q) => { if (q.isMesh && q.material.visible !== false && !q.material.transparent) q.layers.enable(1); }); return o; };
-    shared.mirL.set(-hL, H * 0.45, 0, 1, 0, 0, Wd, H); shared.mirR.set(hL, H * 0.45, 0, -1, 0, 0, Wd, H);
+    shared.mirL.set(-1, hL, hW, H); shared.mirR.set(1, hL, hW, H);
     T.glass = buildGlass(ctx, shared); tankG.add(T.glass.grp); T.top = buildLidLamp(ctx, shared); tankG.add(T.top.grp);
     // stones first: they change the ground for everybody else
     let grid = null; const gx = 90, gz = 60;
@@ -2422,7 +2466,7 @@ export function createScene(canvas, opts = {}) {
     if (lidCat()) { catWas = cat; tellCat(); } lidMove(dt); creatures.tick(dt, time); finds(dt); gatherPushers(high ? 24 : 8, siphon);
   }
   const step = (dt) => { time += dt; tray.tick(dt); bench.tick(dt); fx.tick(dt); settle(dt); world(dt); };   // moves the world without drawing (tests)
-  const size = new THREE.Vector2(), clearC = new THREE.Color(); let mirI = 0, mirFresh = 0;
+  const size = new THREE.Vector2(), clearC = new THREE.Color(); let mirI = 0, mirFresh = 0, mirT = 0, mirEvery = high ? 1 : 2, mirMs = 16, mirCalm = 0;
   const critters = createCritters(makeRng, { patch, aqShader: (o) => aqShader({ ...o, vs: PLANT_V + o.vs }), OUT, high }); scene.add(critters.grp); let digT = 1;
   function beardAt() { // where black brush algae sit: old anubias leaves, the pipe of the filter, tops of the wood
     const r = makeRng(seed + 311), out = [], add = (p, n, s, g, k) => { if (p.y < W.level - 0.6) out.push({ p: p.clone(), n: n.clone().add(V3((r() - 0.5) * 0.8, (r() - 0.5) * 0.6, (r() - 0.5) * 0.8)).normalize(), s: s * (0.7 + 0.6 * r()), a: r() * TAU, g, k }); };
@@ -2455,20 +2499,24 @@ export function createScene(canvas, opts = {}) {
   const CASTS = new Set(['wood', 'stone', 'cave', 'decor', 'plant', 'leaf', 'filter', 'heater']);
   const casts = (o) => { let u = o, t = null; while (u && u !== tankG) { t ||= u.userData.type; u = u.parent; } return CASTS.has(t) && !(o.material.transparent && !o.material.depthWrite); };
   const camKey = () => `${camera.fov.toFixed(3)},${camera.zoom.toFixed(3)},${camera.view.offsetX.toFixed(1)},${camera.view.offsetY.toFixed(1)}`;
-  const lastPos = V3(); let mirWait = 0, trayHid = null;
+  const lastPos = V3(); let trayHid = null;
   function draw(dt) {
     const dist = placeCamera(dt); if (T.soil?.userData.macro && foc.q) T.soil.userData.macro(foc.q.x, foc.q.z, macro > 0.3 && foc.ln < 9); W.lampZ = damp(W.lampZ, view === 'surface' ? -ctx.hW * 0.66 : 0, dt > 0.09 ? 40 : 7, dt); T.top.lamp.position.z = W.lampZ; T.top.lamp.rotation.z = shakeA > 0.01 ? Math.sin(time * 9) * 0.012 * shakeA : 0; renderer.info.reset(); renderer.getDrawingBufferSize(size); shared.uPx.value = size.y / Math.tan(camera.fov * PI / 360) / 2 * camera.zoom;
     // room backdrop, only when needed
     const moved = keepPos.distanceToSquared(camera.position) > 0.0009 || Math.abs(keepQ.dot(camera.quaternion)) < 0.9999999 || keepF !== camKey();
     let drewRoom = false; if (roomDirty || (moved && (macro < 0.5 || frame % 6 === 0))) { drewRoom = true; bind(camera, blur.a.width, blur.a.height, 0); blur.run(renderer, roomScene, camera, dist); keepPos.copy(camera.position); keepQ.copy(camera.quaternion); keepF = camKey(); roomDirty = false; }
     { const tr = view === 'tray', away = tr || (view === 'bucket' || view === 'stir') && viewT > 0.9; if (tankG.visible === away) { tankG.visible = !away; } if (!!trayHid !== tr) { if (tr) { trayHid = scene.children.filter((o) => o.visible && !o.isLight && o !== tray.group && o !== tankG); for (const o of trayHid) o.visible = false; } else { for (const o of trayHid) o.visible = true; trayHid = null; } } if (tr) for (const o of trayHid) o.visible = false; }    // looking down into the bucket: the grains must not shine past the chest
-    // mirrors take turns; still picture: one every 8 frames, in the dark every 30, a moving camera: one per frame
-    const fast = lastPos.distanceToSquared(camera.position) > 0.02; lastPos.copy(camera.position);
-    mirWait--;      // room and mirror share a frame only when the mirror has waited for long (a moving camera in 'high' does not wait)
-    if (view !== 'bucket' && view !== 'tray' && (mirFresh < 1 || (fast && high) || mirWait <= (drewRoom ? -10 : 0))) {
-      mirWait = W.lamp < 0.05 && AQ[71] < 0.3 ? 30 : 8; shared.mirT.set(0, Math.max(0.5, W.level), 0, 0, -1, 0, ctx.L, ctx.W); const ms = [shared.mirT, shared.mirL, shared.mirR], n = mirFresh < 1 ? 3 : 1, mossN = T.moss.mesh.count; mirFresh++; clearC.setRGB(AQ[12] * 0.03, AQ[13] * 0.04, AQ[14] * 0.045); T.top.grp.visible = creatureG.visible = blur.back.visible = false; T.moss.mesh.count = Math.min(mossN, 200); const anN = T.anubias.mesh.count; T.anubias.mesh.count = Math.ceil(anN / 2);
-      for (let i = 0; i < n; i++) { const m = ms[mirI++ % 3]; if (!m.aim(camera.position)) continue; bind(m.cam, m.rt.width, m.rt.height, 0); renderer.setRenderTarget(m.rt); renderer.setClearColor(clearC, 1); renderer.clear(); renderer.render(scene, m.cam); }
-      renderer.setRenderTarget(null); T.top.grp.visible = creatureG.visible = blur.back.visible = true; T.moss.mesh.count = mossN; T.anubias.mesh.count = anN;
+    // side panes: every frame, two of them take turns; slower when the device is short of time or the tank is dark. The surface from below: a few times a second
+    if (dt > 0) { mirMs += (Math.min(dt, 0.05) * 1000 - mirMs) * 0.03; if (mirMs > 23 && mirEvery < 4) { mirEvery++; mirMs = 17; mirCalm = 0; } else if (mirMs < 17.6 && mirEvery > (high ? 1 : 2) && ++mirCalm > 300) { mirEvery--; mirCalm = 0; } }
+    if (view !== 'bucket' && view !== 'tray') {
+      const first = mirFresh < 1, moving = lastPos.distanceToSquared(camera.position) > 0.0004, dark = W.lamp < 0.05 && AQ[71] < 0.3, every = Math.max(mirEvery, dark && !moving ? 6 : 1); lastPos.copy(camera.position); mirI++; mirT--;
+      const list = []; if (first || mirI % every === 0) { const l = [shared.mirL, shared.mirR].filter((m) => m.aim(camera, size.x, size.y)); if (l.length && !first) list.push(l[(mirI / every | 0) % l.length]); else list.push(...l); }
+      if (first || mirT <= 0) { mirT = moving ? 2 * every : 5 * every; shared.mirT.set(0, Math.max(0.5, W.level), 0, 0, -1, 0, ctx.L, ctx.W); if (shared.mirT.aim(camera.position)) list.push(shared.mirT); }
+      if (list.length) {
+        const mossN = T.moss.mesh.count, anN = T.anubias.mesh.count; mirFresh++; clearC.setRGB(AQ[12] * 0.03, AQ[13] * 0.04, AQ[14] * 0.045); T.top.grp.visible = blur.back.visible = false; T.moss.mesh.count = Math.ceil(mossN * (high ? 0.6 : 0.3));
+        for (const m of list) { creatureG.visible = m !== shared.mirT; bind(m.cam, m.w && m.lim ? m.w : m.rt.width, m.h && m.lim ? m.h : m.rt.height, 0); renderer.setRenderTarget(m.rt); renderer.setClearColor(clearC, 1); renderer.clear(); renderer.render(scene, m.cam); }
+        renderer.setRenderTarget(null); T.top.grp.visible = creatureG.visible = blur.back.visible = true; T.moss.mesh.count = mossN; T.anubias.mesh.count = anN;
+      }
     }
     if (view !== 'bucket' && view !== 'stir' && view !== 'tray' && (shadeKey !== shKey || (frame % (high ? 3 : 8) === 0 && W.lamp > 0.05))) { shKey = shadeKey; castShade(); }
     const zb = smooth(1.4, 6, zm.z) * 0.30 * (1 - macro), lensOn = (macro > 0.02 || zb > 0.02 || soft > 0.02) && lensMode >= 0; bind(camera, size.x, size.y, lensOn ? 2 : 1); T.water.surface.renderOrder = camera.position.y < W.level ? 2 : 10; T.water.surface.visible = W.level > 0.3; T.water.shafts.visible = T.water.particles.visible = W.level > 1;

@@ -226,7 +226,7 @@ function creatureMaterial({ name, uniforms, vertPars = '', vert, fragPars = '', 
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\n' + fragPars)
       .replace('#include <lights_physical_pars_fragment>', '#include <lights_physical_pars_fragment>\n' + LIGHT_PARS)
-      .replace('#include <color_fragment>', 'float cRough = 0.4; float cBump = 0.0; vec3 cEmit = vec3(0.0); float cSpecOcc = 1.0;\n' + frag)
+      .replace('#include <color_fragment>', 'float cRough = 0.4; float cBump = 0.0; vec3 cEmit = vec3(0.0); float cSpecOcc = 1.0; float cGrey = 0.0;\n' + frag)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = cRough;')
       .replace('#include <normal_fragment_maps>', bump ? /* glsl */`{
         // bump from the scalar cBump, as in three's bumpmap chunk
@@ -242,6 +242,7 @@ function creatureMaterial({ name, uniforms, vertPars = '', vert, fragPars = '', 
         float nv = saturate(dot(normal, geometryViewDir));
         float fres = 0.03 + 0.55 * pow(1.0 - nv, 5.0);
         outgoingLight += surroundings(reflect(-wv, wn), cRough) * fres * gFilm * cSpecOcc * (gLight + irradiance) * 0.55;
+        if (cGrey > 0.0) { const vec3 lw = vec3(0.3, 0.6, 0.1); outgoingLight = mix(outgoingLight, diffuseColor.rgb / max(dot(diffuseColor.rgb, lw), 1e-4) * dot(outgoingLight, lw), cGrey); }   // no rainbow from the caustics
         outgoingLight += cEmit;
       }
       #include <opaque_fragment>`);
@@ -921,7 +922,7 @@ class InstanceBatch {
   constructor(parent, geometry, material, names, capacity, renderOrder = 0) {
     this.geometry = geometry; this.names = names; this.n = 0;
     this.mesh = new THREE.InstancedMesh(geometry, material, capacity);
-    this.mesh.frustumCulled = false; this.mesh.renderOrder = renderOrder;
+    this.mesh.frustumCulled = false; this.mesh.renderOrder = renderOrder; this.mesh.layers.enable(1);   // seen in the side panes
     this.mesh.count = 0; this.mesh.visible = false; this.mesh.raycast = () => {}; // picking uses proxies
     parent.add(this.mesh);
     this.allocate(capacity);
@@ -1782,69 +1783,97 @@ class ShrimpColony {
 
 /* ================================================================ SNAILS */
 // Shells grow along a logarithmic spiral: at every step the tube gets bigger by a constant factor.
-// aPart: x = 0 shell, 1 body, 2 tentacle, 3 sole; y = kind (0 ramshorn, 1 melania, 2 nerite); z = growth 0..1; w = side.
+// aPart: x = 0 shell, 1 skin, 2 tentacle or eye, 3 sole, 4 lid (operculum);  y = kind;
+//        z = growth 0..1 (tentacle: way along it, 5 = eye);  w = shell: 1 inside the mouth, skin: 1 at the thin edge, tentacle: side.
 
 const SNAIL_KINDS = ['ramshorn', 'melania', 'nerite', 'helena'];
 const SHELLS = {
-  //         whorls  growth/turn  coil radius  tube (radial, axial)  drop along the axis   mesh
-  ramshorn: { n: 4.3, W: 2.0, R: 0.700, a: 0.330, b: 0.350, T: 0.10, rows: 118, cols: 15 },
-  melania: { n: 9.0, W: 1.30, R: 0.420, a: 0.560, b: 0.640, T: 4.05, rows: 150, cols: 13 },
-  helena: { n: 6.2, W: 1.46, R: 0.400, a: 0.600, b: 0.700, T: 3.10, rows: 120, cols: 15 },
-  nerite: { n: 2.6, W: 2.75, R: 0.330, a: 0.640, b: 0.700, T: 0.42, rows: 74, cols: 19 },
+  //         whorls  growth/turn  coil radius  tube (radial, axial)  drop along the axis   mesh: middle distance, close
+  ramshorn: { n: 4.3, W: 2.0, R: 0.700, a: 0.330, b: 0.350, T: 0.10, rows: 118, cols: 15, fine: [230, 40] },
+  melania: { n: 9.0, W: 1.30, R: 0.420, a: 0.560, b: 0.640, T: 4.05, rows: 150, cols: 13, fine: [380, 26] },
+  helena: { n: 6.2, W: 1.46, R: 0.400, a: 0.600, b: 0.700, T: 3.10, rows: 120, cols: 15, fine: [320, 30] },
+  nerite: { n: 2.6, W: 2.75, R: 0.330, a: 0.640, b: 0.700, T: 0.42, rows: 74, cols: 19, fine: [170, 58] },
 };
+// outline of the foot seen from above: t = 0 tail tip, 1 front edge
+const footWidth = (t, long) => Math.pow(smooth(0, long ? 0.62 : 0.50, t), 0.85) * (t > 0.87 ? Math.sqrt(Math.max(0, 1 - Math.pow((t - 0.87) / 0.13, 2))) * 0.86 + 0.14 * smooth(1, 0.94, t) : 1) * (1 - 0.13 * smooth(0.60, 0.78, t) + 0.20 * smooth(0.78, 0.90, t));
 
 // far: 0 close, 1 middle distance, 2 a few dozen pixels
 function buildSnailGeometry(kind, far = 0) {
-  const b = new Builder(), k = SNAIL_KINDS.indexOf(kind), S = SHELLS[kind], long = kind === 'melania' || kind === 'helena';
+  const b = new Builder(), k = SNAIL_KINDS.indexOf(kind), S = SHELLS[kind], long = kind === 'melania' || kind === 'helena', rnd = makeRng(4100 + k);
   // the shell is turned so that its mouth looks down, then its mouth is put over the body at `at`; scale: 1 = listed size
   const place = {
     ramshorn: { s: 0.56, at: [0.10, 0.215, 0.0], yaw: 0.12, lean: 0.40, dip: -0.40 },
-    melania: { s: 0.198, at: [0.20, 0.125, 0.0] }, helena: { s: 0.225, at: [0.20, 0.140, 0.0] },
+    melania: { s: 0.198, at: [0.16, 0.180, 0.0] }, helena: { s: 0.225, at: [0.16, 0.193, 0.0] },
     nerite: { s: 0.56, at: [0.115, 0.055, 0.0], yaw: -0.55, lean: -0.42, dip: -0.42 },
   }[kind];
-  const M = new THREE.Matrix4(), v = new THREE.Vector3(), rows = far === 2 ? 22 : far ? Math.round(S.rows * 0.42) : S.rows, cols = far === 2 ? 5 : far ? 8 : S.cols;
+  const M = new THREE.Matrix4(), v = new THREE.Vector3(), inner = far ? 0 : 7, rows = far === 2 ? 22 : far ? Math.round(S.rows * 0.7) : S.fine[0], cols = far === 2 ? 5 : far ? 14 : S.fine[1];
   if (long) M.makeRotationZ(-0.30).multiply(new THREE.Matrix4().makeRotationY(-Math.PI / 2)); // spire points back and slightly up
   else M.makeRotationY(place.yaw).multiply(new THREE.Matrix4().makeRotationX(place.lean)).multiply(new THREE.Matrix4().makeRotationZ(place.dip));
-  const end = long ? 2.6 : 0;
+  const end = long ? 0.30 : 0;                              // where around the axis the mouth sits: it must look down, to the foot
   const mouth = new THREE.Vector3(S.R * Math.cos(end), S.R * Math.sin(end), -S.T).applyMatrix4(M);
+  // growth stops leave low, uneven rings; the surface between them is never quite round
+  const rests = Array.from({ length: 26 }, () => [rnd() * S.n, 0.4 + rnd()]), wob = Array.from({ length: 6 }, () => [1.3 + rnd() * 5, rnd() * TAU, 1 + Math.floor(rnd() * 4)]);
+  const relief = (turn, ph) => { if (far) return 1; let h = 0; for (const [t, q] of rests) h += q * 0.012 * Math.exp(-Math.pow((turn - t) * 42, 2)); for (const [f, p0, m] of wob) h += 0.0030 * Math.sin(turn * f * TAU + p0) * Math.cos(ph * m + p0 * 2); return 1 + h * ({ ramshorn: 1.15, nerite: 0.9, melania: 1, helena: 0.6 }[kind]); };
   if (far === 2 && long) b.grid(9, 7, (r, c) => { // whorls are too small to see: a stepped cone
     const turn = S.n * (r / 8), s = Math.pow(S.W, turn - S.n), ph = -c / 6 * TAU, rad = (S.R + S.a) * 0.92 * s;
     v.set(rad * Math.cos(ph), rad * Math.sin(ph), -S.T * s).applyMatrix4(M).sub(mouth).multiplyScalar(place.s);
     return [v.x + place.at[0], v.y + place.at[1], v.z + place.at[2], turn, c / 6, 0, k, r / 8, 0];
   }, { flip: true });
-  else b.grid(rows + 1, cols + 1, (r, c) => {
-    const lip = r === rows, f = Math.min(1, r / (rows - 1)), turn = S.n * (far === 2 ? Math.pow(f, 0.55) : f), s = Math.pow(S.W, turn - S.n);
-    const ang = end + (S.n - turn) * TAU, ph = c / cols * TAU, rib = long ? 1 + (kind === 'helena' ? 0.05 : 0.035) * Math.pow(Math.abs(Math.sin(turn * TAU * 2.2)), 2) : 1;
-    const open = (lip ? 0.86 : 1) * rib * (1 + { ramshorn: 0.07, melania: 0.04, helena: 0.05, nerite: 0.12 }[kind] * smooth(0.93, 1, f));
-    const rad = S.R * s + S.a * s * Math.cos(ph) * open;
-    v.set(rad * Math.cos(ang), rad * Math.sin(ang), S.b * s * Math.sin(ph) * open - S.T * s).applyMatrix4(M).sub(mouth).multiplyScalar(place.s);
-    return [v.x + place.at[0], Math.max(v.y + place.at[1], kind === 'nerite' ? 0.014 : -9), v.z + place.at[2], turn, c / cols, 0, k, f, 0];
-  }, { flip: true });
-
-  // soft body: a foot with a flat sole, a head, two tentacles
-  const L = { ramshorn: [0.50, -0.42, 0.135, 0.17], melania: [0.46, -0.02, 0.085, 0.10], helena: [0.50, -0.06, 0.105, 0.12], nerite: [0.50, -0.38, 0.28, 0.11] }[kind]; // front, back, half width, height
-  const fr = [25, 10, 6][far], fc = [15, 7, 5][far];
-  b.grid(fr, fc, (r, c) => {
-    const t = r / (fr - 1), x = lerp(L[1], L[0], t), q = c / (fc - 1) * Math.PI;
-    const w = L[2] * Math.pow(Math.max(0, Math.sin(Math.PI * clamp(0.02 + 0.96 * t, 0, 1))), 0.42) * (0.8 + 0.25 * smooth(0.55, 0.8, t) - 0.12 * smooth(0.8, 1, t));
-    const h = L[3] * Math.pow(Math.max(0, Math.sin(Math.PI * clamp(0.02 + 0.97 * t, 0, 1))), 0.6) * (0.55 + 0.45 * smooth(0.2, 0.6, t)) * (1 - 0.25 * smooth(0.75, 0.95, t));
-    return [x, 0.004 + h * Math.pow(Math.sin(q), 1.4), -w * Math.cos(q), t, c / (fc - 1), 1, k, t, 0];
-  }, { flip: true });
-  const sr = [25, 10, 6][far], sc = far === 2 ? 2 : 4; b.grid(sr, sc + 1, (r, c) => { // sole, seen through the glass
-    const t = r / (sr - 1), x = lerp(L[1], L[0], t), w = L[2] * 0.98 * Math.pow(Math.max(0, Math.sin(Math.PI * clamp(0.02 + 0.96 * t, 0, 1))), 0.42) * (0.8 + 0.25 * smooth(0.55, 0.8, t) - 0.12 * smooth(0.8, 1, t));
-    return [x, 0.003, (c / sc * 2 - 1) * w, t, c / sc * 2 - 1, 3, k, t, 0];
-  });
-  { // the body column fills the mouth of the shell
-    const [x, y, z] = place.at, q = { ramshorn: [0.21, 0.165, 0.165], melania: [0.105, 0.070, 0.082], helena: [0.125, 0.085, 0.10], nerite: [0.33, 0.16, 0.32] }[kind];
-    b.ellipsoid(x + (long ? -0.01 : 0.03), y - 0.03, z, q[0], q[1], q[2], [8, 5, 3][far], [12, 7, 5][far], [1, k, 0.6, 0], (px, py, pz, nx, ny, nz) => [px, Math.max(0.004, py), pz, nx, ny, nz]);
+  else {
+    const start = b.grid(rows + 1 + inner, cols + 1, (r, c) => { // the tube, its lip, then a little way back inside
+      const lip = r === rows, inn = Math.max(0, r - rows), f = Math.min(1, r / (rows - 1)), turn = S.n * (far === 2 ? Math.pow(f, 0.55) : f) + (lip && !far ? 0.004 : 0) - Math.min(inn, 4.5) * (kind === 'nerite' ? 0.007 : 0.016), s = Math.pow(S.W, turn - S.n);
+      const ang = end + (S.n - turn) * TAU, ph = c / cols * TAU + Math.PI; // the seam lies on the inner side, against the older whorl
+      const rib = kind === 'helena' ? 1 + 0.060 * Math.pow(0.5 + 0.5 * Math.cos(turn * TAU * 13), 1.6) * smooth(0.6, 2.2, turn) : kind === 'melania' ? 1 + 0.030 * Math.pow(0.5 + 0.5 * Math.cos(turn * TAU * 12), 2) * smooth(1, 4, turn) * (1 - 0.6 * smooth(6.5, 8.5, turn)) : 1;
+      const flesh = !far && inn > 4, open = (flesh ? [0.80, 0.42, 0.02][inn - 5] : inn ? (far ? 0.9 : 0.895 - 0.010 * inn) : lip ? (far ? 0.86 : 0.955) : 1) * rib * relief(turn, ph) * (1 + { ramshorn: 0.07, melania: 0.04, helena: 0.05, nerite: 0.12 }[kind] * smooth(0.93, 1, inn ? 1 : f));
+      const rad = S.R * s + S.a * s * Math.cos(ph) * open;
+      v.set(rad * Math.cos(ang), rad * Math.sin(ang), S.b * s * Math.sin(ph) * open - S.T * s).applyMatrix4(M).sub(mouth).multiplyScalar(place.s);
+      return [v.x + place.at[0], Math.max(v.y + place.at[1], kind === 'nerite' ? 0.014 + 0.004 * Math.min(1, inn) : -9), v.z + place.at[2], turn, c / cols + 0.5, flesh ? 1 : 0, k, flesh ? 0.5 : f, flesh ? -1 : inn || lip ? 1 : 0];
+    }, { flip: true });
+    const n = b.n; for (let r = 0; r <= rows + inner; r++) { const i = (start + r * (cols + 1)) * 3, j = i + cols * 3; let x = n[i] + n[j], y = n[i + 1] + n[j + 1], z = n[i + 2] + n[j + 2]; const l = Math.hypot(x, y, z) || 1; n[i] = n[j] = x / l; n[i + 1] = n[j + 1] = y / l; n[i + 2] = n[j + 2] = z / l; } // no crease along the seam
   }
-  const tl = { ramshorn: 0.40, melania: 0.26, helena: 0.24, nerite: 0.24 }[kind];
-  const tr = [12, 5, 3][far], tc = [6, 4, 4][far]; for (const side of [-1, 1]) b.grid(tr, tc, (r, c) => {
-    const t = r / (tr - 1), a = c / (tc - 1) * TAU, rad = (kind === 'ramshorn' ? 0.018 : 0.013) * (1 - 0.72 * t) + (r === 0 ? 0.004 : 0);
-    return [L[0] - 0.05 + tl * t * 0.8, 0.06 + rad * Math.cos(a) + tl * (0.28 * t - 0.25 * t * t), side * (0.045 + tl * t * (0.55 - 0.1 * t) + rad * Math.sin(a)), t, c / (tc - 1), 2, k, t, side];
+
+  // soft body: a foot with a thin frilled edge, a flat sole, a head with a snout, two tentacles, eyes at their roots
+  const L = { ramshorn: [0.47, -0.44, 0.140, 0.125], melania: [0.44, -0.02, 0.085, 0.075], helena: [0.47, -0.08, 0.100, 0.090], nerite: [0.47, -0.30, 0.295, 0.09] }[kind]; // front, back, half width, height
+  const fr = [52, 12, 6][far], fc = [31, 9, 5][far], FW = (t) => L[2] * (kind === 'nerite' ? Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(clamp(0.012 + 0.976 * t, 0, 1), 0.88))), 0.55) : footWidth(clamp(0.015 + 0.98 * t, 0, 1), long));
+  b.grid(fr, fc, (r, c) => {
+    const t = r / (fr - 1), q = c / (fc - 1) * Math.PI, sn = Math.sin(q), e = 1 - smooth(0.05, 0.55, sn), w = FW(t) * (1 + (far ? 0 : e * (0.030 * Math.sin(t * 43 + (c * 2 > fc ? 2 : 0)) + 0.022 * Math.sin(t * 71 + 1)))), h = L[3] * Math.pow(smooth(0, 0.42, t), 1.1) * (1 - 0.45 * smooth(0.62, 0.92, t)) * (1 - 0.8 * smooth(0.94, 1, t));
+    return [lerp(L[1], L[0], t), 0.004 + 0.010 * smooth(0, 0.12, sn) * smooth(0, 0.06, t) + h * Math.pow(smooth(0.16, 1, sn), 0.9) + (far ? 0 : e * 0.004 * (1 + Math.sin(t * 57)) * smooth(0, 0.1, sn)), -w * Math.cos(q), t, c / (fc - 1), 1, k, t, e];
+  }, { flip: true });
+  const sr = [40, 12, 6][far], sc = [8, 4, 2][far]; b.grid(sr, sc + 1, (r, c) => { // sole, seen through the glass
+    const t = r / (sr - 1), q = c / sc * 2 - 1; return [lerp(L[1], L[0], t), 0.003, q * FW(t) * 0.985, t, q, 3, k, t, Math.abs(q)];
+  });
+  // neck and head in one piece: it leaves the mouth of the shell, bends forward and ends in the snout
+  // stations of the head: x, y of the middle line, half height, half width
+  const HD = { ramshorn: [[0.24, 0.098, 0.078, 0.092], [0.31, 0.090, 0.066, 0.082], [0.39, 0.076, 0.054, 0.074], [0.455, 0.058, 0.042, 0.067], [0.50, 0.044, 0.031, 0.061], [0.528, 0.034, 0.017, 0.045]],
+    melania: [[0.27, 0.080, 0.058, 0.062], [0.34, 0.072, 0.046, 0.050], [0.41, 0.060, 0.035, 0.038], [0.48, 0.046, 0.027, 0.031], [0.525, 0.035, 0.021, 0.028], [0.545, 0.029, 0.012, 0.020]],
+    helena: [[0.27, 0.088, 0.064, 0.068], [0.34, 0.080, 0.050, 0.054], [0.41, 0.066, 0.037, 0.041], [0.465, 0.054, 0.026, 0.031], [0.50, 0.045, 0.018, 0.022], [0.515, 0.041, 0.009, 0.012]],
+    nerite: [[0.26, 0.060, 0.050, 0.150], [0.35, 0.054, 0.043, 0.122], [0.42, 0.047, 0.036, 0.096], [0.48, 0.039, 0.030, 0.080], [0.515, 0.031, 0.022, 0.066], [0.53, 0.025, 0.011, 0.042]] }[kind];
+  const hy = curve(HD.map((q) => [q[0], q[1]])), hh = curve(HD.map((q) => [q[0], q[2]])), hw = curve(HD.map((q) => [q[0], q[3]])), h0 = HD[0][0], h1 = HD[5][0];
+  const dm = new THREE.Vector3(Math.sin(end), -Math.cos(end), 0).transformDirection(M), rm = new THREE.Vector3(Math.cos(end), Math.sin(end), 0).transformDirection(M), am = new THREE.Vector3(0, 0, 1).transformDirection(M);
+  const turnQ = new THREE.Quaternion().setFromUnitVectors(dm, new THREE.Vector3(1, 0, 0)), qa = new THREE.Quaternion(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), c0 = new THREE.Vector3(...place.at).addScaledVector(dm, -0.03), c1 = new THREE.Vector3(...place.at).addScaledVector(dm, long ? 0.07 : 0.05), c2 = new THREE.Vector3(h0, hy(h0), 0);
+  const ra0 = S.a * place.s * 0.84, rb0 = S.b * place.s * 0.84, nn = [16, 6, 3][far], hr = [24, 8, 4][far], hc = [30, 11, 6][far];
+  b.grid(nn + hr + 1, hc, (r, c) => {
+    const th = c / (hc - 1) * TAU + Math.PI / 2, cs = Math.cos(th), sn = Math.sin(th), tip = r === nn + hr, tn = Math.min(1, r / nn), th2 = r <= nn ? 0 : Math.min(1, (r - nn) / (hr - 1)), x = lerp(h0, h1, th2);
+    qa.identity().slerp(turnQ, smooth(0, 1, tn)); e1.copy(rm).applyQuaternion(qa); e2.copy(am).applyQuaternion(qa);
+    let dy = e1.y * cs + e2.y * sn, dz = e1.z * cs + e2.z * sn; const l = Math.hypot(dy, dz) || 1; dy /= l; dz /= l; // the same direction on the ellipse of the head
+    const k2 = tip ? 0.25 : 1, lobe = far ? 0 : 0.015 * smooth(0.86, 1, th2) * (1 - Math.abs(dz)), H = [x - lobe - (tip ? 0.004 : 0), hy(x) + hh(x) * dy * k2, hw(x) * dz * k2]; let P = H;
+    if (r < nn) { const u = 1 - tn, q = smooth(0.35, 1, tn), m = (hh(h0) + hw(h0)) / 2, A = lerp(ra0, m, smooth(0, 1, tn)), B = lerp(rb0, m, smooth(0, 1, tn)); P = [0, 1, 2].map((i) => { const C = u * u * c0.getComponent(i) + 2 * u * tn * c1.getComponent(i) + tn * tn * c2.getComponent(i); return lerp(C + e1.getComponent(i) * cs * A + e2.getComponent(i) * sn * B, H[i], q); }); }
+    return [P[0], Math.max(0.006, P[1]), P[2], r / (nn + hr), c / (hc - 1), 1, k, 0.5 + 0.25 * tn + 0.25 * th2, -1];
+  }, { flip: true });
+  const TT = { ramshorn: [[0.375, 0.095, 0.046], 0.44, 0.017, 0.58], melania: [[0.365, 0.082, 0.030], 0.24, 0.0115, 0.50], helena: [[0.370, 0.090, 0.032], 0.19, 0.0115, 0.42], nerite: [[0.385, 0.066, 0.082], 0.31, 0.012, 0.62] }[kind], tl = TT[1];
+  const tr = [30, 7, 3][far], tc = [9, 5, 4][far]; for (const side of [-1, 1]) b.grid(tr, tc, (r, c) => {
+    const t = r / (tr - 1), a = c / (tc - 1) * TAU, rad = TT[2] * (0.75 * Math.exp(-t * 8) + (1 - 0.74 * t)) * (far ? 1 : 1 + 0.05 * Math.sin(t * 95)) * (r === tr - 1 || r === 0 ? 0.3 : 1);
+    return [TT[0][0] + tl * t * 0.80, TT[0][1] + rad * Math.cos(a) + tl * (0.34 * t - 0.36 * t * t), side * (TT[0][2] + tl * t * (TT[3] - 0.12 * t) + rad * Math.sin(a)), t, c / (tc - 1), 2, k, t, side];
   }, { flip: side > 0 });
-  if (kind === 'helena') b.grid(tr, tc + 1, (r, c) => { const t = r / (tr - 1), a = c / tc * TAU, rad = 0.026 * (1 - 0.45 * t); return [L[0] - 0.13 + 0.17 * t, 0.12 + 0.20 * t + rad * Math.cos(a) * 0.7, rad * Math.sin(a), t, c / tc, 1, k, t, 0]; });
-  if (!far) for (const side of [-1, 1]) b.ellipsoid(L[0] - 0.045, 0.082, side * 0.052, 0.013, 0.013, 0.013, 4, 6, [2, k, 5, side]);
+  if (far < 2) for (const side of [-1, 1]) { // eyes: at the inner root in ramshorns, on a swelling outside of the tentacle in the others
+    const e = { ramshorn: [0.408, 0.120, 0.027, 0.0100], melania: [0.392, 0.090, 0.046, 0.0070], helena: [0.396, 0.097, 0.047, 0.0075], nerite: [0.392, 0.086, 0.112, 0.0095] }[kind], n = far ? [4, 6] : [9, 14];
+    if (kind !== 'ramshorn') b.ellipsoid(e[0] - 0.004, e[1] - 0.010, side * (e[2] - 0.004), e[3] * 1.7, e[3] * 1.7, e[3] * 1.7, n[0], n[1], [2, k, 0.05, side]);
+    b.ellipsoid(e[0], e[1], side * e[2], e[3], e[3], e[3], n[0], n[1], [2, k, 5, side]);
+  }
+  if (kind === 'helena') b.grid(tr, tc + 1, (r, c) => { const t = r / (tr - 1), a = c / tc * TAU, rad = 0.024 * (1 - 0.42 * t) * (1 + 0.14 * smooth(0.80, 0.96, t)) * (far ? 1 : 1 + 0.025 * Math.sin(t * 60)) * (r === tr - 1 && !far ? 0.45 : 1); return [L[0] - 0.14 + 0.17 * t + 0.02 * t * t, 0.10 + 0.21 * t - 0.05 * t * t + rad * Math.cos(a) * 0.75, rad * Math.sin(a), t, c / tc, 1, k, 0.70, -1]; }); // breathing tube
+  if (long && far < 2) { // horny lid carried on the back of the foot
+    const x = lerp(L[1], L[0], 0.30), y = L[3] * 0.50 + 0.016, w = { melania: 0.030, helena: 0.036 }[kind]; b.ellipsoid(x, y, 0, w * 1.35, 0.008, w, far ? 5 : 12, far ? 8 : 24, [4, k, 0, 0], (px, py, pz, nx, ny, nz) => [px, py + (px - x) * 0.30, pz, nx, ny, nz]);
+  }
   return b.build();
 }
 
@@ -1858,70 +1887,100 @@ const SNAIL_VERT = /* glsl */`
 vPart = aPart; vTex = uv; vA = iA; vBody = position; vSize = length(instanceMatrix[0].xyz);
 vec3 cPos = position, cNor = normal;
 int part = int(aPart.x + 0.5);
-float hid = max(0.0, -iA.z), going = max(0.0, iA.z);
+float hid = max(0.0, -iA.z), going = max(0.0, iA.z), wave = iA.y * 6.2832;
 if (part >= 1) {
   cPos.x = mix(cPos.x, cPos.x * 0.34 - 0.03, hid); cPos.z *= 1.0 - 0.25 * hid; cPos.y = mix(cPos.y, cPos.y * 0.72 + 0.03, hid);   // pulled into the shell
   float front = smoothstep(0.1, 0.5, cPos.x);
   cPos.z += iA.w * 0.10 * front * front;                                    // the head looks into the turn
-  cPos.x += 0.018 * sin(iA.y * 6.2832 + cPos.x * 5.0) * going * smoothstep(-0.1, 0.4, cPos.x);
-  if (part == 1) cPos.z *= 1.0 + 0.05 * sin(cPos.x * 16.0 - iA.y * 6.2832) * going;
+  cPos.x += 0.018 * sin(wave + cPos.x * 5.0) * going * smoothstep(-0.1, 0.4, cPos.x);
+  if (part == 1 || part == 3) cPos.z *= 1.0 + 0.05 * sin(cPos.x * 16.0 - wave) * going;
+  float snout = smoothstep(0.36, 0.52, position.x) * (1.0 - hid), graze = sin(uTime * 1.6 + iA.x * 30.0);          // grazing: the snout presses down, slides and lifts
+  if (part == 1 && aPart.w < 0.4) { cPos.y *= 1.0 + 0.10 * graze * snout; cPos.x += 0.010 * graze * snout; cPos.z += 0.012 * sin(uTime * 0.8 + iA.x * 9.0) * snout; }
 }
-if (part == 2 && aPart.z < 2.0) {                                            // tentacles feel around
-  float t = aPart.z; float s = uTime * 0.9 + iA.x * 40.0 + aPart.w * 1.3;
-  cPos += vec3(-0.03 * sin(s * 0.7), 0.05 * sin(s), 0.06 * sin(s * 0.8 + 1.0)) * t * t * (1.0 - hid);
+if (part == 2) {                                                             // tentacles feel around, now and then one of them flinches
+  float t = min(aPart.z, 1.0) * step(aPart.z, 2.0); float s = uTime * 0.9 + iA.x * 40.0 + aPart.w * 1.3;
+  float shy = smoothstep(0.93, 1.0, sin(uTime * 0.37 + iA.x * 70.0 + aPart.w * 2.1));
+  cPos += vec3(-0.03 * sin(s * 0.7) - 0.10 * shy, 0.05 * sin(s) + 0.02 * sin(s * 2.3 - t * 3.0), 0.06 * sin(s * 0.8 + 1.0) - 0.05 * shy * aPart.w) * t * t * (1.0 - hid);
 }
-if (part == 0) { cPos.y += 0.008 * sin(iA.y * 6.2832); cPos.x += 0.012 * sin(iA.y * 6.2832) * going - 0.02 * hid; cPos.y -= 0.05 * hid; }
+if (part == 2) { cPos.z *= 1.0 - 0.70 * hid; cPos.y = mix(cPos.y, 0.07, hid * 0.7); }
+if (part == 0) { cPos.y += 0.008 * sin(wave); cPos.x += 0.012 * sin(wave) * going - 0.02 * hid; cPos.y -= 0.05 * hid; }
 `;
 const SNAIL_FRAG_PARS = /* glsl */`
-uniform sampler2D uNoise;
+uniform sampler2D uNoise; uniform float uTime;
 varying vec4 vPart; varying vec2 vTex; varying vec4 vA; varying vec3 vBody; varying float vSize;
 `;
+// Under water a shell hardly shines: what is seen is colour, growth lines, wear and what grows on it.
 const SNAIL_FRAG = /* glsl */`
 {
   int part = int(vPart.x + 0.5), kind = int(vPart.y + 0.5);
   float seed = vA.x, nv0 = abs(dot(normalize(vNormal), normalize(vViewPosition)));
   if (part == 0) {
-    float turn = vTex.x, round_ = vTex.y, grow = vPart.z;
-    vec4 n = texture2D(uNoise, vec2(turn * 0.9, round_) + seed), m = texture2D(uNoise, vec2(turn * 3.1, round_ * 2.0) + seed);
-    float line = texture2D(uNoise, vec2(turn * 6.0, 0.13 + round_ * 0.06)).r;   // growth lines across the tube
-    float fine = texture2D(uNoise, vec2(turn * 17.0, 0.7 + round_ * 0.04)).r;
-    vec3 c;
-    if (kind == 0) {            // ramshorn: warm red-brown, darker inside the coil, growth bands
-      c = mix(vec3(0.150, 0.045, 0.018), vec3(0.42, 0.155, 0.055), smoothstep(0.25, 0.8, line * 0.6 + n.r * 0.4));
-      c = mix(c, vec3(0.52, 0.25, 0.10), smoothstep(0.72, 0.95, fine) * 0.45);
-      c *= mix(0.55, 1.12, smoothstep(0.35, 1.0, grow));
-      c = mix(c, c * vec3(0.45, 0.35, 0.3), smoothstep(0.55, 0.9, m.g) * 0.5); // mantle spots shining through
-      cRough = 0.30 + 0.25 * n.b; gThin = 0.45;
-    } else if (kind == 1) {     // melania: olive-tan with rusty dashes along the spiral
-      c = mix(vec3(0.20, 0.145, 0.075), vec3(0.40, 0.31, 0.18), n.r * 0.7 + line * 0.3);
-      float dash = smoothstep(0.52, 0.68, texture2D(uNoise, vec2(turn * 2.6, floor(round_ * 13.0) * 0.137 + seed)).r) * (0.5 + 0.5 * step(0.35, fract(round_ * 13.0)));
-      c = mix(c, vec3(0.17, 0.05, 0.02), dash * 0.8);
+    float turn = vTex.x, round_ = vTex.y, grow = vPart.z, sn = sin(round_ * 6.2832), cs = cos(round_ * 6.2832), pxT = fwidth(turn) + 1e-5, inside = smoothstep(.55, .9, vPart.w);
+    vec4 n = texture2D(uNoise, vec2(turn * 0.9, round_) + seed), m = texture2D(uNoise, vec2(turn * 3.1, round_ * 2.0) + seed), g = texture2D(uNoise, vec2(turn * 7.0, round_ * 5.0) + vec2(seed * 3.));
+    float bend = turn + 0.012 * sin(round_ * 6.2832 * 2. + 1.) + (n.r - .5) * .03;                       // growth lines follow the old lip, they are not straight
+    float line = texture2D(uNoise, vec2(bend * 6.0, 0.13 + round_ * 0.06)).r;
+    float fine = texture2D(uNoise, vec2(bend * 17.0, 0.7 + round_ * 0.04)).r;
+    float hairK = 1. - smoothstep(.10, .45, pxT * 150.), hair = (.5 + .5 * sin(bend * 6.2832 * 150. + 5. * m.r)) * hairK;   // single growth lines, only close by
+    float seam = kind == 0 ? smoothstep(-.35, -.95, cs) : smoothstep(.45, .98, sn) * smoothstep(1., .9, grow);            // where a whorl rests on the older one
+    float wear = 0., grime = 0., under0 = smoothstep(.02, .25, vBody.y); vec3 c;
+    if (kind == 0) {            // ramshorn: thin horn-brown shell, the red animal shines through
+      vec3 flesh = mix(vec3(.30, .050, .022), vec3(.46, .120, .050), n.r);
+      c = mix(vec3(0.150, 0.058, 0.022), vec3(0.40, 0.175, 0.062), smoothstep(0.25, 0.8, line * 0.6 + n.r * 0.4));
+      c = mix(c, flesh, .32 * smoothstep(.25, .75, grow) * (1. - smoothstep(.93, 1., grow)));
+      c = mix(c, vec3(0.50, 0.27, 0.115), smoothstep(0.66, 0.95, fine) * 0.22);
+      c = mix(c, vec3(.52, .33, .16), smoothstep(.955, 1., grow) * .55);                                  // the newest strip is still pale and thin
+      c *= mix(0.62, 1.08, smoothstep(0.30, 1.0, grow));
+      c = mix(c, c * vec3(0.40, 0.32, 0.28), smoothstep(0.35, 1., m.g) * 0.36 * smoothstep(.3, .6, grow)); // mantle spots
+      wear = smoothstep(.62, .20, grow) * smoothstep(.42, .75, n.r * .6 + g.r * .5); grime = .55; gThin = 0.42 * (1. - wear);
+    } else if (kind == 1) {     // melania: olive-tan with rusty flames, fine cords along the spiral
+      c = mix(vec3(0.175, 0.125, 0.062), vec3(0.36, 0.285, 0.165), n.r * 0.7 + line * 0.3);
+      float row = round_ * 13.0, dash = smoothstep(0.50, 0.66, texture2D(uNoise, vec2(turn * 2.6, floor(row) * 0.137 + seed)).r) * (0.45 + 0.55 * smoothstep(.15, .45, fract(row)));
+      float flame = smoothstep(.55, .72, texture2D(uNoise, vec2(turn * 1.5 + .10 * sn, .35 + seed)).r) * smoothstep(-.9, .3, sn);
+      c = mix(c, vec3(0.165, 0.050, 0.022), max(dash * 0.75, flame * .60));
       c *= mix(0.62, 1.0, smoothstep(0.0, 0.5, grow));
-      cBump = vSize * 0.0035 * sin(round_ * 6.2832 * 13.0) * smoothstep(0.2, 0.6, grow);
-      cRough = 0.42 + 0.2 * n.b; gThin = 0.15;
-    } else if (kind == 3) {     // helena: glossy gold cone wound with broad dark bands
-      float b = round_ + 0.03 * (n.r - 0.5), st = smoothstep(0.045, 0.085, abs(fract(b * 3.0 + 0.10) - 0.5) - 0.13);
-      c = mix(vec3(0.62, 0.42, 0.135), vec3(0.78, 0.60, 0.26), n.r * 0.6 + line * 0.4); c = mix(vec3(0.060, 0.022, 0.010), c, st); c *= mix(0.60, 1.0, smoothstep(0.0, 0.45, grow));
-      cBump = vSize * 0.0040 * sin(turn * 6.2832 * 4.0) * smoothstep(0.2, 0.7, grow); cRough = 0.24 + 0.15 * n.b; gThin = 0.12;
-    } else {                    // zebra nerite: black zigzag stripes on old gold
-      float zig = abs(fract(round_ * 5.0 + 0.2 * n.r) - 0.5) * 0.10 + (n.r - 0.5) * 0.12;
-      float st = sin((turn + zig) * 6.2832 * 10.0 + (m.r - 0.5) * 1.6);
-      c = mix(vec3(0.46, 0.33, 0.085), vec3(0.60, 0.48, 0.20), n.r);
-      c = mix(c, vec3(0.012, 0.010, 0.008), smoothstep(-0.15, 0.22, st));
-      c = mix(c, vec3(0.62, 0.58, 0.48), smoothstep(0.55, 0.0, grow) * 0.5);    // worn apex
-      cRough = 0.24 + 0.2 * n.b; gThin = 0.05;
+      float cord = abs(sin(round_ * 3.1416 * 13.0)); c *= .78 + .28 * cord; cBump = vSize * 0.0042 * cord * smoothstep(0.15, 0.6, grow);
+      wear = smoothstep(.42, .05, grow) * smoothstep(.30, .62, n.r * .5 + g.r * .6); grime = .8; gThin = 0.10;
+    } else if (kind == 3) {     // helena: gold cone wound with broad dark bands, blunt ribs
+      float b = round_ + 0.03 * (n.r - 0.5) + .006 * sin(turn * 6.2832 * 13.), st = smoothstep(0.050, 0.075, abs(fract(b * 3.0 + 0.10) - 0.5) - 0.13);
+      c = mix(vec3(0.54, 0.350, 0.105), vec3(0.72, 0.545, 0.235), n.r * 0.6 + line * 0.4); c = mix(mix(vec3(0.075, 0.026, 0.011), vec3(.13, .052, .02), fine), c, st); c *= mix(0.60, 1.0, smoothstep(0.0, 0.45, grow));
+      c *= .86 + .20 * (.5 + .5 * cos(turn * 6.2832 * 13.));
+      wear = smoothstep(.36, .04, grow) * smoothstep(.35, .65, n.r * .5 + g.r * .6); grime = .35; gThin = 0.10;
+    } else {                    // zebra nerite: sharp black lightning on olive gold
+      float tri = abs(fract(round_ * 6. + .25 * n.r) - .5) * 2.;
+      float ph = turn * 13. + (tri - .5) * .55 + .045 * sin(round_ * 107. + 6. * m.r) + (n.r - .5) * 1.1 + (m.r - .5) * .35, w = .10 + .16 * (texture2D(uNoise, vec2(turn * .35 + .2, round_ * 2.) + seed).r - .5);
+      float d = abs(fract(ph) - .5) - .25 - w * .6, aa = clamp(fwidth(ph) * .8, .012, .25), st = 1. - smoothstep(-aa, aa, d);
+      c = mix(vec3(0.38, 0.285, 0.070), vec3(0.60, 0.485, 0.190), n.r * .7 + line * .3); c = mix(c, vec3(.43, .40, .14), smoothstep(.4, .8, m.r) * .4); c *= .88 + .20 * fine;
+      c = mix(c, mix(vec3(0.014, 0.011, 0.008), vec3(.050, .034, .018), fine), st * .97);
+      wear = smoothstep(.50, .08, grow) * smoothstep(.22, .50, n.r * .55 + g.r * .5); grime = .30; gThin = 0.03;
     }
-    cBump += vSize * (0.0040 * line + 0.0012 * fine);
-    float under = smoothstep(0.02, 0.35, vBody.y); c *= mix(0.45, 1.0, under);
+    c *= .93 + .13 * hair; c *= .90 + .20 * g.b;
+    c *= mix(1., .34, seam * .85);
+    c = mix(c, mix(vec3(.50, .46, .38), vec3(.66, .63, .56), g.b), wear * .72);                             // the oldest whorls are rubbed down to chalk
+    float moss = grime * smoothstep(.52, .86, texture2D(uNoise, vec2(turn * 1.3, round_ * 1.5) + seed * 2.7).r * .75 + seam * .45 + (1. - smoothstep(.2, .8, grow)) * .15); c = mix(c, vec3(.060, .078, .022) * (.7 + .7 * g.b), moss * .55);  // a film of algae
+    if (inside > .01) { vec3 nacre = kind == 2 ? vec3(.56, .53, .44) : kind == 3 ? vec3(.46, .30, .13) : c * 1.25 + .03; c = mix(c, nacre * (.55 + .45 * under0), inside * .9); }
+    cBump += vSize * (0.0036 * line + 0.0016 * fine + 0.0007 * hair + .0011 * g.b * (.4 + wear) - .0030 * wear * g.g);
+    cRough = clamp(.40 + .22 * n.b + .30 * wear + .28 * moss - .06 * fine, .3, .95); gFilm = mix(kind == 2 ? .62 : .46, .10, max(wear, moss * .8)) * (.65 + .35 * line);
+    float under = smoothstep(0.0, 0.30, vBody.y); c *= mix(0.42, 1.0, under); cSpecOcc = under;
     diffuseColor.rgb = c;
+  } else if (part == 4) {       // lid: dark horn with growth rings
+    vec2 q = vTex; float ring = texture2D(uNoise, vec2(length(vBody.xz - vec2(-.2, 0.)) * 9., seed)).r; diffuseColor.rgb = mix(kind == 2 ? vec3(.30, .20, .13) : vec3(.040, .020, .011), kind == 2 ? vec3(.12, .07, .05) : vec3(.085, .042, .020), ring); cRough = .6; gThin = .05; gFilm = .4; cBump = vSize * .002 * ring;
   } else {
-    vec3 body = kind == 0 ? vec3(0.34, 0.12, 0.075) : kind == 1 ? vec3(0.23, 0.20, 0.17) : kind == 3 ? vec3(0.36, 0.34, 0.29) : vec3(0.25, 0.22, 0.15);
-    vec4 n = texture2D(uNoise, vBody.xz * 1.6 + vBody.y + seed);
-    body *= 0.70 + 0.5 * n.r; body = mix(body, body * 0.35, smoothstep(0.5, 0.9, texture2D(uNoise, vBody.xz * 3.0 + seed).g) * 0.6);
-    if (part == 3) { body = mix(body * 1.4 + 0.05, vec3(0.30, 0.25, 0.20), 0.45); body *= 0.92 + 0.10 * sin(vBody.x * 60.0 - vA.y * 12.566) * vA.z; // wave running along the sole
-      body = mix(body, vec3(0.30, 0.10, 0.08), smoothstep(0.035, 0.012, length((vBody.xz - vec2(0.40, 0.0)) * vec2(1.0, 0.6)))); }
-    if (part == 2) { body = vPart.z > 2.0 ? vec3(0.01) : body * mix(1.0, 1.35, vPart.z); }
-    diffuseColor.rgb = body; cRough = 0.28; gThin = part == 2 ? 0.8 : 0.5; cBump = vSize * 0.0009 * n.g;
+    vec3 base = kind == 0 ? vec3(0.36, 0.105, 0.066) : kind == 1 ? vec3(0.150, 0.118, 0.082) : kind == 3 ? vec3(0.29, 0.240, 0.165) : vec3(0.215, 0.195, 0.125), dark = kind == 0 ? vec3(.115, .022, .018) : kind == 3 ? vec3(.055, .045, .035) : vec3(.026, .023, .018);
+    float edge = part == 1 ? max(vPart.w, 0.) : 0.; vec2 q = (part == 1 && vPart.w < -.5 ? vec2(vTex.x * 1.7, vTex.y * (kind == 2 ? 1.8 : 1.1)) : part == 2 ? vec2(vTex.x * .9, vTex.y * .22) : part == 1 ? vec2(vTex.x * 2., vTex.y * (kind == 2 ? 1.6 : 1.)) : vBody.xz * vec2(2.3, 2.6)) + seed;
+    vec4 n = texture2D(uNoise, q * .55), n2 = texture2D(uNoise, q * 1.9 + .37), n3 = texture2D(uNoise, q * 5.2), n4 = texture2D(uNoise, q * 11.);
+    float near = 1. - smoothstep(.004, .016, fwidth(vBody.x) + fwidth(vBody.y) + fwidth(vBody.z)), wart = max(n3.g, n4.g * .55);                                   // the skin is made of small wet warts
+    vec3 body = base * (0.58 + 0.62 * n.r) * (.86 + .28 * n2.r); if (part == 1 && vPart.z == .5) body *= .55;
+    body = mix(body, dark, smoothstep(.40, .78, n2.g * .55 + n.r * .55) * (kind == 0 ? .50 : .72) * (1. - edge * .7));                       // pigment clouds and freckles
+    body = mix(body, dark, (1. - wart) * (part == 3 ? .05 : .24) * near);                                                                                         // dark between the warts
+    body = mix(body, base * 1.7 + vec3(.05, .045, .03), smoothstep(.62, .95, texture2D(uNoise, q * 3.3 + .6).g) * smoothstep(.45, .75, n.b) * .30);   // pale and golden flecks
+    if (part == 1) { body = mix(body, base * 1.45 + .045, edge * .55); if (vPart.z > .74) { float lip = smoothstep(.93, 1., vPart.z); body = mix(body, kind == 0 ? vec3(.42, .15, .10) : base * 1.2, lip * .5); } }
+    if (part == 3) { // the sole: pale, damp, with bands of shadow that run to the head, and the mouth that opens to scrape
+      body = mix(base * 1.35 + 0.05, vec3(0.30, 0.25, 0.20), 0.42) * (.84 + .26 * n.r) * (.94 + .10 * n3.b); body *= 0.90 + 0.13 * sin(vBody.x * 60.0 - vA.y * 12.566) * vA.z * (1. - vPart.w * .5); body = mix(body, base * 1.5 + .06, smoothstep(.82, 1., vPart.w) * .6); body *= 1. - .22 * smoothstep(.75, .1, vPart.w) * smoothstep(-.35, .1, vBody.x); body = mix(body, body * .72, smoothstep(.55, .9, n2.g) * .5);
+      float o = .5 + .5 * sin(uTime * 1.6 + vA.x * 30.), r = length((vBody.xz - vec2(0.405, 0.0)) * vec2(1.0, 0.62)); body = mix(body, base * .75, smoothstep(.052, .034, r) * .6); body = mix(body, kind == 0 ? vec3(0.20, 0.045, 0.04) : vec3(.105, .048, .036), smoothstep(.012 + .014 * o, .006 + .010 * o, r)); }
+    if (part == 2) { if (vPart.z > 2.0) body = vec3(.006, .005, .005); else { body = mix(body, base * 1.5 + .03, .35 + .35 * vPart.z); if (kind == 2) body = mix(body, dark, smoothstep(.45, .7, abs(vTex.y - .5) * 2.) * .7); if (kind == 0) body = mix(body, dark, .25 * n3.g); } }
+    diffuseColor.rgb = body; cRough = .36 + .30 * (1. - wart) * near + .12 * n.b; gFilm = kind == 0 ? .55 : .36; gThin = part == 2 ? (vPart.z > 2. ? 0. : 0.75) : 0.34 + .5 * edge; cBump = vSize * near * (0.0026 * wart + .0010 * n3.b) * (part == 3 ? .12 : 1.); if (part == 3) { gThin = .06; gFilm *= .5; cGrey = .9; }
+    if (part == 2 && vPart.z > 2.) { cRough = .12; gFilm = 1.6; cBump = 0.; }
+    float under = smoothstep(-.02, .10, vBody.y); if (part == 1) diffuseColor.rgb *= mix(.62, 1., under);
   }
   gThinColor = diffuseColor.rgb * 1.3;
 }
