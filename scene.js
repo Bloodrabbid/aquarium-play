@@ -1828,12 +1828,13 @@ vec3 walnutN(vec3 p, vec3 n){ vec2 q = abs(n.y) > .6 ? p.xz + vec2(3., 71.) : ab
 const roomShader = (fs, opt = {}) => aqShader({ vs: 'varying vec3 vN; void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }', fs: 'varying vec3 vN;\n' + ROOM_GL + fs, ...opt, uniforms: { uRoom, uChest, ...txs({ tWal: 'walnut_c', tWalN: 'walnut_n', tPla: 'plaster_c', tPlaN: 'plaster_n' }), ...(opt.uniforms || {}) } });
 
 function chestMaterial(fade) {                              // fade: the sharp copy melts into the blurred room towards the wall
-  const lit = fade ? /* glsl */`varying vec3 vD; varying vec2 vM;
-    vec3 tDirect(vec3 n){ return uRoom.z > .5 ? uAq[14].rgb * vM.x * max(dot(n, uAq[15].xyz), 0.) : uAq[17].rgb * vM.x * max(dot(n, vec3(-.82444, .30916, .47405)), 0.); }
-    vec3 tSpill(vec3 n){ return uAq[10].rgb * uAq[1].x * (max(dot(n, vD), 0.) * vec3(1., .98, .92) + vec3(.10, .15, .14) * vM.y); }
-    ` : 'vec3 tDirect(vec3 n){ return roomDirect(vW, n); } vec3 tSpill(vec3 n){ return lampSpill(vW, n); }\n';      // the sharp table is cut into a grid (chestGeometry), so the wide soft light of window and lamp is found at its corners
+  const lit = fade ? /* glsl */`uniform sampler2D tTl; vec4 tlA, tlB;
+    void tLight(vec3 p, vec3 n){ vec2 u = vec2((p.x - uChest.x) / (uChest.y - uChest.x), n.y > .5 ? (p.z - uChest.w) / (uChest.z - uChest.w) : (p.y - uRoom.y) / (${(-GT - 0.6).toFixed(3)} - uRoom.y)); u = clamp(u, vec2(.0079, .0157), vec2(.9921, .9843)) * vec2(.5, .5); if (n.y <= .5) u.y += .5; tlA = textureLod(tTl, u, 0.); tlB = textureLod(tTl, u + vec2(.5, 0.), 0.); }
+    vec3 tDirect(vec3 n){ if (abs(n.x) > .6) return roomDirect(vW, n); return uRoom.z > .5 ? uAq[14].rgb * (uAq[14].w * tlB.x * max(dot(n, uAq[15].xyz), 0.)) : uAq[17].rgb * (tlB.x * max(dot(n, vec3(-.82444, .30916, .47405)), 0.)); }
+    vec3 tSpill(vec3 n){ if (abs(n.x) > .6) return lampSpill(vW, n); return uAq[10].rgb * uAq[1].x * (max(dot(n, tlA.xyz), 0.) * vec3(1., .98, .92) + vec3(.10, .15, .14) * tlA.w); }
+    ` : 'void tLight(vec3 p, vec3 n){} vec3 tDirect(vec3 n){ return roomDirect(vW, n); } vec3 tSpill(vec3 n){ return lampSpill(vW, n); }\n';
   return roomShader(lit + /* glsl */`void main(){
-    vec3 p = vW, n0 = normalize(vN), n = n0, rd = normalize(p - uAq[8].xyz); vec3 c = walnut(p, n0); n = walnutN(p, n0); float f = texture2D(tAqN, p.xz * vec2(.02, .5) + p.y * .4).g;
+    vec3 p = vW, n0 = normalize(vN), n = n0, rd = normalize(p - uAq[8].xyz); vec3 c = walnut(p, n0); n = walnutN(p, n0); tLight(p, n0); float f = texture2D(tAqN, p.xz * vec2(.02, .5) + p.y * .4).g;
     if (n.z > .6) { // two drawers: shadow gaps
       float y = p.y + 1.1, mid = (uChest.x + uChest.y) * .5; float g = min(min(abs(y + 3.4), abs(y + 27.)), min(min(abs(p.x - mid), abs(p.x - uChest.x - 2.6)), abs(uChest.y - 2.6 - p.x))); float in_ = step(-49., y) * step(y, -3.3); g = min(g, abs(y + 49.)); c *= mix(1., .10, (1. - smoothstep(.10, .26, g)) * step(-49.2, y) * step(y, -3.2) * step(uChest.x + 2.3, p.x) * step(p.x, uChest.y - 2.3)); }
     vec3 q = abs(p - vec3(0., 0., 0.)) - vec3(uAq[0].x + .9, 0., uAq[0].y + .9); float d = length(max(vec2(q.x, q.z), 0.)); float ao = n.y > .5 ? mix(.12, 1., smoothstep(-.1, 2.6, d) * .6 + .4 * smoothstep(0., 9., d)) : 1.; ao *= n.z > .6 ? mix(.5, 1., smoothstep(-.6, -4., p.y + 1.1)) : 1.;
@@ -1843,18 +1844,29 @@ function chestMaterial(fade) {                              // fade: the sharp c
     if (n.y > .5) { float t = (uAq[0].y + .5 - p.z) / min(R.z, -.02); vec3 h = p + R * t; float rough = .5 + .10 * h.y; float m = (1. - smoothstep(uAq[0].x - 1. - rough, uAq[0].x + rough, abs(h.x))) * (1. - smoothstep(uAq[0].z * .75, uAq[0].z + rough * 2., h.y)) * step(0., t);
       col += uAq[10].rgb * uAq[1].x * mix(vec3(.10, .11, .085), vec3(.12, .20, .16), smoothstep(2., 14., h.y)) * m * fr * 2.2 * (.7 + .5 * f); col += uAq[17].rgb * fr * .55 * (.7 + .5 * f); }
     else col += uAq[17].rgb * fr * .3;
-    float a = 1.; ${fade ? 'if (n.y > .5) a = smoothstep(uChest.w + .5, -uAq[0].y - .2, p.z);' : ''} gl_FragColor = vec4(col, a); ${OUT} }`, fade ? { transparent: true, vs: 'varying vec3 vN, vD; varying vec2 vM;\n' + ROOM_GL + /* glsl */`void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; vec3 p = vW;
-      vD = vec3(0.); float ly = uAq[0].w + 3.6; for (int i = 0; i < 3; i++) { vec3 d = vec3((float(i) - 1.) * uAq[0].x * .75, ly, 0.) - p; float r2 = dot(d, d); vD += d / sqrt(r2) / (r2 + 60.) * (62. * (.22 + .78 * smoothstep(-14., 10., ly - p.y))); }
-      vec3 q = abs(p - vec3(0., uAq[0].w * .5, 0.)) - vec3(uAq[0].x + .5, uAq[0].w * .5, uAq[0].y + .5); vM.y = exp(-length(max(q, 0.)) * .085);
-      if (uRoom.z > .5) { vec3 s = uAq[15].xyz; float t = (uRoom.x - 9. - p.z) / min(s.z, -.05); vec3 h = p + s * t; vM.x = uAq[14].w * winMask(h.xy, vec4(-62., 8., 12., 96.), 1. + t * .02) * 1.5 * step(uRoom.x + .5, p.z); }
-      else { vec3 s = vec3(-.82444, .30916, .47405); float t = (p.x + 118.) / .80; vM.x = winMask((p + s * t).zy, vec4(-8., 12., 82., 112.), 1.6 + t * .030) * 2.1; } }` } : {});
+    float a = 1.; ${fade ? 'if (n.y > .5) a = smoothstep(uChest.w + .5, -uAq[0].y - .2, p.z);' : ''} gl_FragColor = vec4(col, a); ${OUT} }`, fade ? { transparent: true, uniforms: { tTl: { value: null } } } : {});
+}
+// The sharp table fills a third of the frame, and the wide soft light on it never changes its shape, only its strength. So where it falls is worked out
+// once for each tank and place and kept as a small picture: left half the pull of the lamps and the glow of the tank, right half the window;
+// lower half the top of the table, upper half its front
+function tableLight(ctx) {
+  const N = 64, D = new Uint16Array(N * 2 * N * 4), half = THREE.DataUtils.toHalfFloat, [x0, x1, zf, zb] = uChest.value.toArray(), [zw, fy, win] = uRoom.value.toArray(), yt = -GT - 0.6, { hL, hW, H } = ctx, sm = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+  const mask = (hx, hy, r, s) => { const bar = (x, m, k) => 1 - sm(s * 0.3, s * k[0] + k[1], Math.abs(x - m)); return sm(r[0] - s, r[0] + s, hx) * sm(r[1] - s, r[1] + s, hy) * (1 - sm(r[2] - s, r[2] + s, hx)) * (1 - sm(r[3] - s, r[3] + s, hy)) * (1 - 0.9 * bar(hx, lerp(r[0], r[2], 0.5), [1.1, 2])) * (1 - 0.75 * bar(hy, lerp(r[1], r[3], 0.7), [1, 1.6])); };
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const top = j < N / 2, v = ((top ? j : j - N / 2) + 0.5) / (N / 2), x = lerp(x0, x1, (i + 0.5) / N), y = top ? yt : lerp(fy, yt, v), z = top ? lerp(zb, zf, v) : zf, d = [0, 0, 0], ly = H + 3.6;
+    for (let k = -1; k < 2; k++) { const a = k * hL * 0.75 - x, b = ly - y, c = -z, r2 = a * a + b * b + c * c, w = 62 * (0.22 + 0.78 * sm(-14, 10, b)) / Math.sqrt(r2) / (r2 + 60); d[0] += a * w; d[1] += b * w; d[2] += c * w; }
+    const q = [Math.max(Math.abs(x) - hL - 0.5, 0), Math.max(Math.abs(y - H / 2) - H / 2, 0), Math.max(Math.abs(z) - hW - 0.5, 0)], glow = Math.exp(-Math.hypot(...q) * 0.085); let m;
+    if (win > 0.5) { const s = [AQ[60], AQ[61], AQ[62]], t = (zw - 9 - z) / Math.min(s[2], -0.05); m = mask(x + s[0] * t, y + s[1] * t, [-62, 8, 12, 96], 1 + t * 0.02) * 1.5 * (z >= zw + 0.5 ? 1 : 0); } else { const t = (x + 118) / 0.8; m = mask(z + 0.47405 * t, y + 0.30916 * t, [-8, 12, 82, 112], 1.6 + t * 0.03) * 2.1; }
+    const o = (j * N * 2 + i) * 4, u = o + N * 4; D[o] = half(d[0]); D[o + 1] = half(d[1]); D[o + 2] = half(d[2]); D[o + 3] = half(glow); D[u] = half(m); D[u + 3] = half(1);
+  }
+  const t = new THREE.DataTexture(D, N * 2, N, THREE.RGBAFormat, THREE.HalfFloatType); t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true; return t;
 }
 
-function chestGeometry(x0, x1, z0, z1, fy, long = 0) {
+function chestGeometry(x0, x1, z0, z1, fy) {
   const G = new Geo(), w = x1 - x0, d = z1 - z0, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, y1 = -GT - 0.6, h = Math.min(52, y1 - fy - 14);
   G.add(rbox(w, 2.2, d, 0.35, 3), 0xffffff, 0.5, 0, at(cx, y1 - 1.1, cz)); G.add(rbox(w - 1.6, h - 2, d - 1.6, 0.3, 2), 0xffffff, 0.5, 0, at(cx, y1 - 1.1 - h / 2, cz));
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) G.add(cyl(2.1, 1.2, y1 - h - fy, 14), 0xffffff, 0.5, 0, at(cx + sx * (w / 2 - 6), (y1 - h + fy) / 2, cz + sz * (d / 2 - 5)));
-  return G.build(long);
+  return G.build(0);
 }
 
 // a plain phone leaning on the front glass while the size is being chosen: everyone knows how big it is
@@ -2031,11 +2043,9 @@ class RoomLayer {
   dispose() { this.a.depthTexture.dispose(); this.a.dispose(); this.b.dispose(); this.g.dispose(); this.gs.children[0].material.dispose(); this.back.material.dispose(); }
 }
 
-// A phone's memory is slow: four samples a pixel with depth weigh 32 to 64 bytes and are written out and read back in every frame. What nobody reads
-// again must not leave the chip. Before a smoothed picture is folded down its depth is thrown away, unless the fold itself asks for depth.
-function lean(renderer) { const gl = renderer.getContext(), blit = gl.blitFramebuffer; gl.blitFramebuffer = function (...a) { if (!(a[8] & gl.DEPTH_BUFFER_BIT)) gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]); return blit.apply(gl, a); }; }
-
-// direct views: drawn with smoothing beside the canvas and folded straight into it
+// Direct views: drawn with smoothing beside the canvas and folded straight into it. The canvas itself keeps one sample a pixel and no depth, so the lens,
+// which is smooth already, does not pay for smoothing a second time. (invalidateFramebuffer looks like a gift here and is the opposite: it costs
+// a quarter of the frame on Apple chips.)
 class Screen {
   constructor(samples) { this.n = samples; this.rt = new THREE.WebGLRenderTarget(4, 4, { samples, depthBuffer: true, resolveDepthBuffer: false, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }); this.ok = null; this.sc = null; }
   draw(renderer, scene, camera, w, h) {
@@ -2425,9 +2435,7 @@ const DEFAULT_STATE = { land: null,
 export function createScene(canvas, opts = {}) {
   const high = opts.quality !== 'low', calm = !!opts.reducedMotion, seed = opts.seed || 7;
   patchChunks();
-  // Chrome folds a smoothed canvas on the chip itself and nothing can beat that. Safari and every browser on an iPhone write all samples with their depth to memory
-  // and read them back, so there the canvas keeps one sample a pixel, and smoothing is done in Screen and MacroLens
-  const chip = opts.smoothCanvas ?? globalThis.AQ_CHIP ?? /Chrom(e|ium)\//.test(navigator.userAgent), renderer = new THREE.WebGLRenderer({ canvas, antialias: chip, depth: chip, powerPreference: 'high-performance', alpha: false }); lean(renderer);
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, depth: false, powerPreference: 'high-performance', alpha: false });
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;  // aqGrade writes display values itself
   renderer.toneMapping = THREE.NoToneMapping; renderer.info.autoReset = false; renderer.sortObjects = true;
   const scene = new THREE.Scene(), roomScene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(34, 1, 2, 900);
@@ -2450,7 +2458,7 @@ export function createScene(canvas, opts = {}) {
   const keep = (m) => { m.userData.shared = true; return m; }, scrData = new Uint8Array(96 * 80), scrTex = dataTex(96, 80, scrData, { repeat: false, mips: false, fmt: THREE.RedFormat }); scrTex.unpackAlignment = 1;
   const shared = { kit: keep(kitMaterial()), rubber: keep(kitMaterial({ side: THREE.DoubleSide })), kitRoom: keep(kitMaterial()), clear: keep(clearMaterial()), hose: keep(clearMaterial('vec3(.70,.86,.84)', 0.16)), dot: makeDotTex(), tRoom: { value: null }, uPx: { value: 1000 }, scrData, scrTex, mirL: new PaneMirror(high ? 512 : 256, high ? 1024 : 512, high ? 4 : 0, high ? 1 : 0.6), mirR: new PaneMirror(high ? 512 : 256, high ? 1024 : 512, high ? 4 : 0, high ? 1 : 0.6), mirT: new Mirror(high ? 512 : 224) };
   shared.drop = keep(aqShader({ transparent: true, vs: 'varying vec3 vN; void main(){ vUv = uv; vec4 q = vec4(position, 1.); vec3 n = normal;\n#ifdef USE_INSTANCING\n q = instanceMatrix * q;\n#endif\n vec4 w = modelMatrix * q; vW = w.xyz; vN = n; gl_Position = projectionMatrix * viewMatrix * w; }', fs: `varying vec3 vN; void main(){ vec3 N = normalize(vN), V = normalize(uAq[8].xyz - vW); float c = max(dot(N, V), 0.); vec3 L = uAq[10].rgb * uAq[1].x * .8 + uAq[17].rgb * .9; vec3 col = L * (vec3(.7, .86, .86) * (.10 + .9 * pow(1. - c, 2.)) + pow(max(dot(N, normalize(vec3(-.3, .8, .5))), 0.), 40.) * 1.6 + smoothstep(.3, 1., -N.y) * .35); gl_FragColor = vec4(col, .35 + .6 * pow(1. - c, 1.5) + .3 * smoothstep(.9, 1., c)); ${OUT} }` }));
-  const dblur = new DepthBlur(), blur = new RoomLayer(shared, dblur); scene.add(blur.back); const direct = chip ? null : new Screen(4); let lens = null, probe = null, pr = 0, lensMode = high ? 4 : 0, lensOk = false;   // lensMode: MSAA samples of the macro lens, −1 = lens off
+  const dblur = new DepthBlur(), blur = new RoomLayer(shared, dblur); scene.add(blur.back); const direct = new Screen(4); let lens = null, probe = null, pr = 0, lensMode = high ? 4 : 0, lensOk = false;   // lensMode: MSAA samples of the macro lens, −1 = lens off
   const phone = buildPhone(scene); const room = buildRoom(roomScene, shared), chestM = chestMaterial(true); let knobs = null, chest = null, roomInfo = null;
   const bucket = buildBucket(shared); scene.add(bucket.grp);
   const tankG = new THREE.Group(), fxG = new THREE.Group(), creatureG = new THREE.Group(); scene.add(tankG, fxG, creatureG);
@@ -2590,7 +2598,7 @@ export function createScene(canvas, opts = {}) {
     const key = [S.land ? 'land' + S.land.side : '', t.L, t.H, t.W, t.soil, t.soilDepth, S.hard.wood, S.hard.stone, S.hard.cave, S.hard.slope, S.hard.bush, S.hard.hv, JSON.stringify([S.hard.woodT, S.hard.stoneT, S.hard.caveT])].join(), gk = JSON.stringify([S.hard.beds, S.hard.ties]), ik = JSON.stringify(S.hard.items || []); if (arr.on && ctx && key + arr.key0 === buildKey) { if (ik !== (arr.keyA || arr.key0)) { arr.keyA = ik; rebuildDecor(); } } else if (key + ik !== buildKey) { buildKey = key + ik; arr.key0 = ik; arr.keyA = ''; build(); greenKey = gk; if (view) { const o = { ...orb }, h = { ...hand }; goView(view, true); Object.assign(orb, o); Object.assign(hand, h); } }
     if (gk !== greenKey) { greenKey = gk; rebuildGreen(); }
     BG.value.fromArray(BGS[S.hard.bg] || BGS.none); LEAF.uEat.value = S.hard.leafEat || 0;
-    const pk = [S.place, S.time.winter, ctx.id].join(); if (pk !== placeKey) { placeKey = pk; roomInfo = room.setPlace(S.place, ctx); uRoom.value.w = S.time.winter ? 1 : 0; if (chest) { chest.geometry.dispose(); scene.remove(chest); } chest = new THREE.Mesh(chestGeometry(roomInfo.x0, roomInfo.x1, roomInfo.zw + 1, roomInfo.zf, roomInfo.fy, 3), chestM); chest.renderOrder = -950; scene.add(chest); { if (knobs) { scene.remove(knobs); knobs.geometry.dispose(); } const G = new Geo(), I = roomInfo; for (const u of [-1, 1]) for (const y of [-14, -37]) if (y - 6 > I.fy + 10) { const x = lerp(I.x0, I.x1, 0.5 + u * 0.25); for (const q of [-1, 1]) G.add(cyl(0.42, 0.5, 2.2, 12), 0xb08a4e, 0.34, 0.95, at(x + q * 5.2, y, I.zf - 0.1, PI / 2)); G.add(cyl(0.48, 0.48, 14.5, 16), 0xb08a4e, 0.30, 0.95, at(x, y, I.zf + 1.0, 0, 0, PI / 2)); } knobs = new THREE.Mesh(G.build(), shared.kit); knobs.renderOrder = -940; scene.add(knobs); } bucket.grp.position.set(S.place === 'printer' ? 8 : 10, roomInfo.fy, roomInfo.zf + 30); roomDirty = true; if (view === 'bucket') goView(view, true); }
+    const pk = [S.place, S.time.winter, ctx.id].join(); if (pk !== placeKey) { placeKey = pk; roomInfo = room.setPlace(S.place, ctx); uRoom.value.w = S.time.winter ? 1 : 0; if (chest) { chest.geometry.dispose(); scene.remove(chest); } chest = new THREE.Mesh(chestGeometry(roomInfo.x0, roomInfo.x1, roomInfo.zw + 1, roomInfo.zf, roomInfo.fy), chestM); chestM.uniforms.tTl.value?.dispose(); chestM.uniforms.tTl.value = tableLight(ctx); chest.renderOrder = -950; scene.add(chest); { if (knobs) { scene.remove(knobs); knobs.geometry.dispose(); } const G = new Geo(), I = roomInfo; for (const u of [-1, 1]) for (const y of [-14, -37]) if (y - 6 > I.fy + 10) { const x = lerp(I.x0, I.x1, 0.5 + u * 0.25); for (const q of [-1, 1]) G.add(cyl(0.42, 0.5, 2.2, 12), 0xb08a4e, 0.34, 0.95, at(x + q * 5.2, y, I.zf - 0.1, PI / 2)); G.add(cyl(0.48, 0.48, 14.5, 16), 0xb08a4e, 0.30, 0.95, at(x, y, I.zf + 1.0, 0, 0, PI / 2)); } knobs = new THREE.Mesh(G.build(), shared.kit); knobs.renderOrder = -940; scene.add(knobs); } bucket.grp.position.set(S.place === 'printer' ? 8 : 10, roomInfo.fy, roomInfo.zf + 30); roomDirty = true; if (view === 'bucket') goView(view, true); }
     const lv = clamp(t.water) * (t.H - 2); if (W.pouring) W.levelTo = lv; else if (!W.levelHold || Math.abs(lv - W.lastLv) > 0.01) { W.levelTarget = lv; W.levelHold = false; } W.lastLv = lv; if (W.first) W.level = lv;
     gearSolids(); softPlants(); const g = S.gear, f = g.filter; T.filter.sponge.grp.visible = f === 'sponge'; T.filter.internal.grp.visible = f === 'internal' && !S.land; T.heater.grp.visible = g.heater && !S.land; if (T.land) { T.land.set(S.land, g.filterOn, g.fall ?? 1); if (instant || W.first) T.land.tick(0, true); } T.thermo.mesh.visible = g.thermometer; T.thermo.u.value = S.water.temp; lidCat(); if (instant) { W.catLeft = -1; W.lidO = lidWanted() && cat !== 'lid' ? 1 : 0; lidMove(0); } T.bag.set(S.bag, cat, S.place); siphon.mulmChanged(S.growth.mulm); if (instant && !S.siphon.on) siphon.hide(); vial.set(S.vial, instant || !W.vialSeen); W.vialSeen = true; T.top.lamp.visible = g.lamp; if (g.feeder && !T.feeder) { T.feeder = buildFeeder(ctx, shared); (t.lid ? T.top.lid : tankG).add(T.feeder.grp); } if (T.feeder) { T.feeder.grp.visible = !!g.feeder; if (g.feeder) T.feeder.set(g.feeder); } vineSet(instant); foamMaterial.u.uClog.value = g.clog;
     const bub = f === 'sponge' ? T.filter.sponge.bub : T.filter.internal.bub; ctx.bub = { x: bub[0], z: bub[1], y: bub[2] };
@@ -2850,9 +2858,10 @@ export function createScene(canvas, opts = {}) {
     if (T.soil?.userData.macro && foc.q) T.soil.userData.macro(foc.q.x, foc.q.z, macro > 0.3 && foc.ln < 9); W.lampZ = damp(W.lampZ, view === 'surface' ? -ctx.hW * 0.66 : 0, dt > 0.09 ? 40 : 7, dt); T.top.lamp.position.z = W.lampZ; T.top.lamp.rotation.z = shakeA > 0.01 ? Math.sin(time * 9) * 0.012 * shakeA : 0; life?.show(); renderer.getDrawingBufferSize(size); shared.uPx.value = size.y / Math.tan(camera.fov * PI / 360) / 2 * camera.zoom; scene.updateMatrixWorld(); scene.matrixWorldAutoUpdate = false; { let q = AQ[102] > 0 ? 8 : 0; const a = PUSH.now; for (let i = 3; i < a.length && a[i] > 0; i += 4) if (a[i] > q) q = a[i]; near.run(T, ctx, camera, W.level, q, creatureG.children.find((o) => o.name === 'cat'), shared.uPx.value, macro > 0.3 ? dist : zm.z > 2 ? zm.focus : 0, macro > 0.3 ? (foc.ok ? foc.len * 0.42 : 5) + 3 : 11); } renderer.info.reset();
     // corners read the shade and the stems of the frame before, see NODES
     if (SHADE.fresh) turnShade();
-    if (T.stems && S.plants.stems > 0.005 && tankG.visible) { const c = camera.position, jump = !nodeEye.w || (c.x - nodeEye.x) ** 2 + (c.y - nodeEye.y) ** 2 + (c.z - nodeEye.z) ** 2 > 4 || dt > 0.09; bind(camera, size.x, size.y, 1);
+    const eye = camera.position, jump = (eye.x - nodeEye.x) ** 2 + (eye.y - nodeEye.y) ** 2 + (eye.z - nodeEye.z) ** 2 > 4 || dt > 0.09;
+    if (T.stems && S.plants.stems > 0.005 && tankG.visible) { bind(camera, size.x, size.y, 1);
       { const { directionalLights: { value: D }, hemisphereLights: { value: [Q] }, envMapIntensity: q } = NODES.lit; [lampL, sunL].forEach((l, i) => { D[i].direction.setFromMatrixPosition(l.matrixWorld).sub(lookAt0.setFromMatrixPosition(l.target.matrixWorld)).normalize(); D[i].color.copy(l.color).multiplyScalar(l.visible ? l.intensity : 0); }); Q.direction.setFromMatrixPosition(hemi.matrixWorld).normalize(); Q.skyColor.copy(hemi.color).multiplyScalar(hemi.intensity); Q.groundColor.copy(hemi.groundColor).multiplyScalar(hemi.intensity); q.value = scene.environmentIntensity; }
-      paintNodes(renderer, jump); nodeEye.set(c.x, c.y, c.z, 1); } else nodeEye.w = 0;
+      paintNodes(renderer, jump || !nodeEye.w); nodeEye.w = 1; } else nodeEye.w = 0; nodeEye.x = eye.x; nodeEye.y = eye.y; nodeEye.z = eye.z;
     // room backdrop, only when needed
     const moved = keepPos.distanceToSquared(camera.position) > 0.0009 || Math.abs(keepQ.dot(camera.quaternion)) < 0.9999999 || keepF !== camKey();
     let drewRoom = false; if (roomDirty || (moved && (macro < 0.5 || frame % 6 === 0))) { drewRoom = true; bind(camera, blur.a.width, blur.a.height, 0); blur.run(renderer, roomScene, camera, dist); keepPos.copy(camera.position); keepQ.copy(camera.quaternion); keepF = camKey(); roomDirty = false; }
@@ -2860,7 +2869,7 @@ export function createScene(canvas, opts = {}) {
     // side panes: every frame, two of them take turns; slower when the device is short of time or the tank is dark. The surface from below: a few times a second
     if (dt > 0) { mirMs += (Math.min(dt, 0.05) * 1000 - mirMs) * 0.03; if (mirMs > 23 && mirEvery < 4) { mirEvery++; mirMs = 17; mirCalm = 0; } else if (mirMs < 17.6 && mirEvery > (high ? 1 : 2) && ++mirCalm > 300) { mirEvery--; mirCalm = 0; } }
     if (view !== 'bucket' && view !== 'tray') {
-      const first = mirFresh < 1, moving = lastPos.distanceToSquared(camera.position) > 0.0004, dark = W.lamp < 0.05 && AQ[71] < 0.3, every = Math.max(mirEvery, dark && !moving ? 6 : 1); lastPos.copy(camera.position); mirI++; mirT--;
+      const first = mirFresh < 1 || jump, moving = lastPos.distanceToSquared(camera.position) > 0.0004, dark = W.lamp < 0.05 && AQ[71] < 0.3, every = Math.max(mirEvery, dark && !moving ? 6 : 1); lastPos.copy(camera.position); mirI++; mirT--;
       const list = []; if (first || mirI % every === 0) { const l = [shared.mirL, shared.mirR].filter((m) => m.seen(camera, size.x, size.y)), t = mirI / every | 0, slow = !moving && l.every((m) => m.thin); if (first) list.push(...l); else if (l.length && !(slow && t % 2)) list.push(l[(slow ? t >> 1 : t) % l.length]); }      // panes seen as narrow strips by a camera at rest: half as often
       if (first || (mirT <= 0 && topSeen())) { mirT = moving ? 2 * every : 5 * every; shared.mirT.set(0, Math.max(0.5, W.level), 0, 0, -1, 0, ctx.L, ctx.W); if (shared.mirT.aim(camera.position)) list.push(shared.mirT); }
       if (list.length) {
@@ -2871,7 +2880,7 @@ export function createScene(canvas, opts = {}) {
     }
     if (view !== 'bucket' && view !== 'stir' && view !== 'tray' && (shadeKey !== shKey || (frame % 8 === 0 && W.lamp > 0.05))) { shKey = shadeKey; castShade(); }
     const zb = smooth(1.4, 6, zm.z) * 0.30 * (1 - macro), lensOn = (macro > 0.02 || zb > 0.02 || soft > 0.02) && lensMode >= 0; bind(camera, size.x, size.y, lensOn ? 2 : 1); T.water.surface.renderOrder = camera.position.y < W.level ? 2 : 10; T.water.surface.visible = W.level > 0.3; T.water.shafts.visible = T.water.particles.visible = W.level > 1;
-    vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (!lensOn) { if (blur.back.visible) blur.grade(renderer); if (direct) direct.draw(renderer, scene, camera, size.x, size.y); else { renderer.setRenderTarget(null); renderer.render(scene, camera); } drawVial(); return; }
+    vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (!lensOn) { if (blur.back.visible) blur.grade(renderer); direct.draw(renderer, scene, camera, size.x, size.y); drawVial(); return; }
     if (!lens) lens = new MacroLens(renderer, dblur, lensMode); lens.size(size.x, size.y); if (probe) { probe.onBeforeRender(renderer, scene, camera); creatureG.updateMatrixWorld(); }   // creatures read the lens from this call
     renderer.setRenderTarget(lens.hdr); renderer.render(scene, camera); if (soft > 0.02 && soft > macro) lens.finish(renderer, camera, 20, soft * 0.85, 0); else if (zb > 0.02 && macro < 0.5) lens.finish(renderer, camera, zm.focus, zb, lerp(9, 3, zb * 3.3)); else lens.finish(renderer, camera, dist, macro * (foc.ok ? 1 : 0.4), foc.ok ? foc.len * 0.42 : 5); aqSet(11, size.x, size.y, exposure, 1); renderer.render(lens.scene, dblur.cam); vial.u.tBg.value = lens.low.texture; drawVial();
     if (!lensOk) {   // some phones cannot resolve this target and give a black frame: try without MSAA, then without the lens
@@ -2936,7 +2945,7 @@ export function createScene(canvas, opts = {}) {
     if (!same) { const k = Math.min(1, 700 / Math.max(w, h)) * (high ? 1 : 0.7); blur.size(Math.max(2, Math.round(w * k)), Math.max(2, Math.round(h * k))); roomDirty = true; if (view) setCam1(viewSpec(view)); }
     if (view && ctx && frame > 0) draw(0);
   }
-  function dispose() { near.dispose(); life?.dispose(); tray.dispose(); bench.dispose(); fx.clear(); if (creatures) creatures.dispose(); for (const s of [scene, roomScene]) { disposeTree(s); s.clear(); } bucket.dispose(); blur.dispose(); if (lens) lens.dispose(); direct?.dispose(); dblur.dispose(); vial.dispose(); CLEAN.tex.dispose(); env.dispose(); envC.dispose(); for (const k of ['mirL', 'mirR', 'mirT', 'dot', 'scrTex']) shared[k].dispose(); for (const k of ['kit', 'rubber', 'kitRoom', 'clear', 'hose', 'drop']) shared[k].dispose(); LG.tex.dispose(); texNoise.dispose(); texSlope.dispose(); texCaustic.dispose(); renderer.dispose(); }
+  function dispose() { near.dispose(); life?.dispose(); tray.dispose(); bench.dispose(); fx.clear(); if (creatures) creatures.dispose(); for (const s of [scene, roomScene]) { disposeTree(s); s.clear(); } bucket.dispose(); blur.dispose(); if (lens) lens.dispose(); direct.dispose(); dblur.dispose(); vial.dispose(); CLEAN.tex.dispose(); env.dispose(); envC.dispose(); for (const k of ['mirL', 'mirR', 'mirT', 'dot', 'scrTex']) shared[k].dispose(); for (const k of ['kit', 'rubber', 'kitRoom', 'clear', 'hose', 'drop']) shared[k].dispose(); LG.tex.dispose(); texNoise.dispose(); texSlope.dispose(); texCaustic.dispose(); renderer.dispose(); }
 
   return {
     tray, cine, sights, gaze, lens: () => ({ view, ok: foc.ok, id: foc.id, type: foc.type, hidden: foc.cutK > 0.6, len: foc.len }), get land() { return T?.land || null; }, landHit: (cx, cy) => { aimRay(cx, cy); return T?.land?.hit(ray) || null; },
