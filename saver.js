@@ -95,7 +95,8 @@ export function createSaver(A) {
   const W = { auto: { wide: 20, part: 14, room: 6, top: 8, sight: 17, pet: 35 }, near: { wide: 12, part: 6, room: 3, top: 3, sight: 14, pet: 62 }, far: { wide: 46, part: 20, room: 16, top: 18, sight: 0, pet: 0 } };
   function next() { const w = G().land && o.cam === 'auto' ? { ...W.auto, wide: 11, part: 22, top: 11 } : W[o.cam], l = Object.entries(w).filter(([k, v]) => v && (k !== tv.kind || (k === 'pet' && tv.row < 3))); for (let i = 0; i < 6; i++) { let s = R() * l.reduce((a, q) => a + q[1], 0), k = l[0][0]; for (const [q, v] of l) { s -= v; if (s <= 0) { k = q; break; } } const r = SHOT[k](); if (r) return { ...r, k }; } return { ...SHOT.wide(), k: 'wide' }; }
   let cutting = false; function cut(shot, quick) {
-    if (!on || cutting) return; cutting = true; const T = tv; fade.classList.add('on'); setTimeout(() => {
+    if (!on || cutting) return; cutting = true; const T = tv; T.live = false; clearTimeout(capT); cap.classList.remove('on'); fade.classList.add('on');   // подпись про прежнего жителя уходит вместе с ним
+    setTimeout(() => {
       if (tv !== T) { cutting = false; return; } try { let s = shot?.make ? shot.make() : shot; if (s) s.k ||= 'ev'; s ||= next(); T.row = s.k === T.kind ? T.row + 1 : 0; T.kind = s.k; T.shot = s; T.t = 0; T.lost = 0; if (s.pet) { T.last.push(s.pet.id); if (T.last.length > 5) T.last.shift(); } s.go(); apply(0); const c = shot?.say || s.t; T.live = !!s.pet && !shot?.say; if (c && c[0]) setTimeout(() => { if (tv === T && T.shot === s) say(c[0], T.live && s.pet ? sc().mindOf(s.pet.id, s.pet.type)?.say || c[1] : c[1], s.pet ? 14 : 9); }, 1300); } catch (e) { console.error('кадр', e); T.shot = { ...SHOT.wide(), k: 'wide' }; T.t = 0; A.cam('tank', true); }
       cutting = false; setTimeout(() => fade.classList.remove('on'), 160);
     }, quick ? 60 : 850);
