@@ -318,7 +318,7 @@ vec3 aqUvSlope(vec3 p, vec2 uv, vec2 g){                  // slope given in text
 vec3 aqTriSlope(vec3 p, vec3 b, float s, float o){ vec4 x = texture2D(tAqD, p.zy * s + o) - .5, y = texture2D(tAqD, p.xz * s + o) - .5, z = texture2D(tAqD, p.xy * s + o) - .5; return vec3(0., x.y, x.x) * b.x + vec3(y.x, 0., y.y) * b.y + vec3(z.x, z.y, 0.) * b.z; }
 vec3 aqBump(vec3 vp, vec3 n, float h, float k){           // surface detail from a height value
   vec3 sx = dFdx(vp), sy = dFdy(vp), r1 = cross(sy, n), r2 = cross(n, sx); float det = dot(sx, r1);
-  vec3 g = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2) * k; return normalize(abs(det) * n - g);
+  vec3 g = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2) * k; float ad = abs(det); g *= min(1., 1.2 * ad / (length(g) + 1e-9)); return normalize(ad * n - g);   // no detail is steeper than 50 degrees: thin ribs do not turn into black dashes
 }
 `;
 
@@ -1559,7 +1559,7 @@ function buildRoom(roomScene, shared) {
     all.add(new THREE.Mesh(chestGeometry(x0, x1, zw + 1, zf, fy), chestMat));
     const G = new Geo(), white = 0xd9d6cf; G.add(rbox(500, 7, 1.6, 0.4), white, 0.55, 0, at(0, fy + 3.5, zw + 0.8));
     const kn = name === 'printer' ? 0.5 : 0.5; for (const s of [-1, 1]) for (const y of [-13, -36]) if (y - 4 > fy + 10) G.add(new THREE.SphereGeometry(1.0, 16, 10), 0xa9824c, 0.32, 0.9, at(lerp(x0, x1, 0.5 + s * 0.25), y, zf + 0.7));
-    if (name === 'chest') shelfParts(G, zw, Math.max(30, ctx.hL + 12)); if (name === 'window') windowParts(G, zw); if (name === 'radiator') radiatorParts(G, x1 + 3, zw, fy); if (name === 'printer') printerParts(G, ctx.hL + 27, zw + 21, -1.1);
+    if (name === 'chest') { shelfParts(G, zw, Math.max(30, ctx.hL + 12)); wallParts(G, zw, Math.min(-37, -ctx.hL - 15)); } if (ctx.land && name !== 'printer') careParts(G, ctx, zw); if (name === 'window') windowParts(G, zw); if (name === 'radiator') radiatorParts(G, x1 + 3, zw, fy); if (name === 'printer') printerParts(G, ctx.hL + 27, zw + 21, -1.1);
     place.add(new THREE.Mesh(G.build(), trim));
     if (name === 'window') { outMat = outsideMaterial(shared); const o = new THREE.Mesh(new THREE.PlaneGeometry(80, 95), outMat); o.position.set(-25, 51.5, zw - 10.5); place.add(o); }
     return { x0, x1, zf, zw, fy };
@@ -1579,6 +1579,21 @@ function shelfParts(G, zw, cx) {
   const leaf = (p, a, dn, s) => { const m = new THREE.Matrix4().compose(p, new THREE.Quaternion().setFromEuler(new THREE.Euler(dn, a, 0, 'YXZ')), V3(s, s, s)), c = greens[Math.floor(r() * greens.length)]; G.add(heart(), c, 0.42, 0, m); G.add(heart().scale(-1, 1, 1), c, 0.42, 0, m); };
   for (let i = 0; i < 20; i++) { const a = r() * TAU, q = r.range(1.5, 7), p = V3(px + Math.cos(a) * q * 1.1, y + 11.5 + r() * 6 - q * 0.35, z + Math.sin(a) * q * 0.75 + 1); G.add(tube([V3(px, y + 10, z), V3((px + p.x) / 2, y + 14.5, (z + p.z) / 2), p.clone()], 0.14, 5, 8), 0x7d9a4c, 0.6); leaf(p, Math.atan2(p.x - px, p.z - z + 2), 2.1 + r() * 0.5, r.range(0.8, 1.15)); }
   for (const [dx, len, sw] of [[-4.5, 19, -1.6], [2.5, 27, 2.4], [5.8, 14, 3.4]]) { const pts = [V3(px + dx * 0.4, y + 10, z + 2), V3(px + dx * 0.9, y + 8.5, z + 7.2)]; for (let i = 1; i <= 6; i++) pts.push(V3(px + dx + sw * Math.sin(i * 0.9) + r() * 0.8, y + 6 - len * i / 6, z + 7.6 - 0.35 * i + r() * 0.6)); const c = new THREE.CatmullRomCurve3(pts); G.add(tube(pts, 0.17, 5, 40), 0x7d9a4c, 0.6); const n = Math.round(len / 2.4); for (let i = 1; i <= n; i++) { const p = c.getPointAt(0.12 + 0.88 * i / n), s = i % 2 ? 1 : -1; p.x += s * 0.5; leaf(p, s * r.range(0.5, 1.0), 2.55 + r() * 0.4, lerp(1.05, 0.5, i / n) * r.range(0.9, 1.1)); } }
+}
+
+// left of the tank: two framed herbarium sheets
+function wallParts(G, zw, cx) {
+  const blade = (x, y, a, l, w, c) => { const s = new THREE.Shape(); s.moveTo(0, 0); s.bezierCurveTo(w, l * 0.25, w * 0.8, l * 0.7, 0, l); s.bezierCurveTo(-w * 0.8, l * 0.7, -w, l * 0.25, 0, 0); G.add(new THREE.ShapeGeometry(s, 8), c, 0.9, 0, at(x, y, zw + 1.85, 0, 0, a)); };
+  const frame = (x, y, w, h, wood) => { G.add(rbox(w, h, 1.6, 0.35), wood, 0.5, 0, at(x, y, zw + 0.5)); G.add(rbox(w - 2.4, h - 2.4, 0.5, 0.05), 0xe9dfc8, 0.9, 0, at(x, y, zw + 1.35)); };
+  frame(cx - 6, 47, 21, 29, 0x3b2719); G.add(tube([V3(cx - 7, 36.5, zw + 1.75), V3(cx - 6.2, 46, zw + 1.75), V3(cx - 4.8, 57, zw + 1.75)], 0.18, 5, 12), 0x4a5a2c, 0.9); for (let i = 0; i < 9; i++) { const t = i / 9, sd = i % 2 ? 1 : -1; blade(cx - 6.9 + t * 1.8, 38.5 + t * 17, -sd * (1.15 - 0.4 * t), 7.2 * (1 - 0.45 * t), 1.5 * (1 - 0.4 * t), [0x47632e, 0x5c7a3a, 0x38522a][i % 3]); } blade(cx - 4.9, 56, -0.1, 3.6, 0.8, 0x5c7a3a);
+  frame(cx + 10.5, 36, 12.5, 16, 0x8a6236); for (let i = 0; i < 7; i++) blade(cx + 10.5, 31.5, (i - 3) * 0.30, 8.6 - Math.abs(i - 3) * 1.0, 0.95, [0x7a3b34, 0x8f5a3c, 0x5d6a34][i % 3]);
+}
+// beside the big world: a glass mister on the left, a stoneware vase with dry branches behind on the right
+function careParts(G, ctx, zw) {
+  const mx = -ctx.hL - 8.6, mz = -1.5, y = -1.1, lathe = (a) => new THREE.LatheGeometry(a.map((q) => new THREE.Vector2(...q)), 28);
+  G.add(lathe([[0, 0], [4.0, 0], [4.4, 0.6], [4.5, 6.2], [3.7, 8.6], [1.7, 10.2], [1.5, 11.2]]), 0x3f6f5e, 0.12, 0, at(mx, y, mz)); G.add(cyl(1.9, 1.9, 1.8, 22), 0xb58a45, 0.3, 0.9, at(mx, y + 12, mz)); G.add(cyl(0.7, 0.7, 2.6, 14), 0xb58a45, 0.3, 0.9, at(mx, y + 14, mz)); G.add(cyl(1.3, 1.3, 0.7, 18), 0xb58a45, 0.3, 0.9, at(mx, y + 15.6, mz)); G.add(cyl(0.55, 0.42, 4.4, 12), 0xb58a45, 0.3, 0.9, at(mx + 2.4, y + 12.7, mz + 0.4, 0, 0, PI / 2 - 0.12));
+  const vx = ctx.hL + 21, vz = zw + 9; G.add(lathe([[0, 0], [4.2, 0], [6.6, 4.5], [6.9, 9], [5.2, 14.5], [2.6, 17.5], [2.5, 20], [3.3, 21]]), 0xb9a78c, 0.75, 0, at(vx, y, vz)); const r = makeRng(77);
+  for (let i = 0; i < 7; i++) { const a = -0.75 + i * 0.25, h = 26 + r() * 15, sw = 9 * a + (r() - 0.5) * 4, p = [V3(vx, y + 18, vz), V3(vx + sw * 0.35, y + 20 + h * 0.4, vz + 1), V3(vx + sw, y + 20 + h, vz + 2 * r())]; G.add(tube(p, 0.22, 5, 12), 0x6a4a30, 0.9); const c = new THREE.CatmullRomCurve3(p); for (let k = 0; k < 7; k++) { const q = c.getPointAt(0.5 + 0.5 * k / 6), s = k % 2 ? 1 : -1; G.add(new THREE.SphereGeometry(1.0, 8, 6), [0xc9a25e, 0xd8bd86, 0xb5854a][(i + k) % 3], 0.95, 0, at(q.x + s * 0.8, q.y + 0.4, q.z, 0, 0, -s * 0.6, 0.55, 1.35, 0.55)); } }
 }
 
 function windowParts(G, zw) {                               // PVC window in a deep reveal, two leaves
