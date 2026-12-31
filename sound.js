@@ -9,22 +9,24 @@ export function createSound() {
   const R = Math.random;
   /* динамик телефона слабый и без низов, поэтому там всё громче */
   const PHONE = !!window.matchMedia?.('(pointer: coarse)').matches, LOUD = PHONE ? 4 : 0.9;
-  /* айфон глушит Web Audio, когда звонок выключен. Тип playback ставит игру в один ряд с музыкой и видео; на старых iOS то же делает тихая запись по кругу */
+  /* айфон глушит Web Audio, когда звонок выключен. Помогают две вещи сразу, как в игре про Гуся: тип сессии playback и тихая запись в обычном <audio>, которая играет по кругу */
+  const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
   let hush = null;
   function session(play) {
     const a = navigator.audioSession, want = play ? 'playback' : 'auto';
-    if (a) { try { if (a.type !== want) a.type = want; } catch { /* нет */ } return; }
-    if (!/iP(hone|ad|od)/.test(navigator.userAgent)) return;
+    try { if (a && a.type !== want) a.type = want; } catch { /* нет */ }
+    if (!IOS) return;
     if (!play) return void hush?.pause();
-    if (!hush) { const n = 4000, b = new Uint8Array(44 + n).fill(128), v = new DataView(b.buffer), w = (o, t) => [...t].forEach((c, i) => { b[o + i] = c.charCodeAt(0); }); w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true); hush = new Audio(URL.createObjectURL(new Blob([b], { type: 'audio/wav' }))); hush.loop = true; hush.setAttribute('playsinline', ''); }
-    if (hush.paused) hush.play()?.catch(() => {});
+    if (!hush) { hush = document.createElement('audio'); hush.setAttribute('x-webkit-airplay', 'deny'); hush.setAttribute('playsinline', ''); hush.preload = 'auto'; hush.loop = true; hush.src = new URL('silence.mp3', DIR).href; }
+    if (hush.paused && !document.hidden) hush.play()?.catch(() => {});
   }
+  const poke = () => { const u = ac.createBufferSource(); u.buffer = ac.createBuffer(1, 1, 22050); u.connect(ac.destination); u.start(0); }; // пустой звук прямо в касании отпирает iOS
   function start() {
     session(true);
-    if (ac) { if (ac.state !== 'running') ac.resume()?.catch?.(() => {}); return; }
+    if (ac) { if (ac.state !== 'running') { ac.resume()?.catch?.(() => {}); poke(); } return; }
     const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
     ac = new A(); const c = ac.createDynamicsCompressor(); out = ac.createGain(); out.gain.value = LOUD; out.connect(c).connect(ac.destination);
-    noise = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = R() * 2 - 1; ac.resume()?.catch?.(() => {}); const u = ac.createBufferSource(); u.buffer = ac.createBuffer(1, 1, ac.sampleRate); u.connect(ac.destination); u.start(); // пустой звук прямо в касании отпирает iOS
+    noise = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = R() * 2 - 1; ac.resume()?.catch?.(() => {}); poke();
     load('hits').then(() => load('pour', 'grains', 'rake', 'swirl', 'siphon'));
   }
   const ready = () => on && ac && ac.state === 'running';
@@ -94,8 +96,8 @@ export function createSound() {
   document.addEventListener('visibilitychange', () => { if (!on || !ac) return; try { if (document.hidden) { ac.suspend(); hush?.pause(); } else start(); } catch { /* нет */ } });
   return {
     toggle(v, quiet) { on = v; if (quiet) return; try { if (v) start(); else { ac?.suspend(); session(false); } } catch { /* звука не будет */ } },
-    /* что со звуком на самом деле: off, wait (браузер ещё не разрешил) или on */
-    state: () => (!on ? 'off' : ac?.state === 'running' ? 'on' : 'wait'),
+    /* что со звуком на самом деле: off, wait (браузер ещё не разрешил), media (айфон, слышно и в беззвучном) или on */
+    state: () => (!on ? 'off' : ac?.state !== 'running' ? 'wait' : hush && !hush.paused ? 'media' : 'on'),
     wake() { if (on) try { start(); } catch { /* нет */ } },
     flow(n, v, p) { if (n && ready()) try { flowing(n, v, p); } catch { /* нет */ } },
     load, play(n, x) { if (ready()) try { if (LONG[n]?.(x)) return; if (REC[n] && buf.hits) REC[n](x); else FX[n]?.(x); } catch { /* нет */ } },
