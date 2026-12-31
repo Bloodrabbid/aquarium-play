@@ -30,7 +30,7 @@ export function record(v, n = 24, dt = 1 / 60) {
   const { gl } = v, P = Object.getPrototypeOf(gl), own = [], L = []; const skip = /^(get|is|check|finish|flush|readPixels|create|delete|fenceSync|clientWaitSync)/;
   const cp = (a) => (ArrayBuffer.isView(a) && !(a instanceof DataView) ? a.slice() : Array.isArray(a) ? a.slice() : a);
   for (const k of Object.getOwnPropertyNames(P)) { let f; try { f = gl[k]; } catch { continue; } if (typeof f !== 'function' || skip.test(k)) continue; own.push(k); gl[k] = function (...a) { L.push(f, a.map(cp)); return f.apply(gl, a); }; }
-  for (let i = 0; i < n; i++) as(v, (sc) => sc.tick(dt)); for (const k of own) delete gl[k]; return { L, n };
+  v.sc.three.renderer.resetState(); for (let i = 0; i < n; i++) as(v, (sc) => sc.tick(dt)); for (const k of own) delete gl[k]; return { L, n };
 }
 export function replay(v, R, times = 1) { const { gl } = v, { L } = R; for (let t = 0; t < times; t++) for (let i = 0; i < L.length; i += 2) L[i].apply(gl, L[i + 1]); }
 export async function pure(v, R, times = 4) { const { gl } = v; replay(v, R, 1); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const t = performance.now(); replay(v, R, times); const c = performance.now() - t; gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const e = performance.now() - t; await nap(1); return [e / R.n / times, c / R.n / times]; }
