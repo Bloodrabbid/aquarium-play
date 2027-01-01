@@ -481,6 +481,34 @@ void aqNodeFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){      // the
 }
 #endif
 `;
+// AQ_ROUGH: gravel, wood, stones. Nothing is mirrored in them, and of the whole light only three things follow every bump: how the lamp, the window and the sky
+// fall on it. The rest (the faint shine of the room, the sky above and below, falloff) is the same for a whole palm of ground and comes from the corners.
+// AQ_ROUGH 1 takes the shine of the lamp from the corners too, 2 finds it for every point, 3 is for balls drawn on a flat sheet that faces the viewer
+const ROUGH_IO = 'varying vec3 vRs, vRa, vRb, vRk;';      // shine of the room and the window; sky: its even part and what grows upwards; strength of the lamp, its shine, share of the room
+const VL_ROUGH = ROUGH_IO + LIGHT_U + `uniform float envMapIntensity, roughness; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;
+` + FULL_FN.slice(0, FULL_FN.indexOf('// g: open space')) + /* glsl */`
+void aqVertexRough(vec3 p, vec3 N, vec3 V){
+  vRs = vRa = vRb = vRk = vec3(0.); if (uAq[11].w < -.5) return; if (!(dot(N, N) > .5)) N = V; float in_ = vLa.x, la = vLa.w, ro = max(roughness, .0525), a = ro * ro, nv = clamp(dot(N, V), 0., 1.), F0 = .04 * mix(1., uAq[1].w, in_ * aqWet(p)); vec2 g = vLa.yz; vec3 Nw = (vec4(N, 0.) * viewMatrix).xyz;
+  vRk.x = uAq[1].x * mix(.10 * exp(-.045 * length(p.xz * vec2(.7, 1.))), la * mix(g.x, 1., uAq[26].z * .45), in_) * (in_ > .5 ? 1.75 : 1.); float n0 = clamp(dot(N, directionalLights[0].direction), 0., 1.), n1 = clamp(dot(N, directionalLights[1].direction), 0., 1.);
+  vRk.y = vRk.x * n0 * aqGgx(directionalLights[0].direction, V, N, a, n0, nv, F0); vRs = (directionalLights[1].color * mix(1., .12 * g.y, in_) + aqSunBeam(p) * in_ * 3.) * (n1 * aqGgx(directionalLights[1].direction, V, N, a, n1, nv, F0));
+  float k = mix(.16, 1., g.y) * in_, q0 = envMapIntensity * mix(1., .12 * g.y, in_); vec3 c = uAq[10].rgb * (uAq[1].x * la * mix(.35, 1., g.x)); vRa = (c * uAq[19].rgb + uAq[9].rgb * .45) * k; vRb = (c * (vec3(.305, .320, .305) - uAq[19].rgb) + uAq[9].rgb * .55) * k;
+  vec3 ibl = textureLod(tEnvI, envMapRotation * Nw, 0.).rgb * q0, R = (vec4(mix(reflect(-V, N), N, a), 0.) * viewMatrix).xyz, ra = (ro >= 1. ? textureLod(tEnvI, envMapRotation * R, 0.).rgb : textureLod(tEnvC, envMapRotation * R, 4. - (ro >= .8 ? 3. - ro * 5. : 5. - ro * 7.5)).rgb) * (envMapIntensity * mix(1., mix(.25, 1., g.y), in_));
+  vec4 q = ro * vec4(-1., -.0275, -.572, .022) + vec4(1., .0425, 1.04, -.04); float a4 = min(q.x * q.x, exp2(-9.28 * sqrt(nv * nv + .3))) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * a4 + q.zw;      // bumps turn to the viewer, so along the ground there is less shine than on a flat sheet
+  float Em = 1. - ab.x - ab.y, ss = F0 * ab.x + ab.y, Fa = F0 + (1. - F0) * .047619, ms = ss * Fa / (1. - Em * Fa) * Em; vRs += ra * ss + ibl * ms; vRk.z = q0 * (1. - ss - ms);
+}
+`;
+const FS_ROUGH = ROUGH_IO + FULL_FN.slice(0, FULL_FN.indexOf('// g: open space')) + /* glsl */`
+void aqRough(vec3 p, vec3 N, vec3 V, float ro, out vec3 D, out vec3 S, out vec3 L, out vec3 G, out vec3 A){
+  vec3 Nw = (vec4(N, 0.) * viewMatrix).xyz; float up = Nw.y * .5 + .5, n0 = clamp(dot(N, directionalLights[0].direction), 0., 1.); vec3 am = max(vRa + vRb * up, 0.); L = directionalLights[0].color * uAq[10].rgb;
+#if AQ_ROUGH > 1
+  G = L * (vRk.x * n0 * aqGgx(directionalLights[0].direction, V, N, ro * ro, n0, clamp(dot(N, V), 0., 1.), .04 * mix(1., uAq[1].w, vLa.x * aqWet(p))));
+#else
+  G = L * vRk.y;
+#endif
+  L *= vRk.x * n0 * .31830989; A = am * (mix(1.12, .66, min(uAq[26].z * 1.2, 1.)) - .26); S = vRs;
+  D = ((directionalLights[1].color * mix(1., .12 * vLa.z, vLa.x) + uAq[14].rgb * (vLt.w * vLa.x * 3.)) * clamp(dot(N, directionalLights[1].direction), 0., 1.) + ambientLightColor * (1. - vLa.x) + mix(hemisphereLights[0].groundColor, hemisphereLights[0].skyColor, up)) * .31830989 + am * .26 + textureLod(tEnvI, envMapRotation * Nw, 0.).rgb * vRk.z;
+}
+`;
 const VL_FRAG = (() => { const cut = (n) => { const a = AQ_LIGHT.indexOf(n), b = AQ_LIGHT.indexOf('\n}\n', a) + 3; return AQ_LIGHT.slice(a, b); }, line = (n) => { const a = AQ_LIGHT.indexOf(n); return AQ_LIGHT.slice(a, AQ_LIGHT.indexOf('\n', a) + 1); }; return VL_IO + /* glsl */`
 #if AQ_VL > 2
 centroid varying vec3 vVd, vVe;
@@ -518,8 +546,8 @@ function patchChunks() {
   const C = THREE.ShaderChunk, U = { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } };
   for (const k in THREE.ShaderLib) Object.assign(THREE.ShaderLib[k].uniforms, U);
   C.common += AQ_DECL;
-  C.fog_pars_vertex = '#ifdef USE_FOG\n varying vec3 vAqW;\n#ifdef AQ_VL\n' + VL_VERT + '\n#if AQ_VL > 2\n' + VL_FULL + GROW_V + '\n#endif\n#endif\n#endif';
-  C.fog_vertex = '#ifdef USE_FOG\n { vec4 aqM = vec4(mvPosition.xyz, 1.); vAqW = vec3(dot(uAq[5], aqM), dot(uAq[6], aqM), dot(uAq[7], aqM)); }\n#ifdef AQ_VL\n aqVertexLight(vAqW);\n#if AQ_VL > 2\n AQ_CORNER\n#endif\n#endif\n#endif';
+  C.fog_pars_vertex = '#ifdef USE_FOG\n varying vec3 vAqW;\n#ifdef AQ_VL\n' + VL_VERT + '\n#if AQ_VL > 2\n' + VL_FULL + GROW_V + '\n#elif defined(AQ_ROUGH)\n' + VL_ROUGH + '\n#endif\n#endif\n#endif';
+  C.fog_vertex = '#ifdef USE_FOG\n { vec4 aqM = vec4(mvPosition.xyz, 1.); vAqW = vec3(dot(uAq[5], aqM), dot(uAq[6], aqM), dot(uAq[7], aqM)); }\n#ifdef AQ_VL\n aqVertexLight(vAqW);\n#if AQ_VL > 2\n AQ_CORNER\n#elif defined(AQ_ROUGH)\n aqVertexRough(vAqW, normalize(AQ_ROUGH > 2 ? vViewPosition : vNormal), normalize(vViewPosition));\n#endif\n#endif\n#endif';
   C.fog_pars_fragment = '#ifdef USE_FOG\n varying vec3 vAqW;\n#ifdef AQ_VL\n' + VL_FRAG + '\n#else\n' + AQ_FUNCS + '\n#endif\n#endif';
   C.cube_uv_reflection_fragment = C.cube_uv_reflection_fragment.replace('vec4 textureCubeUV( sampler2D envMap, vec3 sampleDir, float roughness ) {', `#ifdef STANDARD
   uniform samplerCube tEnvC, tEnvI;
@@ -566,7 +594,7 @@ gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(8.));
   iblIrradiance *= mix(1., .12 * aqG.g, aqIn); radiance *= mix(1., mix(.25, 1., aqG.g), aqIn);
 #endif
 ` + C.lights_fragment_end;
-  C.lights_physical_pars_fragment += '\n#if defined(USE_FOG) && (defined(AQ_FAST) || defined(AQ_OWN))\n' + FULL_FN + '\n#endif\n';
+  C.lights_physical_pars_fragment += '\n#if defined(USE_FOG) && (defined(AQ_FAST) || defined(AQ_OWN))\n#ifdef AQ_ROUGH\n' + FS_ROUGH + '\n#else\n' + FULL_FN + '\n#endif\n#endif\n';
   C.lights_physical_fragment = `#if defined(USE_FOG) && defined(AQ_FAST)
 { float ro = roughnessFactor, in_ = aqInside(vAqW), sh = in_ > .5 ? aqShade(vAqW) : 1.; vec3 D, S, L, G, A, q = in_ > .5 ? aqCaustic(vAqW) * sh : vec3(1.);
 #if AQ_FAST > 1
@@ -577,7 +605,11 @@ gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(8.));
 #else
   const float F0 = .04;
 #endif
+#ifdef AQ_ROUGH
+  aqRough(vAqW, normal, normalize(vViewPosition), ro, D, S, L, G, A);
+#else
   aqFull(vAqW, normal, normalize(vViewPosition), ro, F0, in_, aqGrid(vAqW), aqLampAt(vAqW), aqSunBeam(vAqW), D, S, L, G, A);
+#endif
   vec3 c = aqWater(diffuseColor.rgb * (D + L * q + A * sh) + S + G * q + totalEmissiveRadiance, vAqW); if (!(c.r + c.g + c.b < 1e4)) c = diffuseColor.rgb * .3; c = min(max(c, 0.), vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqGrade(c, gl_FragCoord.xy) : AQ_LENS ? c * AQ_FINE : c, clamp(diffuseColor.a, 0., 1.)); return; }
 #endif
 ` + C.lights_physical_fragment;
@@ -609,7 +641,7 @@ const cutTail = (f, at) => { const a = at ? f.indexOf(at) : -1; return a < 0 ? f
 const SOLID = /^(kit|soil|wood|stone|cave|decor|landsoil|landwall)/;      // big things: drawn after the cut-out ones
 function patch(mat, key, s) {
   const vl = s.vl ?? 1; if (vl) mat.defines = { ...mat.defines, AQ_VL: vl }; const fast = s.fast ?? (vl && vl < 3 ? 1 : 0); if (fast) mat.defines = { ...mat.defines, AQ_FAST: fast };
-  if (s.dry) mat.defines = { ...mat.defines, AQ_DRY: '' };      // above the water: no caustics
+  if (s.rough) mat.defines = { ...mat.defines, AQ_ROUGH: s.rough }; if (s.dry) mat.defines = { ...mat.defines, AQ_DRY: '' };      // above the water: no caustics
   mat.userData.solid = SOLID.test(key);
   mat.customProgramCacheKey = () => key;
   mat.onBeforeCompile = (sh) => {
@@ -704,7 +736,7 @@ function stoneShape(kind, seed, detail, sx, sy, sz) {
 
 function stoneMaterial(kind) {
   const dragon = kind === 'dragon';
-  return patch(new THREE.MeshStandardMaterial({ roughness: 0.92 }), 'stone' + kind, {
+  return patch(new THREE.MeshStandardMaterial({ roughness: 0.92 }), 'stone' + kind, { rough: 2,
     vp: 'attribute float aCav; varying float vCav; varying vec3 vLn;', vb: 'vCav = aCav; vLn = objectNormal;',
     fp: 'varying float vCav; varying vec3 vLn; vec3 stG; uniform sampler2D tStn, tStnN; vec3 stSl(vec3 t){ t = t * 2. - 1.; return vec3(-t.xy / max(t.z, .3), 0.); }', uniforms: txs({ tStn: kind + '_c', tStnN: kind + '_n' }),
     fc: /* glsl */`{
@@ -782,7 +814,7 @@ function buildWood(ctx) {
     const A = geo.attributes.aWood, PP0 = geo.attributes.position, q = V3(); for (const L of limbs) for (let i = L.v0; i < L.v1; i++) { q.fromBufferAttribute(PP0, i); let d = 9; for (const M of limbs) if (M !== L) for (const [c, R] of M.axis) d = Math.min(d, c.distanceTo(q) - R); if (d < 1.1) A.setZ(i, Math.max(A.getZ(i), 0.85 * (1 - smooth(-0.1, 1.1, d)))); }
   }
   const det = high ? woodNear(geo) : null, N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4() }, tWd: { value: det?.tex || null } };
-  const matOf = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.9 }), 'wood' + near, {
+  const matOf = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.9 }), 'wood' + near, { rough: 2,
     vp: near ? 'varying vec4 vWd;' + WOOD_V : 'attribute vec4 aWood; varying vec4 vWd;', vn: near ? 'woodPatch(position.xy); objectNormal = wdN;' : '', vb: near ? 'vWd = wdW; transformed = wdP;' : 'vWd = aWood;', fp: (near ? 'varying float vNm; varying float vBh; float fbA; vec3 wdF;' : '') + 'varying vec4 vWd; vec3 wdG; uniform sampler2D tBark, tBarkN;', uniforms: near ? { ...txs({ tBark: 'bark_c', tBarkN: 'bark_n', tBarkH: 'barkh_n' }), ...N1 } : txs({ tBark: 'bark_c', tBarkN: 'bark_n' }),
     fc: /* glsl */`{
       // the grain keeps its real size along the whole limb: as the branch thins, fewer tiles go around it (two neighbouring counts are cross-faded)
@@ -892,23 +924,24 @@ function buildSoil(ctx, kind) {
   const wall = (n, f) => { const o = pos.length / 3, m = 6; for (let j = 0; j <= m; j++) for (let i = 0; i <= n; i++) { const [x, z, u] = f(i / n), h = soilAt(x, z), y = h * (1 - j / m); pos.push(x, y, z); uv.push(u / T + 0.37, y / T + 0.21); sec.push(h - y, 1); } for (let j = 0; j < m; j++) for (let i = 0; i < n; i++) { const a = o + j * (n + 1) + i, b = a + n + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); } };
   wall(nx, (t) => [lerp(-hL, hL, t), hW - 0.02, lerp(-hL, hL, t)]); wall(nz, (t) => [hL - 0.02, lerp(hW, -hW, t), -lerp(hW, -hW, t)]); wall(nz, (t) => [-hL + 0.02, lerp(-hW, hW, t), lerp(-hW, hW, t)]);
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('aSec', new THREE.Float32BufferAttribute(sec, 2)); g.setIndex(idx); g.computeVertexNormals();
-  const mat = patch(new THREE.MeshStandardMaterial({ map: tx(kind + '_c'), normalMap: tx(kind + '_n'), normalScale: new THREE.Vector2(1.15, 1.15), roughness: K.rough }), 'soil', {
-    keepNear: true, vp: 'attribute vec2 aSec; varying vec2 vSec;', vb: 'vSec = aSec;', fp: 'varying vec2 vSec; uniform sampler2D tCln; float slW;', uniforms: CLEAN.u,
+  // a thin layer has holes that show the bottom. Cut-outs are dear: the chip has to finish the colour of whatever lies behind them, so a thick layer gets paint without them
+  const paint = (holes) => patch(new THREE.MeshStandardMaterial({ map: tx(kind + '_c'), normalMap: tx(kind + '_n'), normalScale: new THREE.Vector2(1.15, 1.15), roughness: K.rough }), 'soil' + holes, {
+    rough: 2, keepNear: true, vp: 'attribute vec2 aSec; varying vec2 vSec;', vb: 'vSec = aSec;', fp: 'varying vec2 vSec; uniform sampler2D tCln; float slW;', uniforms: CLEAN.u,
     fc: /* glsl */`{ vec3 px = dFdx(vAqW), py = dFdy(vAqW); slW = 0.; if (vSec.x < -.1) { vec3 gn = abs(normalize(cross(px, py))); slW = smoothstep(.82, .55, gn.y);      // steep slopes take the picture from the side; most of the ground is flat and skips it
       if (slW > 0.) { bool fz = gn.z > gn.x; diffuseColor.rgb = mix(diffuseColor.rgb, textureGrad(map, (fz ? vAqW.xy : vAqW.zy) * SOILT, (fz ? px.xy : px.zy) * SOILT, (fz ? py.xy : py.zy) * SOILT).rgb, slW); }
-      if (vSec.x < -.5 && vAqW.y < .34 && vAqW.y < .04 + .30 * textureGrad(tAqN, vAqW.xz * .63, px.xz * .63, py.xz * .63).g * textureGrad(tAqN, vAqW.xz * .21, px.xz * .21, py.xz * .21).r) discard; } }
+      ${holes ? 'if (vSec.x < -.5 && vAqW.y < .34 && vAqW.y < .04 + .30 * textureGrad(tAqN, vAqW.xz * .63, px.xz * .63, py.xz * .63).g * textureGrad(tAqN, vAqW.xz * .21, px.xz * .21, py.xz * .21).r) discard;' : ''} } }
       diffuseColor.rgb *= 1.12 * mix(vec3(1.), vec3(1.10, 1.0, .84), smoothstep(.12, .45, dot(diffuseColor.rgb, vec3(.33))));
       { vec2 q = vAqW.xz; float n = texture2D(tAqN, q * .023).r, n2 = texture2D(tAqN, q * .11 + .5).r;
       diffuseColor.rgb *= (.78 + .44 * n) * vSec.y;
       if (vSec.x < 0.) { if (uAq[13].z > .01) { float mu = uAq[13].z * (1. - texture2D(tCln, q / (2. * uAq[0].xy) + .5).r); float m = smoothstep(1.02 - mu * .8, 1.25 - mu * .55, n2 + n * .45 + .12 * texture2D(tAqN, q * .8).g); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.085, .052, .024) * (.7 + .6 * texture2D(tAqN, q * .6).g), m * .8 * smoothstep(.01, .10, mu)); } }
       else { float dp = vSec.x + (n2 - .5) * .5; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.333))) * vec3(1.05, 1., .9), .15) * mix(1.12, .24, smoothstep(.0, 2.6, dp)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.05, .075, .02), smoothstep(.1, .9, uAq[8].w) * (1. - smoothstep(.3, 1.5, dp)) * .6); } }`.replaceAll('SOILT', (1 / T).toFixed(5)),
     fn: 'if (slW > 0.) normal = normalize(mix(normal, nonPerturbedNormal, slW));',
-  });
-  const mesh = new THREE.Mesh(g, mat); mesh.userData = { type: 'soil', contact() { const a = g.attributes.aSec, p = g.attributes.position; for (let i = 0; i < (nx + 1) * (nz + 1); i++) a.setY(i, contact(p.getX(i), p.getZ(i))); a.needsUpdate = true; } }; let turn = 0;
-  mesh.userData.reshape = (all) => { const p = g.attributes.position, a = g.attributes.aSec, top = (nx + 1) * (nz + 1); for (let i = 0; i < top; i++) { const h = soilAt(p.getX(i), p.getZ(i)); p.setY(i, h); a.setX(i, h < 0.07 ? -3 : -1); } let o = top; for (const n of [nx, nz, nz]) { for (let i = 0; i <= n; i++) { const h = soilAt(p.getX(o + i), p.getZ(o + i)); for (let j = 0; j <= 6; j++) { const q = o + j * (n + 1) + i, y = h * (1 - j / 6); p.setY(q, y); a.setX(q, h - y); } } o += 7 * (n + 1); } p.needsUpdate = a.needsUpdate = true; g.computeVertexNormals(); if (all || ++turn % 3 === 0) { const A = grains.instanceMatrix.array; for (let i = 0; i < N; i++) { const h = soilAt(A[i * 16 + 12], A[i * 16 + 14]); A[i * 16 + 13] = h < 0.12 ? -60 : h + lift[i]; } grains.instanceMatrix.needsUpdate = true; } };
+  }), mats = [], thin = () => { const p = g.attributes.position.array; for (let i = (nx + 1) * (nz + 1) - 1; i >= 0; i--) if (p[i * 3 + 1] < 0.34) return 1; return 0; }, mat = () => mats[thin()] ||= paint(thin());
+  const mesh = new THREE.Mesh(g, mat()); mesh.userData = { type: 'soil', contact() { const a = g.attributes.aSec, p = g.attributes.position; for (let i = 0; i < (nx + 1) * (nz + 1); i++) a.setY(i, contact(p.getX(i), p.getZ(i))); a.needsUpdate = true; } }; let turn = 0;
+  mesh.userData.reshape = (all) => { const p = g.attributes.position, a = g.attributes.aSec, top = (nx + 1) * (nz + 1); for (let i = 0; i < top; i++) { const h = soilAt(p.getX(i), p.getZ(i)); p.setY(i, h); a.setX(i, h < 0.07 ? -3 : -1); } let o = top; for (const n of [nx, nz, nz]) { for (let i = 0; i <= n; i++) { const h = soilAt(p.getX(o + i), p.getZ(o + i)); for (let j = 0; j <= 6; j++) { const q = o + j * (n + 1) + i, y = h * (1 - j / 6); p.setY(q, y); a.setX(q, h - y); } } o += 7 * (n + 1); } p.needsUpdate = a.needsUpdate = true; mesh.material = mat(); g.computeVertexNormals(); if (all || ++turn % 3 === 0) { const A = grains.instanceMatrix.array; for (let i = 0; i < N; i++) { const h = soilAt(A[i * 16 + 12], A[i * 16 + 14]); A[i * 16 + 13] = h < 0.12 ? -60 : h + lift[i]; } grains.instanceMatrix.needsUpdate = true; } };
   // loose grains give the surface a real edge; more of them near the viewer. Each is two triangles with a shaded crystal or ball drawn on them
   const N = high ? 6900 : 2500, gg = new THREE.PlaneGeometry(2, 2), aG = instAttr(N, 2), round = K.round > 0.5;
-  const grains = new THREE.InstancedMesh(gg, patch(new THREE.MeshStandardMaterial({ roughness: K.rough, alphaToCoverage: high }), 'grain' + round + high, { vl: 2,
+  const grains = new THREE.InstancedMesh(gg, patch(new THREE.MeshStandardMaterial({ roughness: K.rough, alphaToCoverage: high }), 'grain' + round + high, { vl: 2, rough: 3,
     keepNear: true, vp: 'attribute vec2 aG; varying vec4 vG;', vb: 'vG = vec4(position.xy, aG);',
     vw: 'vec3 rt = vec3(uAq[5].x, uAq[6].x, uAq[7].x), up = vec3(uAq[5].y, uAq[6].y, uAq[7].y); w = instanceMatrix[3].xyz + (rt * position.x * instanceMatrix[0].x + up * position.y * instanceMatrix[1].y);',
     fp: `varying vec4 vG; vec3 grN; uniform sampler2D tCln;\n#define CUT ${high ? '.04' : '.5'}`,
@@ -2557,7 +2590,7 @@ export function createScene(canvas, opts = {}) {
   renderer.toneMapping = THREE.NoToneMapping; renderer.info.autoReset = false; renderer.sortObjects = true;
   // Plants and gravel have cut-out points, and such a thing makes the chip finish the colour of whatever lies under it. So they go first, and wood, stones and
   // equipment after them: what is hidden is then thrown away before it costs anything (under the gravel lies a mat of the size of the tank)
-  const late = (q) => q.renderOrder || (q.material.userData.solid ? 140 : 0); renderer.setOpaqueSort((a, b) => a.groupOrder - b.groupOrder || late(a) - late(b) || a.material.id - b.material.id || a.z - b.z || a.id - b.id);
+  const late = (q) => globalThis.AQ_ORDER === 2 ? q.renderOrder : globalThis.AQ_ORDER === 1 ? (q.material.userData.solid ? -10 : q.renderOrder) : q.renderOrder || (q.material.userData.solid ? 140 : 0); renderer.setOpaqueSort((a, b) => a.groupOrder - b.groupOrder || late(a) - late(b) || a.material.id - b.material.id || a.z - b.z || a.id - b.id);
   const scene = new THREE.Scene(), roomScene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(34, 1, 2, 900);
   scene.fog = new THREE.Fog(0x000000, 1, 2);               // only switches on the shared water code
   roomScene.background = new THREE.Color(0x050406);
