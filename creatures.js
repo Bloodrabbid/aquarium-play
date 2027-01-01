@@ -3180,6 +3180,7 @@ const FUR_FRAG = /* glsl */`
     A = smoothstep(thick + soft * 0.5, thick - soft, f) * smoothstep(0.0, 0.22, v) * smoothstep(1.0, 0.8, abs(vRest.x)); if (A < 0.25) discard;
     strand = 0.35 + 0.5 * rnd; clump = 0.35 + 0.3 * vRest.z; h = 0.78 + 0.22 * v;
   #endif
+  if (A < 0.05) { discard; } if (A < 0.05) { gl_FragColor = vec4(0.0); return; }      // more than half of the points of the outer layers are gaps between the hairs: no colour for them
   int part = int(vFur.w + 0.5);
   #ifndef LOCKS
   if (part == 1) tint = mask(vRest - vComb0 * vFur.y * h * h * 0.6, strand * 0.6 + clump * 0.4);
@@ -3200,7 +3201,6 @@ const FUR_FRAG = /* glsl */`
   c *= mix(0.30, 1.0, vFur.z);
   float dark = smoothstep(0.10, 0.03, c.g); c += vec3(0.030, 0.023, 0.020) * dark * h * smoothstep(0.45, 0.9, strand) * vFur.z;   // brown tips keep black fur from looking like leather
   diffuseColor.rgb = c * uDim; diffuseColor.a = A; cRough = 0.62; gFilm = mix(0.16, 0.02, dark); gThin = 0.22 + 0.45 * h; gThinColor = c * 1.6 * uDim; cSpecOcc = 0.0;
-  if (A < 0.05) discard;
 }
 `;
 const FUR_LATE = /* glsl */`{
