@@ -2238,9 +2238,9 @@ class MacroLens {
       oLow = vec4(b / v, 1.);
       oBack = vec4(s2 / w2, 1.); float c = cw / max(w, 1e-4), n = max(1., 56. * pow(min(c / max(uR.w, .01), 1.), 2.)); oNear = vec4(s / max(w, 1e-4), clamp(w / n, 0., 1.)); }`); this.gather.glslVersion = THREE.GLSL3;
     this.mat = aqShader({ depthTest: false, depthWrite: false, uniforms: { ...this.u, tB: { value: this.low.texture }, tNr: { value: this.nearT }, tBk: { value: this.backT } }, vs: 'void main(){ vUv = uv; vW = vec3(0.); gl_Position = vec4(position.xy, 0., 1.); }',
-      fs: `uniform sampler2D tB, tNr, tBk; ${COC} void main(){ float d = dist(vUv), c = cocAt(d), nr = step(d, uR.z - uN.z), t = smoothstep(.22, 1.4, c); vec3 s = min(texture2D(tC, vUv).rgb, 12.), b = vec3(0.);
-        vec4 f = textureLod(tNr, vUv, 0.); vec3 fs = f.rgb * f.a * 2.; float wa = f.a * 2.; for (int i = 0; i < 8; i++) { float a = float(i) * .7854 + .4; vec4 q = textureLod(tNr, vUv + vec2(cos(a), sin(a)) * (1.2 + 1.1 * float(i & 1)) * uR.xy, 0.); fs += q.rgb * q.a; wa += q.a; }
-        if (t > 0. || wa > 0.) { b = textureLod(tB, vUv, 0.).rgb * 2.; float r = min(1.2 + c * .22, 3.2); for (int i = 0; i < 8; i++) { float a = float(i) * .7854 + .39; b += textureLod(tB, vUv + vec2(cos(a), sin(a)) * r * (.55 + .45 * float(i & 1)) * uR.xy, 0.).rgb; } }
+      fs: `uniform sampler2D tB, tNr, tBk; const vec2 RING[4] = vec2[4](vec2(.924, .383), vec2(-.383, .924), vec2(-.924, -.383), vec2(.383, -.924)); ${COC} void main(){ float d = dist(vUv), c = cocAt(d), nr = step(d, uR.z - uN.z), t = smoothstep(.22, 1.4, c); vec3 s = min(texture2D(tC, vUv).rgb, 12.), b = vec3(0.);
+        vec4 f = textureLod(tNr, vUv, 0.); vec3 fs = f.rgb * f.a * 2.; float wa = f.a * 2.; for (int i = 0; i < 4; i++) { vec4 q = textureLod(tNr, vUv + RING[i] * 1.75 * uR.xy, 0.); fs += q.rgb * (q.a * 2.); wa += q.a * 2.; }
+        if (t > 0. || wa > 0.) { b = textureLod(tB, vUv, 0.).rgb * 2.; float r = min(1.2 + c * .22, 3.2) * .78; for (int i = 0; i < 4; i++) b += textureLod(tB, vUv + RING[i] * r * uR.xy, 0.).rgb * 2.; }
         vec3 base = mix(s, mix(b / 10., textureLod(tBk, vUv, 0.).rgb, nr), t);
         if (wa > 0.) {
           float cov = clamp(wa / 10., 0., 1.); vec3 nc = mix(fs / max(wa, 1e-4), b / 10., nr * smoothstep(.80, .98, cov)); base = mix(base, nc, cov); }
