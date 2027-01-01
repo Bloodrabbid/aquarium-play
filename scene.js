@@ -436,12 +436,14 @@ varying vec3 vVg;
 // the hair, open: how deep the place lies, glow: light of the tank from the point "from". vVd is multiplied by the colour, vVg by the wet film. Hair lets
 // light through (t), is lit softly past the edge of the shade (w), has a rim of light in the loose tips and lights itself from below
 void aqCoat(vec3 p, vec3 N, vec3 V, float h, float tip, float open, vec3 glow, vec3 from, vec4 clip){
-  vVd = vVe = vVg = vec3(0.); if (uAq[11].w < -.5) return; float t = .22 + .45 * h, w = .12 + .45 * t, nv = clamp(dot(N, V), 0., 1.), a = .3844; vec3 Nw = (vec4(N, 0.) * viewMatrix).xyz, d = vec3(0.), sum = d;
-  for (int i = 0; i < 2; i++) {
-    vec3 l = directionalLights[i].direction, c = directionalLights[i].color; if (i == 0) c *= uAq[10].rgb * (uAq[1].x * .10 * exp(-.045 * length(p.xz * vec2(.7, 1.)))); float nl = dot(N, l), n0 = clamp(nl, 0., 1.);
+  vVd = vVe = vVg = vec3(0.); if (uAq[11].w < -.5) return; float t = .22 + .45 * h, w = .12 + .45 * t, nv = clamp(dot(N, V), 0., 1.), a = .3844, in_ = vLa.x; vec3 Nw = (vec4(N, 0.) * viewMatrix).xyz, d = vec3(0.), sum = d;
+  for (int i = 0; i < 2; i++) {                             // on the lid he lies close to the lamp: in_ is not zero there
+    vec3 l = directionalLights[i].direction, c = directionalLights[i].color; if (i == 0) c *= uAq[10].rgb * (uAq[1].x * mix(.10 * exp(-.045 * length(p.xz * vec2(.7, 1.))), vLa.w * mix(vLa.y, 1., uAq[26].z * .45), in_)) * (in_ > .5 ? vLb.rgb * (vLb.w * 1.75) : vec3(1.)); else c = c * mix(1., .12 * vLa.z, in_) + aqSunBeam(p) * (in_ * 3.);
+    float nl = dot(N, l), n0 = clamp(nl, 0., 1.);
     d += c * (clamp((nl + w) / ((1. + w) * (1. + w)), 0., 1.) + (pow(clamp(dot(V, -normalize(l + N * .35)), 0., 1.), 2.5) + clamp(.25 - .75 * nl, 0., 1.) * .5) * t * 1.6); vVg += c * (n0 * aqGgx(l, V, N, a, n0, nv, .04)); sum += c;
   }
-  vec3 irr = ambientLightColor + mix(hemisphereLights[0].groundColor, hemisphereLights[0].skyColor, dot(N, hemisphereLights[0].direction) * .5 + .5), ibl = textureLod(tEnvI, envMapRotation * Nw, 0.).rgb * envMapIntensity, R = (vec4(mix(reflect(-V, N), N, a), 0.) * viewMatrix).xyz, ra = textureLod(tEnvC, envMapRotation * R, 4. - (5. - .62 * 7.5)).rgb * envMapIntensity;
+  vec3 irr = ambientLightColor * (1. - in_) + mix(hemisphereLights[0].groundColor, hemisphereLights[0].skyColor, dot(N, hemisphereLights[0].direction) * .5 + .5), ibl = textureLod(tEnvI, envMapRotation * Nw, 0.).rgb * (envMapIntensity * mix(1., .12 * vLa.z, in_)), R = (vec4(mix(reflect(-V, N), N, a), 0.) * viewMatrix).xyz, ra = textureLod(tEnvC, envMapRotation * R, 4. - (5. - .62 * 7.5)).rgb * (envMapIntensity * mix(1., mix(.25, 1., vLa.z), in_));
+  if (in_ > 0.) irr += aqAmbient(Nw, p) * (in_ * 3.14159 * mix(.26, mix(1.12, .66, min(uAq[26].z * 1.2, 1.)), in_ > .5 ? vLb.w : 1.));
   vec4 q = .62 * vec4(-1., -.0275, -.572, .022) + vec4(1., .0425, 1.04, -.04); float a4 = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * a4 + q.zw; float Em = 1. - ab.x - ab.y, ss = .04 * ab.x + ab.y, ms = ss * .0857142 / (1. - Em * .0857142) * Em, gl = clamp(dot(Nw, normalize(from - p)) * .75 + .25, 0., 1.);
   vVd = (d + irr) * .31830989 + ibl * (1. - ss - ms) + (glow * gl * gl + (sum * .10 + irr * .20) * (pow(1. - nv, 2.5) * tip) + (sum * .085 + irr * .10) * (.5 - .5 * Nw.y)) * open; vVe = ra * ss + ibl * ms;
   float x = 1.; if (AQ_SCREEN) x = aqExpo((clip.xy / max(clip.w, 1e-3) * .5 + .5) * uAq[11].xy); vec3 T = vLt.rgb * x; vVd *= T; vVg *= T; vVe = vVe * T + vLs * x;
@@ -576,7 +578,7 @@ gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(8.));
   const float F0 = .04;
 #endif
   aqFull(vAqW, normal, normalize(vViewPosition), ro, F0, in_, aqGrid(vAqW), aqLampAt(vAqW), aqSunBeam(vAqW), D, S, L, G, A);
-  vec3 c = aqWater(diffuseColor.rgb * (D + L * q + A * sh) + S + G * q + totalEmissiveRadiance, vAqW); if (!(c.r + c.g + c.b < 1e4)) c = diffuseColor.rgb * .3; c = min(max(c, 0.), vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqGrade(c, gl_FragCoord.xy) : c, clamp(diffuseColor.a, 0., 1.)); return; }
+  vec3 c = aqWater(diffuseColor.rgb * (D + L * q + A * sh) + S + G * q + totalEmissiveRadiance, vAqW); if (!(c.r + c.g + c.b < 1e4)) c = diffuseColor.rgb * .3; c = min(max(c, 0.), vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqGrade(c, gl_FragCoord.xy) : AQ_LENS ? c * AQ_FINE : c, clamp(diffuseColor.a, 0., 1.)); return; }
 #endif
 ` + C.lights_physical_fragment;
   C.lights_physical_fragment += '\n#ifdef USE_FOG\n material.specularColor *= mix(1., uAq[1].w, aqInside(vAqW) * aqWet(vAqW));\n#endif\n';
@@ -1483,20 +1485,19 @@ function buildGlass(ctx, shared) {
   out.front = new THREE.Mesh(quadGeo(F), aqShader({
     transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     uniforms: { tScr: { value: shared.scrTex } }, vs: VS_PLAIN,
-    fs: /* glsl */`uniform sampler2D tScr; void main(){
-      vec3 p = vW; float H = uAq[0].w, lv = uAq[0].z, wet = aqWet(p), dy = p.y - lv; vec3 L = uAq[10].rgb * uAq[1].x * aqLampAt(p);
-      float e = min(uAq[0].x - abs(p.x), min(p.y, H - p.y)), scr = texture2D(tScr, vUv).r;
-      float al = aqAlgae(p.xy + 17., e) * wet * (1. - scr) * smoothstep(.35, .9, p.y) * smoothstep(.36, .52, uAq[0].x - abs(p.x)); vec3 col = mix(vec3(.105, .120, .026), vec3(.060, .058, .020), texture2D(tAqN, p.xy * .035 + .7).r) * (L * .55 + uAq[9].rgb * 1.4 + uAq[17].rgb * .10); float a = clamp(al * .72, 0., .80); col *= a;
+    fs: /* glsl */`uniform sampler2D tScr; void main(){      // most of the pane is just clean glass: each part is worked out only where it shows
+      vec3 p = vW, col = vec3(0.); float H = uAq[0].w, lv = uAq[0].z, dy = p.y - lv, a = 0., n = texture2D(tAqN, p.xy * vec2(.018, .011) + .2).r; vec3 L = uAq[10].rgb * uAq[1].x * aqLampAt(p);
+      if (uAq[8].w > .004) { float e = min(uAq[0].x - abs(p.x), min(p.y, H - p.y)), scr = texture2D(tScr, vUv).r, al = aqAlgae(p.xy + 17., e) * aqWet(p) * (1. - scr) * smoothstep(.35, .9, p.y) * smoothstep(.36, .52, uAq[0].x - abs(p.x)); a = clamp(al * .72, 0., .80); col = mix(vec3(.105, .120, .026), vec3(.060, .058, .020), texture2D(tAqN, p.xy * .035 + .7).r) * (L * .55 + uAq[9].rgb * 1.4 + uAq[17].rgb * .10) * a; }
       // water line: bright meniscus with a dark line under it, dull when a protein film sits there
-      float m = exp(-pow((dy - .10) * 7., 2.)), md = exp(-pow((dy + .16) * 6., 2.)); float on = step(.05, lv);
-      col += (L * .17 + uAq[17].rgb * .07) * m * on * (.45 + 1.1 * texture2D(tAqN, vec2(p.x * .012, .3)).r); a = max(a, md * .45 * on); col += vec3(.30, .29, .24) * (L * .5 + uAq[17].rgb * .1) * uAq[19].w * exp(-pow((dy + .1) * 3.2, 2.)) * .5 * (.6 + .8 * texture2D(tAqN, p.xy * .13).g) * on;
+      vec2 px = dFdx(p.xy), py = dFdy(p.xy); if (lv >= .05 && abs(dy) < 1.) {
+        float m = exp(-pow((dy - .10) * 7., 2.)), md = exp(-pow((dy + .16) * 6., 2.));
+        col += (L * .17 + uAq[17].rgb * .07) * m * (.45 + 1.1 * textureGrad(tAqN, vec2(p.x * .012, .3), vec2(px.x * .012, 0.), vec2(py.x * .012, 0.)).r); a = max(a, md * .45); col += vec3(.30, .29, .24) * (L * .5 + uAq[17].rgb * .1) * uAq[19].w * exp(-pow((dy + .1) * 3.2, 2.)) * .5 * (.6 + .8 * textureGrad(tAqN, p.xy * .13, px * .13, py * .13).g); }
       // the room in the glass: a soft window, upper left, and dust that catches light
-      vec3 rv = normalize(p - uAq[8].xyz); vec2 w = vec2(p.x + rv.x * 26. + p.y * .12, p.y - rv.y * 20.); vec2 c0 = vec2(-uAq[0].x * .62, H * .62);
-      vec2 q = abs(w - c0) - vec2(5.2, 11.); float win = (1. - smoothstep(-1.6, 2.2, q.x)) * (1. - smoothstep(-2.5, 3., q.y)); win *= 1. - .55 * (1. - smoothstep(.2, 1., abs(w.x - c0.x + .3))); win *= 1. - .5 * (1. - smoothstep(.2, 1., abs(w.y - c0.y - 3.)));
-      col += uAq[17].rgb * win * .105 * (.8 + .4 * texture2D(tAqN, p.xy * .02).r);
-      col += uAq[17].rgb * .010 + uAq[14].rgb * uAq[14].w * .02;
-      float sm = smoothstep(.62, .85, texture2D(tAqN, p.xy * vec2(.018, .011) + .2).r); col += (uAq[17].rgb * .02 + L * .004) * sm;
-      gl_FragColor = vec4(col, a); if (AQ_SCREEN) { gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy) - aqGrade(vec3(0.), gl_FragCoord.xy); } }`,
+      vec3 rv = normalize(p - uAq[8].xyz); vec2 w = vec2(p.x + rv.x * 26. + p.y * .12, p.y - rv.y * 20.), c0 = vec2(-uAq[0].x * .62, H * .62), q = abs(w - c0) - vec2(5.2, 11.);
+      if (q.x < 2.2 && q.y < 3.) { float win = (1. - smoothstep(-1.6, 2.2, q.x)) * (1. - smoothstep(-2.5, 3., q.y)); win *= 1. - .55 * (1. - smoothstep(.2, 1., abs(w.x - c0.x + .3))); win *= 1. - .5 * (1. - smoothstep(.2, 1., abs(w.y - c0.y - 3.)));
+        col += uAq[17].rgb * win * .105 * (.8 + .4 * textureGrad(tAqN, p.xy * .02, px * .02, py * .02).r); }
+      col += uAq[17].rgb * .010 + uAq[14].rgb * uAq[14].w * .02; col += (uAq[17].rgb * .02 + L * .004) * smoothstep(.62, .85, n);
+      gl_FragColor = vec4(AQ_SCREEN ? aqCurve(max(col, 0.) * aqExpo(gl_FragCoord.xy)) : col, a); }`,
   })); out.front.renderOrder = 20; out.front.userData = { type: 'glass' }; grp.add(out.front);
   return out;
 }
