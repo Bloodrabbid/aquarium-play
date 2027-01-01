@@ -440,7 +440,7 @@ struct HemisphereLight { vec3 direction; vec3 skyColor; vec3 groundColor; }; uni
 uniform vec3 ambientLightColor;
 `;
 const VL_FULL = /* glsl */`
-varying vec3 vVd, vVe;
+centroid varying vec3 vVd, vVe;
 #if AQ_VL > 3
 varying vec3 vVl, vVa, vVg;
 #endif
@@ -501,7 +501,7 @@ void aqNodeFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){      // the
 `;
 const VL_FRAG = (() => { const cut = (n) => { const a = AQ_LIGHT.indexOf(n), b = AQ_LIGHT.indexOf('\n}\n', a) + 3; return AQ_LIGHT.slice(a, b); }, line = (n) => { const a = AQ_LIGHT.indexOf(n); return AQ_LIGHT.slice(a, AQ_LIGHT.indexOf('\n', a) + 1); }; return VL_IO + /* glsl */`
 #if AQ_VL > 2
-varying vec3 vVd, vVe;
+centroid varying vec3 vVd, vVe;
 #endif
 #if AQ_VL > 3
 varying vec3 vVl, vVa, vVg;
