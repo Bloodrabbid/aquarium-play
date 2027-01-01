@@ -276,12 +276,12 @@ const vec2 AQ_B[9] = vec2[9](vec2(.10691, .21006), vec2(-.38231, -.14321), vec2(
 float aqShade(vec3 p){
   if (uAq[26].z < .01) return 1.;
   vec2 k = .5 / (uAq[0].xy + 1. + .5 * uAq[26].w * uAq[26].xy), uv = (p.xz + (p.y - .5 * uAq[26].w) * uAq[26].xy) * k; uv = vec2(uv.x + .5, .5 - uv.y); vec2 cm = vec2(k.x, k.y);
-  float an = fract(52.9829 * fract(AQ_NOISE)) * 6.2832, c = cos(an), s = sin(an); mat2 R = mat2(c, -s, s, c);
+  float an = fract(52.9829 * fract(AQ_NOISE)) * 6.2832; vec4 R = vec4(cos(an), -sin(an), sin(an), cos(an)) * cm.xyxy;      // the spiral turned: two arrows, x and y of every tap go along them
   float H = uAq[26].w, b = 0., n = 0., base = p.y + .22;
-  for (int i = 0; i < 5; i++) { float h = textureLod(tAqS, uv + R * AQ_A[i] * cm, 0.).r * H; if (h > base) { b += h; n += 1.; } }
+  for (int i = 0; i < 5; i++) { float h = textureLod(tAqS, uv + R.xy * AQ_A[i].x + R.zw * AQ_A[i].y, 0.).r * H; if (h > base) { b += h; n += 1.; } }
   if (n < .5) return 1.;
-  float w = clamp((b / n - p.y) * .062, .10, 1.5), l = 0.;
-  cm *= w; for (int i = 0; i < 9; i++) { float h = textureLod(tAqS, uv + R * AQ_B[i] * cm, 0.).r * H; l += 1. - smoothstep(base, base + .35, h); }
+  R *= clamp((b / n - p.y) * .062, .10, 1.5); float l = 9., g = H / .35, o = base / .35;
+  for (int i = 0; i < 9; i++) { float h = clamp(textureLod(tAqS, uv + R.xy * AQ_B[i].x + R.zw * AQ_B[i].y, 0.).r * g - o, 0., 1.); l -= h * h * (3. - 2. * h); }
   return mix(1., l / 9., uAq[26].z);
 }
 vec3 aqCaustic(vec3 p){
@@ -915,6 +915,8 @@ function buildDryLeaves(ctx) {
 }
 
 // soil body: top surface, plus the cut that is seen through the glass
+// the six sides of a pebble: where each one looks and how far it lies from the middle. The same for the whole pebble, so a close-up takes them from the corners
+const SIDES = 'flat varying vec4 vSa, vSb, vSc; flat varying vec3 vSz, vSy; vec3 side(int i, vec2 g){ float h = fract(sin(float(i) * 7.1 + g.y * 91.) * 437.5), f = float(i) * 1.0472 + g.x * 6.283 + .55 * h; return vec3(cos(f), sin(f), .60 + .30 * h); }\n';
 const DECO = { makeRng, vnoise3, fbm3, patch, GROW_FC };
 function buildSoil(ctx, kind) {
   const { hL, hW, soilAt, high, stones } = ctx, K = SOILS[kind], nx = high ? 72 : 50, nz = high ? 40 : 28, pos = [], uv = [], sec = [], idx = [], T = K.tile;
@@ -941,19 +943,19 @@ function buildSoil(ctx, kind) {
   mesh.userData.reshape = (all) => { const p = g.attributes.position, a = g.attributes.aSec, top = (nx + 1) * (nz + 1); for (let i = 0; i < top; i++) { const h = soilAt(p.getX(i), p.getZ(i)); p.setY(i, h); a.setX(i, h < 0.07 ? -3 : -1); } let o = top; for (const n of [nx, nz, nz]) { for (let i = 0; i <= n; i++) { const h = soilAt(p.getX(o + i), p.getZ(o + i)); for (let j = 0; j <= 6; j++) { const q = o + j * (n + 1) + i, y = h * (1 - j / 6); p.setY(q, y); a.setX(q, h - y); } } o += 7 * (n + 1); } p.needsUpdate = a.needsUpdate = true; mesh.material = mat(); g.computeVertexNormals(); if (all || ++turn % 3 === 0) { const A = grains.instanceMatrix.array; for (let i = 0; i < N; i++) { const h = soilAt(A[i * 16 + 12], A[i * 16 + 14]); A[i * 16 + 13] = h < 0.12 ? -60 : h + lift[i]; } grains.instanceMatrix.needsUpdate = true; } };
   // loose grains give the surface a real edge; more of them near the viewer. Each is two triangles with a shaded crystal or ball drawn on them
   const N = high ? 6900 : 2500, gg = new THREE.PlaneGeometry(2, 2), aG = instAttr(N, 2), round = K.round > 0.5;
-  const grains = new THREE.InstancedMesh(gg, patch(new THREE.MeshStandardMaterial({ roughness: K.rough, alphaToCoverage: high }), 'grain' + round + high, { vl: 2, rough: 3,
-    keepNear: true, vp: 'attribute vec2 aG; varying vec4 vG;', vb: 'vG = vec4(position.xy, aG);',
+  const grainMat = (near) => patch(new THREE.MeshStandardMaterial({ roughness: K.rough, alphaToCoverage: high }), 'grain' + near + round + high, { vl: 2, rough: 3,
+    keepNear: true, vp: 'attribute vec2 aG; varying vec4 vG;' + (near ? SIDES : ''), vb: 'vG = vec4(position.xy, aG);' + (near ? '{ vec4 d[3]; for (int i = 0; i < 6; i++) { vec3 s = side(i, aG); d[i >> 1] = (i & 1) == 0 ? vec4(s.xy / s.z, d[i >> 1].zw) : vec4(d[i >> 1].xy, s.xy / s.z); if (i < 3) vSz[i] = s.z; else vSy[i - 3] = s.z; } vSa = d[0]; vSb = d[1]; vSc = d[2]; }' : ''),
     vw: 'vec3 rt = vec3(uAq[5].x, uAq[6].x, uAq[7].x), up = vec3(uAq[5].y, uAq[6].y, uAq[7].y); w = instanceMatrix[3].xyz + (rt * position.x * instanceMatrix[0].x + up * position.y * instanceMatrix[1].y);',
-    fp: `varying vec4 vG; vec3 grN; uniform sampler2D tCln;\n#define CUT ${high ? '.04' : '.5'}`,
+    fp: (near ? SIDES : '') + `varying vec4 vG; vec3 grN; uniform sampler2D tCln;\n#define CUT ${high ? '.04' : '.5'}`,
     fc: round ? '{ float r = dot(vG.xy, vG.xy); diffuseColor.a = 1. - smoothstep(1. - 1.5 * fwidth(r), 1., r); if (diffuseColor.a < CUT) discard; grN = vec3(vG.xy, sqrt(1. - r)); diffuseColor.rgb *= mix(.45, 1.15, vG.y * .5 + .5); }'
       : `{ vec2 q = vG.xy, G = vec2(0.); float S = 0., rot = vG.z * 6.283;   // a worn pebble: six soft sides, no hard polygon
-        for (int i = 0; i < 6; i++) { float h = fract(sin(float(i) * 7.1 + vG.w * 91.) * 437.5), f = float(i) * 1.0472 + rot + .55 * h; vec2 d = vec2(cos(f), sin(f)); float e = dot(q, d) / (.60 + .30 * h); if (e > 0.) { float w = e * e * e * e * e; S += w; G += d * w / e; } }
+        ${near ? 'vec4 d[3] = vec4[3](vSa, vSb, vSc); for (int i = 0; i < 6; i++) { vec2 d_ = (i & 1) == 0 ? d[i >> 1].xy : d[i >> 1].zw; float e = dot(q, d_); if (e > 0.) { float w = e * e * e * e; S += w * e; G += d_ * (w * (i < 3 ? vSz[i] : vSy[i - 3])); } }' : 'for (int i = 0; i < 6; i++) { float h = fract(sin(float(i) * 7.1 + vG.w * 91.) * 437.5), f = float(i) * 1.0472 + rot + .55 * h; vec2 d = vec2(cos(f), sin(f)); float e = dot(q, d) / (.60 + .30 * h); if (e > 0.) { float w = e * e * e * e * e; S += w; G += d * w / e; } }'}
         float r = pow(S, .2), aa = min(1.5 * fwidth(r), .4); diffuseColor.a = 1. - smoothstep(1. - aa, 1., r); if (diffuseColor.a < CUT) discard; r = min(r, 1.);
         vec3 tilt = normalize(vec3(vG.zw * 1.1 - .55, 1.)); vec4 t1 = texture2D(tAqN, q * .055 + vG.zw * 3.), t2 = texture2D(tAqN, q * .19 + vG.wz * 5.); vec3 dome = vec3(normalize(G + 1e-5) * r * r, sqrt(max(1. - r * r * r, .02)));
         grN = normalize(mix(dome, tilt, .42 * (1. - smoothstep(.45, .8, r))) + vec3(t2.r - .5, t2.g - .5, 0.) * .45);
         float vein = smoothstep(.06, .0, abs(t1.r - .5)) * step(.6, vG.w); diffuseColor.rgb *= (.70 + .50 * t1.g + .18 * t2.b) * mix(.42, 1.14, vG.y * .5 + .5) * (1. - .35 * smoothstep(.75, 1., r)); diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.18, .92, .70), smoothstep(.52, .7, t1.b) * .7); diffuseColor.rgb += vein * .10; }`,
     fn: 'normal = grN;\n{ float mu = uAq[13].z * (1. - texture2D(tCln, vAqW.xz / (2. * uAq[0].xy) + .5).r); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.085, .054, .026), smoothstep(.15, 1., mu) * .72 * smoothstep(.25, .6, texture2D(tAqN, vAqW.xz * .11 + .5).r + .15)); }', uniforms: CLEAN.u,
-  }), N), r = makeRng(ctx.seed + 77), m = new THREE.Matrix4(), q = new THREE.Quaternion(), pal = K.pal.map(lin), col = new THREE.Color(), lift = new Float32Array(N);
+  }), grains = new THREE.InstancedMesh(gg, grainMat(''), N), r = makeRng(ctx.seed + 77), m = new THREE.Matrix4(), q = new THREE.Quaternion(), pal = K.pal.map(lin), col = new THREE.Color(), lift = new Float32Array(N);
   for (let i = 0; i < N; i++) {
     const z = hW * (1 - 1.96 * Math.pow(r(), i < N * 0.2 ? 9 : 1.35)) - 0.12, x = lerp(-hL + 0.12, hL - 0.12, r()), s = K.size * (0.62 + 0.62 * r());
     const h0 = soilAt(x, z); lift[i] = s * r.range(-0.25, 0.45); m.compose(V3(x, h0 < 0.12 ? -60 : h0 + lift[i], z), q, V3(s * r.range(0.85, 1.3), s * r.range(0.75, 1.05), s)); grains.setMatrixAt(i, m); aG.setXY(i, r(), r());
@@ -961,7 +963,7 @@ function buildSoil(ctx, kind) {
   }
   gg.setAttribute('aG', aG); grains.frustumCulled = false; grains.userData = { type: 'soil' }; grains.renderOrder = 120; mesh.renderOrder = 130;
   // a macro shot looks along the ground: a dense patch of single stones stands where the camera looks, always the same stones in the same place
-  const MN = high ? 1700 : 800, mg = new THREE.PlaneGeometry(2, 2), mA = instAttr(MN, 2), patchM = new THREE.InstancedMesh(mg, grains.material, MN), step = K.size * 1.02; mg.setAttribute('aG', mA); patchM.frustumCulled = false; patchM.count = 0; patchM.visible = false; patchM.userData = { type: 'soil' }; patchM.renderOrder = 110; patchM.raycast = () => {}; patchM.setColorAt(0, col); let mi = 1e9, mj = 0;
+  const MN = high ? 1700 : 800, mg = new THREE.PlaneGeometry(2, 2), mA = instAttr(MN, 2), patchM = new THREE.InstancedMesh(mg, grainMat(round ? '' : 'N'), MN), step = K.size * 1.02; mg.setAttribute('aG', mA); patchM.frustumCulled = false; patchM.count = 0; patchM.visible = false; patchM.userData = { type: 'soil' }; patchM.renderOrder = 110; patchM.raycast = () => {}; patchM.setColorAt(0, col); let mi = 1e9, mj = 0;
   const hash = (i, j, k) => { let h = Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(k, 1274126177) | 0; h = Math.imul(h ^ (h >>> 13), 1103515245); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
   mesh.userData.macro = (x, z, on) => {
     if (!on) { if (patchM.visible) { patchM.visible = false; mi = 1e9; } return; } const ci = Math.round(x / step), cj = Math.round(z / step); if (Math.abs(ci - mi) < 5 && Math.abs(cj - mj) < 5) return; mi = ci; mj = cj; let n = 0; const R = Math.floor(Math.sqrt(MN / Math.PI)) - 1;
