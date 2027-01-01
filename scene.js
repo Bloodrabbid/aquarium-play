@@ -141,7 +141,7 @@ function tube(pts, r, seg = 8, steps = 40) {
 // 20..23 ripple rings: x, z, start time, strength | 24 shrimp under the macro lens xyz, radius that plants leave free (0 = off)
 // 25 floating bag x, z, radius (0 = none), y of its bottom
 // 26 shadows of the lamp: slant of the light x, z, strength (0 = off), height of the box that casts them
-const AQ = new Float32Array(4 * 27);
+const AQ = new Float32Array(4 * 43);
 const aqSet = (i, x, y, z, w) => { i *= 4; if (x !== undefined) AQ[i] = x; if (y !== undefined) AQ[i + 1] = y; if (z !== undefined) AQ[i + 2] = z; if (w !== undefined) AQ[i + 3] = w; };
 
 // textures shared by reference: uniforms are cloned per material, so clone() returns the same object
@@ -2598,53 +2598,95 @@ const DEFAULT_STATE = { land: null,
 };
 
 // ---- fewer commands for the chip
-// three.js tells every program the camera, the lamp and the 27 numbers of the water again each time it takes that program up, and hangs the same few
-// textures on other hooks for each of them: some 450 commands a frame that say nothing new. Here the numbers of a pass lie in one block that all programs
-// read, written once per pass, and a texture keeps its hook. Every command costs a phone time twice, in the page and in the browser's drawing process.
-const FRAME_U = 'layout(std140) uniform AqFrame { vec4 uAq[27]; mat4 viewMatrix; mat4 projectionMatrix; vec4 aqCam; vec4 aqLit[7]; };\n#define cameraPosition aqCam.xyz\n';
+// three.js tells every program the camera, the lamp and the numbers of the water one by one each time it takes that program up, and hangs the same few
+// textures on other hooks for each of them: some 450 commands a frame that say nothing new. Here all numbers of a pass travel in one piece, behind the 27
+// of uAq, once for each program, and a texture keeps its hook. Every command costs a phone time twice: in the page and in the browser's drawing process.
+// (One block of memory for all programs would take fewer commands still, but the chips of Apple read it 3 % slower.)
+const FRAME_U = 'uniform vec4 uAq[43];\n#define viewMatrix mat4(uAq[27], uAq[28], uAq[29], uAq[30])\n#define projectionMatrix mat4(uAq[31], uAq[32], uAq[33], uAq[34])\n#define cameraPosition uAq[35].xyz\n';
+// Most things stand still, yet three.js puts their place, turn and size together into a matrix every frame, and then multiplies it with the parent's. Here
+// that is done only for what has moved
+function lazyMatrices() {
+  const P = THREE.Object3D.prototype, add = P.add; if (P.aqLazy || globalThis.AQ_PLAIN) return; P.aqLazy = true;
+  P.updateMatrix = function () {
+    const p = this.position, q = this.quaternion, s = this.scale; let k = this.aqAt;
+    if (k === undefined) k = this.aqAt = new Float64Array(10); else if (k[0] === p.x && k[1] === p.y && k[2] === p.z && k[3] === q._x && k[4] === q._y && k[5] === q._z && k[6] === q._w && k[7] === s.x && k[8] === s.y && k[9] === s.z) return;
+    k[0] = p.x; k[1] = p.y; k[2] = p.z; k[3] = q._x; k[4] = q._y; k[5] = q._z; k[6] = q._w; k[7] = s.x; k[8] = s.y; k[9] = s.z; this.matrix.compose(p, q, s); this.matrixWorldNeedsUpdate = true;
+  };
+  P.add = function (...l) { for (const o of l) if (o?.isObject3D) o.matrixWorldNeedsUpdate = true; return add.apply(this, l); };      // a new parent
+}
 function leanCommands(renderer) {
-  const gl = renderer.getContext(); if (globalThis.AQ_PLAIN || !gl.getActiveUniforms) return;
-  const src = gl.shaderSource, par = gl.getProgramParameter, act = gl.getActiveUniform, own = new WeakMap();
+  const gl = renderer.getContext(); if (globalThis.AQ_PLAIN) return;
+  const src = gl.shaderSource;
   gl.shaderSource = function (sh, t) {
-    if (/^uniform mat4 viewMatrix;$/m.test(t)) {
+    if (/uniform vec4 uAq\[27\];/.test(t) && /^uniform mat4 viewMatrix;$/m.test(t)) {
       let first = true; t = t.replace(/^uniform (?:mat4 viewMatrix|mat4 projectionMatrix|vec3 cameraPosition);$/gm, () => { const r = first ? FRAME_U : ''; first = false; return r; }).replace(/uniform vec4 uAq\[27\];/g, '');
-      const a = t; if (!/#define viewMatrix/.test(t)) t = t.replace(/uniform DirectionalLight directionalLights\[\s*\d+\s*\];/g, 'DirectionalLight aqDir(int i){ return DirectionalLight(aqLit[i * 2].xyz, aqLit[i * 2 + 1].xyz); }'); if (t !== a) t = t.replace(/\bdirectionalLights\s*\[\s*(\w+)\s*\]/g, 'aqDir($1)');
-      const b = t; if (!/#define viewMatrix/.test(t)) t = t.replace(/uniform HemisphereLight hemisphereLights\[\s*\d+\s*\];/g, 'HemisphereLight aqHemi(int i){ return HemisphereLight(aqLit[4].xyz, aqLit[5].xyz, aqLit[6].xyz); }'); if (t !== b) t = t.replace(/\bhemisphereLights\s*\[\s*(\w+)\s*\]/g, 'aqHemi($1)');
+      if (/#define viewMatrix mat4\(1\.\)/.test(t)) t = t.replace('#define viewMatrix mat4(1.)', '#undef viewMatrix\n#define viewMatrix mat4(1.)');      // stems and moss in pictures: they have lamps of their own, too
+      else {
+        const a = t; t = t.replace(/uniform DirectionalLight directionalLights\[\s*\d+\s*\];/g, 'DirectionalLight aqDir(int i){ return DirectionalLight(i == 0 ? uAq[36].xyz : uAq[38].xyz, i == 0 ? uAq[37].xyz : uAq[39].xyz); }'); if (t !== a) t = t.replace(/\bdirectionalLights\s*\[\s*0\s*\]/g, 'DirectionalLight(uAq[36].xyz, uAq[37].xyz)').replace(/\bdirectionalLights\s*\[\s*1\s*\]/g, 'DirectionalLight(uAq[38].xyz, uAq[39].xyz)').replace(/\bdirectionalLights\s*\[\s*(\w+)\s*\]/g, 'aqDir($1)');
+        const b = t; t = t.replace(/uniform HemisphereLight hemisphereLights\[\s*\d+\s*\];/g, ''); if (t !== b) t = t.replace(/\bhemisphereLights\s*\[\s*\w+\s*\]/g, 'HemisphereLight(uAq[40].xyz, uAq[41].xyz, uAq[42].xyz)');
+      }
     }
     return src.call(gl, sh, t);
   };
-  // three.js asks for the list of numbers a program wants: those of the block are not its business any more
-  const list = (p) => { let l = own.get(p); if (!l) { l = Array.from({ length: par.call(gl, p, gl.ACTIVE_UNIFORMS) }, (_, k) => k); if (l.length) { const q = gl.getActiveUniforms(p, l, gl.UNIFORM_BLOCK_INDEX); if (q) l = l.filter((k) => q[k] < 0); } own.set(p, l); } return l; };
-  gl.getProgramParameter = (p, k) => (k === gl.ACTIVE_UNIFORMS ? list(p).length : par.call(gl, p, k)); gl.getActiveUniform = (p, i) => act.call(gl, p, list(p)[i]);
-
-  // the block of a pass. Written into the next of 24 small buffers, so that the chip never has to wait for one it still reads
-  const N = 108 + 16 + 16 + 4 + 28, D = new Float32Array(N), last = new Float32Array(N), v = new THREE.Vector3(), w = new THREE.Vector3(), lights = new WeakMap(); let ring = null, at = 0, stale = true;
-  const setup = () => { ring = Array.from({ length: 24 }, () => { const b = gl.createBuffer(); gl.bindBuffer(gl.UNIFORM_BUFFER, b); gl.bufferData(gl.UNIFORM_BUFFER, N * 4, gl.DYNAMIC_DRAW); return b; }); last.fill(NaN); }; setup(); renderer.domElement.addEventListener('webglcontextrestored', () => { ring = null; });
-  const put = (o, q, c, k) => { D[o] = q.x; D[o + 1] = q.y; D[o + 2] = q.z; if (c) { D[o + 4] = c.r * k; D[o + 5] = c.g * k; D[o + 6] = c.b * k; } };
+  // the numbers of a pass: camera and lamps behind those of the water. mark changes when any of them did
+  const N = AQ.length, last = new Float32Array(N).fill(NaN), v = new THREE.Vector3(), w = new THREE.Vector3(), lights = new WeakMap(); let stale = true, mark = 0;
+  const put = (o, q, c, k) => { AQ[o] = q.x; AQ[o + 1] = q.y; AQ[o + 2] = q.z; if (c) { AQ[o + 4] = c.r * k; AQ[o + 5] = c.g * k; AQ[o + 6] = c.b * k; } };
   const fill = (scene, camera) => {
-    stale = false; if (!ring) setup(); D.set(AQ, 0); D.set(camera.matrixWorldInverse.elements, 108); D.set(camera.projectionMatrix.elements, 124); const e = camera.matrixWorld.elements; D[140] = e[12]; D[141] = e[13]; D[142] = e[14];
+    stale = false; AQ.set(camera.matrixWorldInverse.elements, 108); AQ.set(camera.projectionMatrix.elements, 124); const e = camera.matrixWorld.elements; AQ[140] = e[12]; AQ[141] = e[13]; AQ[142] = e[14];
     let l = lights.get(scene); if (!l) { l = []; scene.traverse((o) => { if (o.isLight) l.push(o); }); lights.set(scene, l); }
-    let n = 0; for (const o of l) { if (!o.visible || !o.layers.test(camera.layers)) continue; v.setFromMatrixPosition(o.matrixWorld); if (o.isDirectionalLight) { if (n < 2) put(144 + 8 * n++, v.sub(w.setFromMatrixPosition(o.target.matrixWorld)).transformDirection(camera.matrixWorldInverse), o.color, o.intensity); } else if (o.isHemisphereLight) { put(160, v.transformDirection(camera.matrixWorldInverse), o.color, o.intensity); const g = o.groundColor, k = o.intensity; D[168] = g.r * k; D[169] = g.g * k; D[170] = g.b * k; } }
-    let i = 0; while (i < N && D[i] === last[i]) i++; if (i === N) return;
-    last.set(D); at = (at + 1) % ring.length; gl.bindBuffer(gl.UNIFORM_BUFFER, ring[at]); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, D); gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, ring[at]);
+    let n = 0; mask = 0; for (let j = 0; j < l.length; j++) { const o = l[j]; if (!o.visible || !o.layers.test(camera.layers)) continue; mask |= 1 << j; v.setFromMatrixPosition(o.matrixWorld); if (o.isDirectionalLight) { if (n < 2) put(144 + 8 * n++, v.sub(w.setFromMatrixPosition(o.target.matrixWorld)).transformDirection(camera.matrixWorldInverse), o.color, o.intensity); } else if (o.isHemisphereLight) { put(160, v.transformDirection(camera.matrixWorldInverse), o.color, o.intensity); const g = o.groundColor, k = o.intensity; AQ[168] = g.r * k; AQ[169] = g.g * k; AQ[170] = g.b * k; } }
+    let i = 0; while (i < N && AQ[i] === last[i]) i++; if (i < N) { last.set(AQ); mark++; }
   };
 
   // a texture keeps its hook: the one that waited longest is given away when a new texture comes. Hook 15 is where three.js itself works on textures
   const top = Math.min(32, gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS)), hooks = []; for (let i = 0; i < top; i++) if (i !== 15) hooks.push({ i, t: null, u: 0 }); const hookOf = new WeakMap(), none = {}, done = new WeakSet(); let clock = 0, slot = 0, relay = null, seen = 0, newest = null;
   const hook = (t) => { let h = hookOf.get(t); if (!h || h.t !== t) { h = hooks[0]; for (const q of hooks) if (q.u < h.u) h = q; h.t = t; hookOf.set(t, h); } h.u = ++clock; return h.i; };
   const SAMPLERS = new Set([0x8b5e, 0x8b5f, 0x8b60, 0x8b62, 0x8dc1, 0x8dc4, 0x8dc5, 0x8dca, 0x8dcb, 0x8dcc, 0x8dcf, 0x8dd2, 0x8dd3, 0x8dd4, 0x8dd7]);
-  const settle = () => { const P = renderer.info.programs; if (P.length === seen && P[P.length - 1] === newest) return; seen = P.length; newest = P[seen - 1]; for (const p of P) { if (done.has(p)) continue; done.add(p); for (const u of p.getUniforms().seq) { if (!SAMPLERS.has(u.type)) continue; const set = u.setValue, empty = (none[u.type] ||= {}); u.setValue = (g, t, textures) => { relay ||= { ...textures, allocateTextureUnit: () => slot }; slot = hook(t || empty); set.call(u, g, t, relay); }; } } };
+  const settle = () => { const P = renderer.info.programs; if (P.length === seen && P[P.length - 1] === newest) return; seen = P.length; newest = P[seen - 1]; for (const p of P) { if (done.has(p)) continue; done.add(p); for (const u of p.getUniforms().seq) { if (u.id === 'uAq') { let seen = -1; u.setValue = (g) => { if (seen !== mark) { seen = mark; g.uniform4fv(u.addr, AQ); } }; continue; } if (!SAMPLERS.has(u.type)) continue; const set = u.setValue, empty = (none[u.type] ||= {}); u.setValue = (g, t, textures) => { relay ||= { ...textures, allocateTextureUnit: () => slot }; slot = hook(t || empty); set.call(u, g, t, relay); }; } } };
+
+  // ---- a short way to draw
+  // For each object three.js looks up its program, goes through forty questions whether anything about it changed, and then gives the commands. Almost
+  // always nothing did. So what it found out the first time is kept with the object, and as long as the same things are still in place, the commands are
+  // given straight away. Whatever does not fit (a new material, a replaced buffer, another set of lights) goes the long way and is found out again
+  const state = renderer.state, info = renderer.info, TRI = gl.TRIANGLES, bindVAO = gl.bindVertexArray; let vao = null, theirs = null, ours = false, short = false, epoch = 0, mask = 0, lastM = null, lastP = null, lastC = null, props = renderer.properties; const bump = () => { epoch++; };
+  gl.bindVertexArray = (v) => { vao = v; if (!ours) theirs = v; bindVAO.call(gl, v); }; const hold = (v) => { if (vao === v) return; ours = true; gl.bindVertexArray(v); ours = false; };      // three.js must find what it left renderer.domElement.addEventListener('webglcontextrestored', bump);
+  const giveBack = (end) => { if (!short) return; short = false; lastM = lastP = null; hold(theirs); if (!end) state.useProgram(null); };
+  const learn = (scene, geometry, material, object, group) => {
+    if (group !== null) (object.aqParts ||= [])[group.materialIndex] = null; else object.aqDraw = null; if (!object.isMesh && !object.isPoints || object.isSkinnedMesh || object.isBatchedMesh || object.morphTexture || material.wireframe || geometry.morphAttributes.position || geometry.morphAttributes.normal || (material.transparent && material.side === THREE.DoubleSide && material.forceSinglePass === false)) return;
+    if (!material.isShaderMaterial && (!material.isMeshStandardMaterial || material.isMeshPhysicalMaterial)) return; const pr = props.get(material), prog = pr.currentProgram; if (!prog || !pr.uniformsList || !relay) return; const U = prog.getUniforms(), A = prog.getAttributes(), names = [], attrs = [], ix = geometry.index; let mixed = null;
+    if (ix && !(ix.array instanceof Uint32Array || ix.array instanceof Uint16Array)) return; for (const n in A) { const q = geometry.attributes[n]; if (!q) { if (n === 'instanceMatrix' || n === 'instanceColor') continue; } names.push(n); attrs.push(q); if (q?.isInterleavedBufferAttribute) { (mixed ||= []).push(q, q.data); } }
+    geometry.addEventListener('dispose', bump); material.addEventListener('dispose', bump); object.addEventListener('dispose', bump);
+    const r = { epoch, mask, scene, geometry, material, version: material.version, pr, prog, names, attrs, mixed, ix, iv: ix ? ix.version : 0, im: object.instanceMatrix, ic: object.instanceColor, vao, list: pr.uniformsList, u: pr.uniforms, mv: U.map.modelViewMatrix, mn: U.map.normalMatrix, mm: U.map.modelMatrix, or: U.map.isOrthographic, mw: U.map.viewMatrix, mp: U.map.projectionMatrix, cp: U.map.cameraPosition, std: !!material.isMeshStandardMaterial, map: material.map, nmap: material.normalMap, mode: object.isPoints ? gl.POINTS : TRI, type: ix ? (ix.array instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT) : 0, size: ix ? ix.array.BYTES_PER_ELEMENT : 0, env: scene.environment, fog: scene.fog }; if (group !== null) object.aqParts[group.materialIndex] = r; else object.aqDraw = r;
+  };
+  const fits = (r, scene, geometry, material, object) => {
+    if (r.epoch !== epoch || r.mask !== mask || r.scene !== scene || r.geometry !== geometry || r.material !== material || r.version !== material.version || r.im !== object.instanceMatrix || r.ic !== object.instanceColor || r.env !== scene.environment || r.fog !== scene.fog || r.ix !== geometry.index || (r.ix && r.iv !== r.ix.version) || r.pr.currentProgram !== r.prog || (r.std ? r.map !== material.map || r.nmap !== material.normalMap : material.uniformsNeedUpdate)) return false;
+    const a = geometry.attributes, { names, attrs } = r; for (let i = 0; i < names.length; i++) if (a[names[i]] !== attrs[i]) return false; const m = r.mixed; if (m !== null) for (let i = 0; i < m.length; i += 2) if (m[i].data !== m[i + 1]) return false; return true;
+  };
+  const quick = (r, camera, scene, geometry, material, object, group) => {
+    const { u, list, ix } = r; short = true; if (state.useProgram(r.prog.program)) lastP = null;
+    if (lastP !== r.prog || lastM !== material || lastC !== camera) {
+      if (r.std) { u.diffuse.value.copy(material.color); u.opacity.value = material.opacity; u.roughness.value = material.roughness; u.metalness.value = material.metalness; u.emissive.value.copy(material.emissive).multiplyScalar(material.emissiveIntensity); if (material.envMap === null && scene.environment !== null) u.envMapIntensity.value = scene.environmentIntensity; }
+      for (let i = 0; i < list.length; i++) { const q = list[i]; q.setValue(gl, u[q.id].value, relay); } if (r.or) r.or.setValue(gl, camera.isOrthographicCamera === true); if (r.mw) r.mw.setValue(gl, camera.matrixWorldInverse); if (r.mp) r.mp.setValue(gl, camera.projectionMatrix); if (r.cp) r.cp.setValue(gl, v.setFromMatrixPosition(camera.matrixWorld)); lastP = r.prog; lastM = material; lastC = camera;
+    }
+    if (r.mv) r.mv.setValue(gl, object.modelViewMatrix); if (r.mn) r.mn.setValue(gl, object.normalMatrix); if (r.mm) r.mm.setValue(gl, object.matrixWorld);
+    state.setMaterial(material, r.mode === TRI && object.matrixWorld.determinant() < 0); hold(r.vao);
+    const d = geometry.drawRange; let from = Math.max(d.start, 0), n = Math.min(d.start + d.count, ix ? ix.count : geometry.attributes.position.count); if (group !== null) { from = Math.max(from, group.start); n = Math.min(n, group.start + group.count); } n -= from; if (n < 0 || n === Infinity) return;
+    if (object.isInstancedMesh || geometry.isInstancedBufferGeometry) { const k = object.isInstancedMesh ? object.count : Math.min(geometry.instanceCount, geometry._maxInstanceCount ?? Infinity); if (k === 0) return; if (ix) gl.drawElementsInstanced(r.mode, n, r.type, from * r.size, k); else gl.drawArraysInstanced(r.mode, from, n, k); info.update(n, r.mode, k); } else { if (ix) gl.drawElements(r.mode, n, r.type, from * r.size); else gl.drawArrays(r.mode, from, n); info.update(n, r.mode, 1); }
+  };
 
   const render = renderer.render, direct = renderer.renderBufferDirect;
-  renderer.render = function (scene, camera) { stale = true; if (hooks.length > 20) settle(); render.call(renderer, scene, camera); stale = true; };
-  renderer.renderBufferDirect = function (camera, scene, geometry, material, object, group) { if (stale) fill(scene, camera); direct.call(renderer, camera, scene, geometry, material, object, group); };
+  renderer.render = function (scene, camera) { stale = true; if (hooks.length > 20) settle(); lastM = lastP = null; render.call(renderer, scene, camera); giveBack(true); stale = true; };
+  renderer.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
+    if (stale) fill(scene, camera); const r = group === null ? object.aqDraw : object.aqParts?.[group.materialIndex]; if (r && scene && fits(r, scene, geometry, material, object)) { quick(r, camera, scene, geometry, material, object, group); return; }
+    giveBack(); direct.call(renderer, camera, scene, geometry, material, object, group); if (scene && hooks.length > 20) learn(scene, geometry, material, object, group);
+  };
 }
 
 export function createScene(canvas, opts = {}) {
   const high = opts.quality !== 'low', calm = !!opts.reducedMotion, seed = opts.seed || 7;
   patchChunks();
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, depth: false, powerPreference: 'high-performance', alpha: false });
-  leanCommands(renderer);
+  lazyMatrices(); leanCommands(renderer);
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;  // aqGrade writes display values itself
   renderer.toneMapping = THREE.NoToneMapping; renderer.info.autoReset = false; renderer.sortObjects = true;
   // Plants and gravel have cut-out points, and such a thing makes the chip finish the colour of whatever lies under it. So they go first, and wood, stones and
