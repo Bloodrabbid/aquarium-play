@@ -1625,11 +1625,13 @@ function buildWater(ctx, shared) {
   const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pp, 3)); pg.setAttribute('aP', new THREE.BufferAttribute(pa, 4));
   out.particles = new THREE.Points(pg, aqShader({
     transparent: true, depthWrite: false, uniforms: { tDot: { value: shared.dot }, uPx: shared.uPx },
-    vs: `attribute vec4 aP; varying float vA; uniform float uPx; void main(){ float t = uAq[1].y, dust = uAq[3].w * 26. + uAq[13].z * .05; float on = step(aP.x, .13 + dust);
+    // a speck is one place, so its light is found once and not for each of its points
+    vs: '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + `attribute vec4 aP; varying float vA; varying vec3 vC; uniform float uPx; void main(){ float t = uAq[1].y, dust = uAq[3].w * 26. + uAq[13].z * .05; float on = step(aP.x, .13 + dust);
       vec3 q = position; q.x = fract(q.x + t * (aP.y - .5) * .012 + sin(t * .3 + aP.z * 6.) * .012); q.y = fract(q.y - t * (.0025 + aP.w * .008) + sin(t * .21 + aP.w * 6.) * .01); q.z = fract(q.z + t * (aP.z - .5) * .01);
       vec3 w = vec3((q.x * 2. - 1.) * (uAq[0].x - .3), q.y * (uAq[0].z - .3) + .15, (q.z * 2. - 1.) * (uAq[0].y - .3)); vec2 d = w.xz - uAq[16].xy; float r2 = dot(d, d); w.xz += d / (r2 + 6.) * 5. * uAq[16].z;
-      vW = w; vUv = vec2(0.); vec4 m = viewMatrix * vec4(w, 1.); float s = (.045 + .10 * aP.y * aP.y) * (1. + dust * .4); gl_PointSize = max(s * uPx / -m.z, 1.1) * on; vA = on * min(1., s * uPx / -m.z / 1.1) * (.35 + .5 * aP.w) * smoothstep(0., .05, q.y) * step(.5, uAq[0].z); gl_Position = projectionMatrix * m; if (on < .5) gl_Position = vec4(0., 0., 9., 1.); }`,
-    fs: `uniform sampler2D tDot; varying float vA; void main(){ float a = texture2D(tDot, gl_PointCoord).a * vA; vec3 L = uAq[10].rgb * uAq[1].x * aqLampAt(vW) * aqGrid(vW).r * 1.25 + uAq[9].rgb * .8 + uAq[4].rgb + aqSunBeam(vW) * 1.5; vec3 c = mix(vec3(.62, .70, .62), vec3(.42, .34, .24), clamp(uAq[3].w * 12., 0., 1.)) * L; gl_FragColor = vec4(aqWaterK(c, vW, 1.), a); ${OUT} }`,
+      vW = w; vUv = vec2(0.); vec4 m = viewMatrix * vec4(w, 1.); float s = (.045 + .10 * aP.y * aP.y) * (1. + dust * .4); gl_PointSize = max(s * uPx / -m.z, 1.1) * on; vA = on * min(1., s * uPx / -m.z / 1.1) * (.35 + .5 * aP.w) * smoothstep(0., .05, q.y) * step(.5, uAq[0].z); gl_Position = projectionMatrix * m; vC = vec3(0.); if (on < .5) { gl_Position = vec4(0., 0., 9., 1.); return; }
+      vec3 L = uAq[10].rgb * uAq[1].x * aqLampAt(vW) * aqGrid(vW).r * 1.25 + uAq[9].rgb * .8 + uAq[4].rgb + aqSunBeam(vW) * 1.5; vC = aqWaterK(mix(vec3(.62, .70, .62), vec3(.42, .34, .24), clamp(uAq[3].w * 12., 0., 1.)) * L, vW, 1.); }`,
+    fs: `uniform sampler2D tDot; varying float vA; varying vec3 vC; void main(){ gl_FragColor = vec4(vC, texture2D(tDot, gl_PointCoord).a * vA); ${OUT} }`,
   })); out.particles.frustumCulled = false; out.particles.renderOrder = 5; grp.add(out.particles);
 
   // --- bubbles: a column over the filter, foam where it breaks, pearls on leaves when plants are happy
