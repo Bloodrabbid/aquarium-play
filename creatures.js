@@ -351,14 +351,15 @@ function buildTinyShrimp() {
   return b.build();
 }
 
-function buildShrimpGeometry(lod) {
+// lite: the fine model with half of the triangles, for a shrimp of 170 to 380 points: there the full one has more triangles than points
+function buildShrimpGeometry(lod, lite = false) {
   if (lod === 3) return buildTinyShrimp();
   const b = new Builder();
-  const pick = (a, c, d) => (lod === 0 ? a : lod === 1 ? c : d);
+  const pick = (a, c, d, l = a) => (lod === 0 ? (lite ? l : a) : lod === 1 ? c : d);
 
   /* flesh: a smooth inner body, seen through the shell and in the gaps between plates */
   {
-    const rows = pick(26, 9, 0), cols = pick(16, 8, 0);
+    const rows = pick(26, 9, 0, 15), cols = pick(16, 8, 0, 10);
     const segOf = (x) => { // fractional segment so the core bends softly
       let s = 0;
       for (let j = 1; j <= 7; j++) s += smooth(JOINT_X[j] + 0.02, JOINT_X[j] - 0.02, x);
@@ -381,7 +382,7 @@ function buildShrimpGeometry(lod) {
     const hx = [0.066, 0.002, -0.082, -0.160, -0.226], hy = [0.118, 0.112, 0.112, 0.120, 0.132], len = [0.056, 0.066, 0.066, 0.058, 0.044];
     for (let s = 0; s < 5; s++) for (const side of [-1, 1]) for (let ramus = 0; ramus < pick(2, 1, 0); ramus++) {
       const L = len[s] * (ramus ? 0.86 : 1), W = pick(0.0125, 0.016, 0) * (ramus ? 0.85 : 1), tilt = ramus ? 0.25 : 0.75;
-      const rows = pick(6, 3, 0), cols = pick(3, 2, 0);
+      const rows = pick(6, 3, 0, 5), cols = pick(3, 2, 0);
       b.grid(rows, cols, (r, c) => {
         const t = r / (rows - 1), q = c / (cols - 1) * 2 - 1;
         const w = W * (t < 0.22 ? lerp(0.32, 0.42, t / 0.22) : Math.sqrt(Math.max(0.02, 1 - Math.pow((t - 0.58) / 0.45, 2))));
@@ -416,7 +417,7 @@ function buildShrimpGeometry(lod) {
   const CLAW = [[0, 0.0066], [0.10, 0.0074], [0.28, 0.0068], [0.42, 0.0052], [0.45, 0.0043], [0.52, 0.0052], [0.64, 0.0076], [0.70, 0.0074], [0.72, 0.0046], [0.77, 0.0068], [0.83, 0.0080], [0.875, 0.0074]];
   const FING = [[0.865, 0.0036], [0.90, 0.0040], [0.94, 0.0038], [0.975, 0.0032], [1.0, 0.0014]];
   const JAW = [[0, 0.0055], [0.15, 0.0064], [0.36, 0.0052], [0.42, 0.0046], [0.55, 0.0048], [0.70, 0.0040], [0.85, 0.0032], [1.0, 0.0008]];
-  const tube = pick(7, 0, 0);
+  const tube = pick(7, 0, 0, 5), tip = lite ? 4 : 6;
   for (const side of [-1, 1]) {
     for (let k = 3; k <= 5; k++) limb(k, side, lod === 0 ? WALK : lod === 1 ? few(WALK, 2) : [[0, 0.0085], [0.47, 0.0062], [0.92, 0.0036], [1, 0.001]], tube);
     if (lod < 2) {
@@ -425,8 +426,8 @@ function buildShrimpGeometry(lod) {
         const fat = k === 1 ? 1 : 0.82;
         if (lod === 0) {
           limb(k, side, thin(CLAW, fat), tube, 0, 0, 1.15);
-          limb(k, side, thin(FING, fat), 6, 0.0043 * fat, 0, 0.75);  // the two fingers of the scoop
-          limb(k, side, thin(FING, fat), 6, -0.0043 * fat, 0, 0.75);
+          limb(k, side, thin(FING, fat), tip, 0.0043 * fat, 0, 0.75);  // the two fingers of the scoop
+          limb(k, side, thin(FING, fat), tip, -0.0043 * fat, 0, 0.75);
           for (let h = 0; h < 14; h++) { // brush of hairs on the finger tips
             const f = h % 2 ? 1 : -1, sp = (h / 13 - 0.5), t0 = 0.955 + 0.03 * ((h * 7) % 5) / 5, a = b.count;
             const x0 = f * 0.0043 * fat + sp * 0.006, y0 = ((h * 5) % 7 / 7 - 0.5) * 0.006;
@@ -448,11 +449,11 @@ function buildShrimpGeometry(lod) {
         return [lerp(x0, x1, t), lerp(y0, y1, t) + rad * Math.cos(an), side * (lerp(z0, z1, t) + rad * Math.sin(an)), t, c / cols * 2 - 1, 8, 0, tint, 0.7];
       }, { flip: side > 0 });
     };
-    peg(0.335, 0.188, 0.014, 0.432, 0.190, 0.018, 0.0092, 0.0050, pick(17, 3, 0), pick(9, 4, 0), 0.0);   // antennule base
-    peg(0.335, 0.160, 0.027, 0.398, 0.158, 0.037, 0.0112, 0.0060, pick(13, 3, 0), pick(9, 4, 0), 0.0);    // antenna base
-    b.ellipsoid(0.312, 0.140, 0, 0.042, 0.028, 0.028, pick(10, 5, 0), pick(12, 6, 0), [8, 0, 0.3, 0.9]);   // mouth
+    peg(0.335, 0.188, 0.014, 0.432, 0.190, 0.018, 0.0092, 0.0050, pick(17, 3, 0, 11), pick(9, 4, 0, 6), 0.0);   // antennule base
+    peg(0.335, 0.160, 0.027, 0.398, 0.158, 0.037, 0.0112, 0.0060, pick(13, 3, 0, 9), pick(9, 4, 0, 6), 0.0);    // antenna base
+    b.ellipsoid(0.312, 0.140, 0, 0.042, 0.028, 0.028, pick(10, 5, 0, 7), pick(12, 6, 0, 9), [8, 0, 0.3, 0.9]);   // mouth
     for (const side of [-1, 1]) { // antennal scale: a thin rounded blade beside each antenna
-      const rows = pick(12, 4, 0), cols = pick(5, 2, 0);
+      const rows = pick(12, 4, 0, 8), cols = pick(5, 2, 0, 3);
       b.grid(rows, cols, (r, c) => {
         const t = r / (rows - 1), q = c / (cols - 1) * 2 - 1;
         const w = 0.0195 * Math.pow(Math.sin(Math.PI * clamp(0.13 + 0.80 * t, 0, 1)), 0.60);
@@ -463,7 +464,7 @@ function buildShrimpGeometry(lod) {
 
   /* carapace */
   {
-    const rows = pick(24, 8, 6), cols = pick(27, 11, 9);
+    const rows = pick(24, 8, 6, 17), cols = pick(27, 11, 9, 21);
     b.grid(rows, cols, (r, c) => {
       const last = r === 0; // row 0 is the turned-in back rim
       const f = Math.max(0, r - 1) / (rows - 2);
@@ -502,7 +503,7 @@ function buildShrimpGeometry(lod) {
 
   /* abdominal plates */
   for (const [seg, x0, x1, yb, lf, lb, layer, round] of PLATES) {
-    const rows = pick(seg === 6 ? 10 : 8, 4, 3), cols = pick(21, 9, 7), v90 = 0.58;
+    const rows = pick(seg === 6 ? 10 : 8, 4, 3, seg === 6 ? 8 : 6), cols = pick(21, 9, 7, 17), v90 = 0.58;
     b.grid(rows + 1, cols, (r, c) => {
       const lip = r === rows, u = Math.min(1, r / (rows - 1));
       const v = c / (cols - 1) * 2 - 1, av = Math.abs(v), sg = v < 0 ? -1 : 1;
@@ -529,7 +530,7 @@ function buildShrimpGeometry(lod) {
 
   /* tail fan: telson in the middle, two blades on each side */
   {
-    const rows = pick(10, 4, 3), cols = pick(5, 3, 2);
+    const rows = pick(10, 4, 3, 7), cols = pick(5, 3, 2);
     const blade = (len, wid, x0, y0, z0, yaw, order) => b.grid(rows, cols, (r, c) => {
       const t = r / (rows - 1), q = c / (cols - 1) * 2 - 1;
       const w = yaw === 0 ? wid * (1 - 0.62 * Math.pow(t, 1.1)) * (t > 0.95 ? 0.6 : 1) : wid * Math.pow(Math.sin(Math.PI * clamp(0.10 + 0.835 * t, 0, 1)), 0.6);
@@ -545,8 +546,8 @@ function buildShrimpGeometry(lod) {
 
   /* eyes on short stalks */
   for (const side of [-1, 1]) {
-    if (lod < 2) b.ellipsoid(EYE[0] - 0.012, EYE[1] - 0.004, side * (EYE[2] - 0.014), 0.012, 0.0115, 0.016, pick(8, 4, 0), pick(10, 5, 0), [8, 0, 0.0, 0.7]);
-    b.ellipsoid(EYE[0], EYE[1], side * EYE[2], 0.0178, 0.0182, 0.0178, pick(10, 5, 4), pick(14, 7, 6), [6, side, 0, 0]);
+    if (lod < 2) b.ellipsoid(EYE[0] - 0.012, EYE[1] - 0.004, side * (EYE[2] - 0.014), 0.012, 0.0115, 0.016, pick(8, 4, 0, 5), pick(10, 5, 0, 7), [8, 0, 0.0, 0.7]);
+    b.ellipsoid(EYE[0], EYE[1], side * EYE[2], 0.0178, 0.0182, 0.0178, pick(10, 5, 4, 8), pick(14, 7, 6, 11), [6, side, 0, 0]);
   }
 
   /* antennae: camera-facing ribbons along a curve in the shader */
@@ -1046,9 +1047,9 @@ class ShrimpDrawer {
     this.shared = shared;
     this.names = ['iA', 'iB', 'iC', 'iD'];
     this.materials = [0, 1, 2, 3].map((l) => shrimpMaterial(l, shared));
-    this.lods = [0, 1, 2, 3].map((l) => new InstanceBatch(parent, buildShrimpGeometry(l), this.materials[l], this.names, [8, 32, 64, 64][l], 2));
+    this.lods = [0, 1, 2, 3, 0].map((l, i) => new InstanceBatch(parent, buildShrimpGeometry(l, i === 4), this.materials[l], this.names, [8, 32, 64, 64, 8][i], 2));
     this.eggs = [0, 1].map((l) => new InstanceBatch(parent, buildEggGeometry(l === 0), this.materials[l], this.names, [4, 16][l], 1));
-    for (const b of [this.lods[0], this.lods[3], this.eggs[0]]) b.mesh.userData.noMirror = true; // macro and tiny models are not worth a reflection
+    for (const b of [this.lods[0], this.lods[3], this.lods[4], this.eggs[0]]) b.mesh.userData.noMirror = true; // macro and tiny models are not worth a reflection
     this.maxNear = quality === 'low' ? 2 : 5; this.maxMid = quality === 'low' ? 8 : 16; this.maxLow = quality === 'low' ? 30 : 46;
     this.nearPx = quality === 'low' ? 260 : 170; this.farPx = quality === 'low' ? 70 : 54;
     this.list = []; this.v = new THREE.Vector3(); this.frustum = new THREE.Frustum(); this.pm = new THREE.Matrix4(); this.sphere = new THREE.Sphere();
@@ -1073,13 +1074,13 @@ class ShrimpDrawer {
     let near = 0, mid = 0, low = 0; for (const it of list) if (it.close) near++;
     for (let i = list.length - 1; i >= 0; i--) {
       const it = list[i];
-      it._lod = it.close ? 0 : it._size > this.nearPx && near < this.maxNear ? (near++, 0) : it._size > this.farPx && mid < this.maxMid ? (mid++, 1) : it._size > 24 && it.len > 0.85 && (low < this.maxLow || it._size > 90) ? (low++, 2) : 3;
+      it._lod = it.close ? 0 : it._size > this.nearPx && near < this.maxNear ? (near++, it._size > 380 ? 0 : 4) : it._size > this.farPx && mid < this.maxMid ? (mid++, 1) : it._size > 24 && it.len > 0.85 && (low < this.maxLow || it._size > 90) ? (low++, 2) : 3;
     }
     for (const b of this.lods) b.begin(list.length);
     for (const b of this.eggs) b.begin(list.length);
     for (const it of list) {
       this.write(this.lods[it._lod], it);
-      if (it.berried > 0 && !it.ghost && it._lod < 2) this.write(this.eggs[it._lod], it);
+      if (it.berried > 0 && !it.ghost && it._lod !== 2 && it._lod !== 3) this.write(this.eggs[it._lod % 4], it);
     }
     for (const b of this.lods) b.end();
     for (const b of this.eggs) b.end();
