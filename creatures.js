@@ -278,6 +278,8 @@ function creatureMaterial({ name, uniforms, vertPars = '', vert, fragPars = '', 
         outgoingLight += cEmit;
       }
       #include <opaque_fragment>`);
+    // the shader is finished half-way, see patch() in scene.js: what follows would only make the driver carry numbers that nobody reads
+    if (sh.fog) { const f = sh.fragmentShader, a = f.indexOf(defines.AQ_VL > 2 ? '#include <roughnessmap_fragment>' : '#include <lights_fragment_begin>'); if (a > 0) sh.fragmentShader = f.slice(0, a) + '}\n'; }
   };
   m.customProgramCacheKey = () => name + JSON.stringify(defines);
   return m;
