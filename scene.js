@@ -14,7 +14,7 @@
 import * as THREE from 'three';
 import { createCreatures } from './creatures.js';
 import { createTrayView } from './tray.js';
-import { terrain, buildLand } from './land.js';
+import { terrain, buildLand, DEW } from './land.js';
 import { createLandLife } from './landlife.js';
 import { buildDecor, ITEMS, inside, sizeK } from './decor.js';
 import { createCritters } from './critters.js';
@@ -1522,8 +1522,8 @@ function buildGlass(ctx, shared) {
   const F = { p: [], uv: [], i: [] }; quad([-hL, 0, hW + 0.02], [hL, 0, hW + 0.02], [hL, H, hW + 0.02], [-hL, H, hW + 0.02], F);
   out.front = new THREE.Mesh(quadGeo(F), aqShader({
     transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
-    uniforms: { tScr: { value: shared.scrTex } }, vs: VS_PLAIN,
-    fs: /* glsl */`uniform sampler2D tScr; void main(){      // most of the pane is just clean glass: each part is worked out only where it shows
+    uniforms: { tScr: { value: shared.scrTex }, ...(ctx.land ? { uL: { value: new THREE.Vector4() } } : {}) }, vs: VS_PLAIN,
+    fs: /* glsl */`uniform sampler2D tScr; ${ctx.land ? DEW : ''}void main(){      // most of the pane is just clean glass: each part is worked out only where it shows
       vec3 p = vW, col = vec3(0.); float H = uAq[0].w, lv = uAq[0].z, dy = p.y - lv, a = 0., n = texture2D(tAqN, p.xy * vec2(.018, .011) + .2).r; vec3 L = uAq[10].rgb * uAq[1].x * aqLampAt(p);
       if (uAq[8].w > .004) { float e = min(uAq[0].x - abs(p.x), min(p.y, H - p.y)), scr = texture2D(tScr, vUv).r, al = aqAlgae(p.xy + 17., e) * aqWet(p) * (1. - scr) * smoothstep(.35, .9, p.y) * smoothstep(.36, .52, uAq[0].x - abs(p.x)); a = clamp(al * .72, 0., .80); col = mix(vec3(.105, .120, .026), vec3(.060, .058, .020), texture2D(tAqN, p.xy * .035 + .7).r) * (L * .55 + uAq[9].rgb * 1.4 + uAq[17].rgb * .10) * a; }
       // water line: bright meniscus with a dark line under it, dull when a protein film sits there
@@ -1535,7 +1535,9 @@ function buildGlass(ctx, shared) {
       if (q.x < 2.2 && q.y < 3.) { float win = (1. - smoothstep(-1.6, 2.2, q.x)) * (1. - smoothstep(-2.5, 3., q.y)); win *= 1. - .55 * (1. - smoothstep(.2, 1., abs(w.x - c0.x + .3))); win *= 1. - .5 * (1. - smoothstep(.2, 1., abs(w.y - c0.y - 3.)));
         col += uAq[17].rgb * win * .105 * (.8 + .4 * textureGrad(tAqN, p.xy * .02, px * .02, py * .02).r); }
       col += uAq[17].rgb * .010 + uAq[14].rgb * uAq[14].w * .02; col += (uAq[17].rgb * .02 + L * .004) * smoothstep(.62, .85, n);
-      gl_FragColor = vec4(AQ_SCREEN ? aqCurve(max(col, 0.) * aqExpo(gl_FragCoord.xy)) : col, a); }`,
+      if (AQ_SCREEN) col = aqCurve(max(col, 0.) * aqExpo(gl_FragCoord.xy));${ctx.land ? `
+      vec4 dw = aqDew(p.xy - rv.xy * (.10 / rv.z), px, py); if (dw.a > 0.) { col += (1. - a) * dw.a * (AQ_SCREEN ? aqGrade(dw.rgb, gl_FragCoord.xy) : dw.rgb); a = 1. - (1. - a) * (1. - dw.a); }      // drops on the inside, under the shine of the pane` : ''}
+      gl_FragColor = vec4(col, a); }`,
   })); out.front.renderOrder = 20; out.front.userData = { type: 'glass' }; grp.add(out.front);
   return out;
 }
@@ -1564,10 +1566,10 @@ function buildLidLamp(ctx, shared) {
   const D = { p: [], uv: [], i: [] }, dx = bl / 2 - 0.6; quad([-dx, by - 0.44, -2.1], [dx, by - 0.44, -2.1], [dx, by - 0.44, 2.1], [-dx, by - 0.44, 2.1], D);
   const diff = new THREE.Mesh(quadGeo(D), aqShader({ vs: VS_PLAIN, side: THREE.DoubleSide, fs: `void main(){ vec2 g = vec2(vUv.x * ${Math.round(bl / 1.5)}., vUv.y * 3.); vec2 q = fract(g) - .5; float d = exp(-dot(q, q) * 14.); float w = mod(floor(g.x) + floor(g.y), 3.); vec3 c = mix(vec3(1.05, 1., .93), vec3(1., .97, .85), step(w, .5)); gl_FragColor = vec4(uAq[10].rgb * uAq[1].x * c * (3.5 + 9. * d) + uAq[17].rgb * .1 + .01, 1.); ${OUT} }` })); lamp.add(diff);
   // glow: light scattered by the air and the lens
-  const G = { p: [], uv: [], i: [] }, gw = L * 0.95, gh = H * 0.85; quad([-gw, by - gh, 3.2], [gw, by - gh, 3.2], [gw, by + gh, 3.2], [-gw, by + gh, 3.2], G);
-  const glow = new THREE.Mesh(quadGeo(G), aqShader({
+  const gw = L * 0.95, gh = H * 0.85;
+  const glow = new THREE.Mesh(new THREE.CircleGeometry(1, 24).scale(gw * 0.99, gh * 0.99, 1).translate(0, by, 3.2), aqShader({      // round: the corners of a sheet would be empty
     transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, vs: VS_PLAIN,
-    fs: `void main(){ vec2 q = vUv * 2. - 1.; float x = max(abs(q.x) - .42, 0.) * 1.7, y = q.y * 1.0; float r = length(vec2(x, y)); float g = exp(-r * 4.2) * .20 + exp(-r * 15.) * .38; g *= (1. - smoothstep(.45, .98, length(q))) * mix(1., .6, smoothstep(-.03, .10, q.y));
+    fs: `void main(){ vec2 q = (vUv * 2. - 1.) * .99; float x = max(abs(q.x) - .42, 0.) * 1.7, y = q.y * 1.0; float r = length(vec2(x, y)); float g = exp(-r * 4.2) * .20 + exp(-r * 15.) * .38; g *= (1. - smoothstep(.45, .98, length(q))) * mix(1., .6, smoothstep(-.03, .10, q.y));
       vec3 c = uAq[10].rgb * uAq[1].x * g; gl_FragColor = vec4(c * .55, 1.); }`,
   })); glow.renderOrder = 30; lamp.add(glow);
   return { grp, lid, lamp, y: by };
@@ -2151,8 +2153,7 @@ function printerParts(G, cx, cz, y) {                       // open-frame deskto
 // Directions of a golden-angle spiral, ready numbers instead of a sine and a cosine for every look-up. Loops over it go outwards and stop where the
 // remaining rings can add nothing: the result is the same to the last bit, and sharp places cost a few look-ups instead of fifty.
 const SPIRAL = `const vec2 SPI[56] = vec2[56](${Array.from({ length: 56 }, (_, i) => `vec2(${Math.cos(i * 2.39996).toFixed(6)}, ${Math.sin(i * 2.39996).toFixed(6)})`).join(', ')});\n`;
-// the same spiral with the radii of the two gathers of the macro lens
-const DISC = `const vec4 DSC[56] = vec4[56](${Array.from({ length: 56 }, (_, i) => `vec4(${Math.cos(i * 2.39996).toFixed(6)}, ${Math.sin(i * 2.39996).toFixed(6)}, ${Math.sqrt(Math.max(i - 0.5, 0) / 55).toFixed(6)}, ${(Math.sqrt(i / 48) * 0.95).toFixed(6)})`).join(', ')});\n`;
+const DISC = `const vec3 DSC[56] = vec3[56](${Array.from({ length: 56 }, (_, i) => `vec3(${Math.cos(i * 2.39996).toFixed(6)}, ${Math.sin(i * 2.39996).toFixed(6)}, ${Math.sqrt(i / 55).toFixed(6)})`).join(', ')});\n`;      // the same spiral with its radii
 const COC = /* glsl */`uniform sampler2D tC, tD; uniform vec4 uR, uN;
   float dist(vec2 u){ float z = texture2D(tD, u).r; return uN.x * uN.y / (uN.y - z * (uN.y - uN.x)); }
   float cocAt(float d){ return clamp(max(abs(d - uR.z) - uN.z, 0.) / d * uR.w * 4.2, uN.w, uR.w); }
@@ -2228,10 +2229,13 @@ class MacroLens {
     // low: everything blurred. Things in front of the focus spill over what is sharp behind them. near: their own blur and how much of the disc they
     // cover; back: what is seen around them, for the inside of the edge
     this.gather = pass({ ...this.u, tP: { value: this.pre.texture }, tPd: { value: this.pre.textures[1] } }, `layout(location = 0) out highp vec4 oLow; layout(location = 1) out highp vec4 oNear; layout(location = 2) out highp vec4 oBack; uniform sampler2D tP; uniform highp sampler2D tPd; ${DISC}uniform vec4 uR, uN; void main(){
-      { vec4 o = texture2D(tP, vUv); vec3 s = o.rgb; float w = 1.; for (int i = 1; i < 56; i++) { vec4 e = DSC[i]; float r = e.z * uR.w; if (r - 1.5 >= o.a + 2.) break; vec4 q = textureLod(tP, vUv + e.xy * r * uR.xy, 0.); float k = smoothstep(r - 1.5, r + 1.5, min(q.a, o.a + 2.)); s += q.rgb * k; w += k; } oLow = vec4(s / w, 1.); }
-      vec3 s = vec3(0.), s2 = vec3(0.); float w = 0., cw = 0., w2 = 0.; for (int i = 0; i < 49; i++) { vec4 e = DSC[i]; float r = e.w * uR.w; vec2 u = vUv + e.xy * r * uR.xy; vec3 h = textureLod(tPd, u, 0.).rgb; float c = h.y, n = h.z; vec4 q = textureLod(tP, u, 0.);
-      float k2 = (1. - n) * (1. - .7 * r / max(uR.w, .01)) + 1e-4 * n; s2 += q.rgb * k2; w2 += k2; float k = h.x * smoothstep(r - 1.2, r + 1.2, c); s += q.rgb * k; w += k; cw += c * k; }
-      oBack = vec4(s2 / w2, 1.); float c = cw / max(w, 1e-4), n = max(1., 49. * pow(min(c / max(uR.w * .95, .01), 1.), 2.)); oNear = vec4(s / max(w, 1e-4), clamp(w / n, 0., 1.)); }`); this.gather.glslVersion = THREE.GLSL3;
+      // one spiral serves both: what lies behind the focus or spreads over it (b), and what stands in front with a soft edge (s, s2)
+      vec4 o = texture2D(tP, vUv); vec3 b = o.rgb, s = vec3(0.), s2 = b * (1. - textureLod(tPd, vUv, 0.).b + 1e-4); float v = 1., w = 0., cw = 0., w2 = 1. - textureLod(tPd, vUv, 0.).b + 1e-4, lim = o.a + 2.;
+      { vec3 h = textureLod(tPd, vUv, 0.).rgb; float k = h.x * smoothstep(-1.2, 1.2, h.y); s = b * k; w = k; cw = h.y * k; }
+      for (int i = 1; i < 56; i++) { vec3 e = DSC[i]; float r = e.z * uR.w; vec2 u = vUv + e.xy * r * uR.xy; vec3 h = textureLod(tPd, u, 0.).rgb; vec4 q = textureLod(tP, u, 0.);
+        float k = smoothstep(r - 1.5, r + 1.5, min(q.a, lim)); b += q.rgb * k; v += k; k = (1. - h.z) * (1. - .7 * e.z) + 1e-4 * h.z; s2 += q.rgb * k; w2 += k; k = h.x * smoothstep(r - 1.2, r + 1.2, h.y); s += q.rgb * k; w += k; cw += h.y * k; }
+      oLow = vec4(b / v, 1.);
+      oBack = vec4(s2 / w2, 1.); float c = cw / max(w, 1e-4), n = max(1., 56. * pow(min(c / max(uR.w, .01), 1.), 2.)); oNear = vec4(s / max(w, 1e-4), clamp(w / n, 0., 1.)); }`); this.gather.glslVersion = THREE.GLSL3;
     this.mat = aqShader({ depthTest: false, depthWrite: false, uniforms: { ...this.u, tB: { value: this.low.texture }, tNr: { value: this.nearT }, tBk: { value: this.backT } }, vs: 'void main(){ vUv = uv; vW = vec3(0.); gl_Position = vec4(position.xy, 0., 1.); }',
       fs: `uniform sampler2D tB, tNr, tBk; ${COC} void main(){ float d = dist(vUv), c = cocAt(d), nr = step(d, uR.z - uN.z), t = smoothstep(.22, 1.4, c); vec3 s = min(texture2D(tC, vUv).rgb, 12.), b = vec3(0.);
         vec4 f = textureLod(tNr, vUv, 0.); vec3 fs = f.rgb * f.a * 2.; float wa = f.a * 2.; for (int i = 0; i < 8; i++) { float a = float(i) * .7854 + .4; vec4 q = textureLod(tNr, vUv + vec2(cos(a), sin(a)) * (1.2 + 1.1 * float(i & 1)) * uR.xy, 0.); fs += q.rgb * q.a; wa += q.a; }
@@ -2595,7 +2599,7 @@ export function createScene(canvas, opts = {}) {
   renderer.toneMapping = THREE.NoToneMapping; renderer.info.autoReset = false; renderer.sortObjects = true;
   // Plants and gravel have cut-out points, and such a thing makes the chip finish the colour of whatever lies under it. So they go first, and wood, stones and
   // equipment after them: what is hidden is then thrown away before it costs anything (under the gravel lies a mat of the size of the tank)
-  const late = (q) => globalThis.AQ_ORDER === 2 ? q.renderOrder : globalThis.AQ_ORDER === 1 ? (q.material.userData.solid ? -10 : q.renderOrder) : q.renderOrder || (q.material.userData.solid ? 140 : 0); renderer.setOpaqueSort((a, b) => a.groupOrder - b.groupOrder || late(a) - late(b) || a.material.id - b.material.id || a.z - b.z || a.id - b.id);
+  const late = (q) => q.renderOrder || (q.material.userData.solid ? 140 : 0); renderer.setOpaqueSort((a, b) => a.groupOrder - b.groupOrder || late(a) - late(b) || a.material.id - b.material.id || a.z - b.z || a.id - b.id);
   const scene = new THREE.Scene(), roomScene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(34, 1, 2, 900);
   scene.fog = new THREE.Fog(0x000000, 1, 2);               // only switches on the shared water code
   roomScene.background = new THREE.Color(0x050406);
@@ -2645,7 +2649,7 @@ export function createScene(canvas, opts = {}) {
       const st = buildStones(ctx, S.hard.stone), lo = buildStones(ctx, S.hard.stone, true).mesh; T.stones = add(st.mesh, false); lo.layers.set(1); lo.raycast = () => {}; tankG.add(lo); T.stonesLow = lo; ctx.stones = st.stones; solids.static.push(...st.shapes.map(stoneSolid)); grid = new Float32Array(gx * gz).fill(-99);
       const P = st.mesh.geometry.attributes.position, N = st.mesh.geometry.attributes.normal; for (let i = 0; i < P.count; i++) { const gi = clamp(Math.round((P.getX(i) / hL * 0.5 + 0.5) * (gx - 1)), 0, gx - 1), gj = clamp(Math.round((P.getZ(i) / hW * 0.5 + 0.5) * (gz - 1)), 0, gz - 1), q = gj * gx + gi; grid[q] = Math.max(grid[q], P.getY(i)); if (i % 3 === 0 && P.getY(i) > soilAt(P.getX(i), P.getZ(i))) ctx.stonePts.push({ p: V3().fromBufferAttribute(P, i), n: V3().fromBufferAttribute(N, i) }); }
     }
-    if (S.land) { const l = T.land = buildLand(ctx, { patch, at, makeRng, vnoise3, fbm3, aqShader, OUT, VS_PLAIN, stoneShape, stoneMaterial, RIPPLE, GROW_FC, shared, high, uPx: shared.uPx, txs, UPN, PART_V, soilParts: () => (T.soil ? [T.soil, ...(T.soilX || [])] : []) }, { pl: S.land.pl }); tankG.add(l.grp); ctx.stones = [...l.stones, ...l.dry]; solids.static.push(...l.shapes.map(stoneSolid), ...l.dryShapes.map(stoneSolid)); grid = new Float32Array(gx * gz).fill(-99);
+    if (S.land) { const l = T.land = buildLand(ctx, { patch, at, makeRng, vnoise3, fbm3, aqShader, OUT, VS_PLAIN, stoneShape, stoneMaterial, RIPPLE, GROW_FC, shared, high, uPx: shared.uPx, txs, UPN, PART_V, soilParts: () => (T.soil ? [T.soil, ...(T.soilX || [])] : []) }, { pl: S.land.pl }); T.glass.front.material.uniforms.uL = l.U.uL; tankG.add(l.grp); ctx.stones = [...l.stones, ...l.dry]; solids.static.push(...l.shapes.map(stoneSolid), ...l.dryShapes.map(stoneSolid)); grid = new Float32Array(gx * gz).fill(-99);
       const P = l.geo.attributes.position, N = l.geo.attributes.normal; for (let i = 0; i < P.count; i++) { const gi = clamp(Math.round((P.getX(i) / hL * 0.5 + 0.5) * (gx - 1)), 0, gx - 1), gj = clamp(Math.round((P.getZ(i) / hW * 0.5 + 0.5) * (gz - 1)), 0, gz - 1), q = gj * gx + gi; if (P.getY(i) < 40) grid[q] = Math.max(grid[q], P.getY(i)); if (i % 3 === 0 && P.getY(i) > ctx.land.h(P.getX(i), P.getZ(i))) ctx.stonePts.push({ p: V3().fromBufferAttribute(P, i), n: V3().fromBufferAttribute(N, i) }); } }
     const deco = S.hard.items && S.hard.items.length ? buildDecor(ctx, S.hard.items, DECO) : null; ctx.decor = deco;   // things chosen by the player: see decor.js
     if (deco) { T.decor = add(deco.grp); for (const s of deco.solids) s.own = 1; solids.static.push(...deco.solids); const step = Math.max(1, Math.floor(deco.pts.length / 900)); for (let i = 0; i < deco.pts.length; i += step) ctx.stonePts.push(deco.pts[i]); }
