@@ -705,15 +705,18 @@ const SOILS = {
 
 // top view of a pile of grains: every pixel belongs to the highest grain above it
 
+const unitKey = (x, y, z) => `${Math.round(x * 4000)},${Math.round(y * 4000)},${Math.round(z * 4000)}`;
 function weld(g) {                                        // joins equal vertices so that normals are smooth
   const P = g.attributes.position, map = new Map(), pos = [], idx = [];
-  for (let i = 0; i < P.count; i++) { const k = `${Math.round(P.getX(i) * 4000)},${Math.round(P.getY(i) * 4000)},${Math.round(P.getZ(i) * 4000)}`; let j = map.get(k); if (j === undefined) { j = pos.length / 3; map.set(k, j); pos.push(P.getX(i), P.getY(i), P.getZ(i)); } idx.push(j); }
-  g.dispose(); return { pos, idx };
+  for (let i = 0; i < P.count; i++) { const k = unitKey(P.getX(i), P.getY(i), P.getZ(i)); let j = map.get(k); if (j === undefined) { j = pos.length / 3; map.set(k, j); pos.push(P.getX(i), P.getY(i), P.getZ(i)); } idx.push(j); }
+  g.dispose(); return { pos, idx, map };
 }
 
 // one stone: local shape around 0, returns positions and cavity
 function stoneShape(kind, seed, detail, sx, sy, sz) {
-  const r = makeRng(seed), { pos, idx } = weld(new THREE.IcosahedronGeometry(1, detail)), cav = [], v = V3(), o = seed * 1.37;
+  const r = makeRng(seed), { pos, idx, map } = weld(new THREE.IcosahedronGeometry(1, detail)), cav = [], v = V3(), o = seed * 1.37;
+  // the same stone for a view from afar: every second point, a quarter of the triangles
+  const low = []; if (detail % 2) { const g = new THREE.IcosahedronGeometry(1, (detail - 1) / 2), P = g.attributes.position; for (let i = 0; i < P.count; i++) low.push(map.get(unitKey(P.getX(i), P.getY(i), P.getZ(i)))); g.dispose(); if (low.includes(undefined)) low.length = 0; }
   const pits = [], planes = [];
   if (kind === 'dragon') for (let i = 0; i < 46; i++) { const d = V3(r() - 0.5, r() - 0.5, r() - 0.5).normalize(); pits.push([d, 0.07 + Math.pow(r(), 2) * 0.2, 0.12 + r() * 0.24]); }
   else for (let i = 0; i < 13; i++) planes.push([V3(r() - 0.5, (r() - 0.5) * 0.9, r() - 0.5).normalize(), 0.66 + r() * 0.24]);
@@ -731,7 +734,7 @@ function stoneShape(kind, seed, detail, sx, sy, sz) {
     }
     pos[i] = v.x * R * sx; pos[i + 1] = v.y * R * sy; pos[i + 2] = v.z * R * sz; cav.push(clamp(c));
   }
-  return { pos, idx, cav };
+  return { pos, idx, cav, low };
 }
 
 function stoneMaterial(kind) {
@@ -2973,7 +2976,7 @@ export function createScene(canvas, opts = {}) {
 
   // ============ one frame
   function world(dt) {
-    life?.tick(dt); if (T.land) { T.land.lod(macro > 0.25 || zm.z > 2.2); T.land.tick(dt); if (S.gear.filterOn && (W.fallT = (W.fallT || 0) - dt) < 0) { W.fallT = 0.5; const q = T.land.fall[3]; ripple(q.x + (Math.random() - 0.5) * 1.5, q.z + (Math.random() - 0.5), 0.55); } } T.feeder?.tick(dt); vineTick(dt); if (T.bag.grp.visible) T.bag.tick(time, W.level, dt, camera); siphon.tick(dt, (S.siphon.on && cat !== 'lid') || W.autoSiphon, W.level, W.mulm, solids); solids.live = T.bag.inTank ? [T.bag.solid] : []; if (siphon.active) solids.live.push(siphon.solid); { const b = T.bag.solid, on = T.bag.inTank ? 1 : 0; aqSet(25, b.x, b.z, b.R * on, b.y0 - b.R); }
+    life?.tick(dt); if (T.land) { T.land.lod(macro > 0.25 || zm.z > 2.2, macro > 0.05 || zm.z > 1.3); T.land.tick(dt); if (S.gear.filterOn && (W.fallT = (W.fallT || 0) - dt) < 0) { W.fallT = 0.5; const q = T.land.fall[3]; ripple(q.x + (Math.random() - 0.5) * 1.5, q.z + (Math.random() - 0.5), 0.55); } } T.feeder?.tick(dt); vineTick(dt); if (T.bag.grp.visible) T.bag.tick(time, W.level, dt, camera); siphon.tick(dt, (S.siphon.on && cat !== 'lid') || W.autoSiphon, W.level, W.mulm, solids); solids.live = T.bag.inTank ? [T.bag.solid] : []; if (siphon.active) solids.live.push(siphon.solid); { const b = T.bag.solid, on = T.bag.inTank ? 1 : 0; aqSet(25, b.x, b.z, b.R * on, b.y0 - b.R); }
     if (lidCat()) { catWas = cat; tellCat(); } lidMove(dt); creatures.tick(dt, time); finds(dt); gatherPushers(high ? 24 : 8, siphon);
   }
   const step = (dt) => { time += dt; tray.tick(dt); bench.tick(dt); fx.tick(dt); settle(dt); world(dt); };   // moves the world without drawing (tests)
