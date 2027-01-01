@@ -561,7 +561,7 @@ gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(8.));
   iblIrradiance *= mix(1., .12 * aqG.g, aqIn); radiance *= mix(1., mix(.25, 1., aqG.g), aqIn);
 #endif
 ` + C.lights_fragment_end;
-  C.lights_physical_pars_fragment += '\n#if defined(USE_FOG) && defined(AQ_FAST)\n' + FULL_FN + '\n#endif\n';
+  C.lights_physical_pars_fragment += '\n#if defined(USE_FOG) && (defined(AQ_FAST) || defined(AQ_OWN))\n' + FULL_FN + '\n#endif\n';
   C.lights_physical_fragment = `#if defined(USE_FOG) && defined(AQ_FAST)
 { float ro = roughnessFactor, in_ = aqInside(vAqW), sh = in_ > .5 ? aqShade(vAqW) : 1.; vec3 D, S, L, G, A, q = in_ > .5 ? aqCaustic(vAqW) * sh : vec3(1.);
 #if AQ_FAST > 1

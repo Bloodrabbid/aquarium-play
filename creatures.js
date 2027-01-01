@@ -207,13 +207,33 @@ vec3 surroundings(vec3 r, float rough) {
   float up = smoothstep(-0.4, 0.9, r.y);
   return vec3(1.0, 0.97, 0.9) * lamp * 1.5 / (1.0 + rough * 2.5) + vec3(0.85, 0.92, 1.0) * window * 0.12 + mix(vec3(0.02, 0.03, 0.02), vec3(0.10, 0.13, 0.11), up);
 }
+#if defined(AQ_OWN) && defined(USE_FOG)
+// The whole light of a body at once: what RE_Direct_Creature, the light from all sides, the reflections of the room and the wet film add up to, by the
+// same formulas as in three.js, but without metal, coloured shine and everything else a shrimp has not. About half of the work of the long way.
+// ro: roughness, widened where the slope changes within a dot; film: roughness of the film itself; occ: how open the place is
+vec3 ownLight(vec3 p, vec3 N, vec3 V, vec3 col, float ro, float film, float occ) {
+  float in_ = aqInside(p), sh = in_ > 0.5 ? aqShade(p) : 1.0, nv = saturate(dot(N, V)), al = ro * ro, F0 = 0.04 * mix(1.0, uAq[1].w, in_ * aqWet(p)), w = 0.12 + 0.45 * gThin, w2 = 1.0 / ((1.0 + w) * (1.0 + w));
+  vec2 g = aqGrid(p); vec3 Nw = (vec4(N, 0.0) * viewMatrix).xyz, l0 = directionalLights[0].direction, l1 = directionalLights[1].direction;
+  vec3 L0 = directionalLights[0].color * uAq[10].rgb * (uAq[1].x * mix(0.10 * exp(-0.045 * length(p.xz * vec2(0.7, 1.0))), aqLampAt(p) * mix(g.x, 1.0, uAq[26].z * 0.45), in_)), L1 = directionalLights[1].color * mix(1.0, 0.12 * g.y, in_) + aqSunBeam(p) * (in_ * 3.0);
+  if (in_ > 0.5) L0 *= aqCaustic(p) * (sh * 1.75); gLight = L0 + L1; float n0 = dot(N, l0), n1 = dot(N, l1), s0 = saturate(n0), s1 = saturate(n1);
+  vec3 dif = L0 * saturate((n0 + w) * w2) + L1 * saturate((n1 + w) * w2), shine = L0 * (s0 * aqGgx(l0, V, N, al, s0, nv, F0)) + L1 * (s1 * aqGgx(l1, V, N, al, s1, nv, F0));
+  vec3 thru = L0 * (pow(saturate(-dot(V, normalize(l0 + N * 0.35))), 2.5) + saturate(0.25 - 0.75 * n0) * 0.5) + L1 * (pow(saturate(-dot(V, normalize(l1 + N * 0.35))), 2.5) + saturate(0.25 - 0.75 * n1) * 0.5);
+  vec3 irr = ambientLightColor * (1.0 - in_) + mix(hemisphereLights[0].groundColor, hemisphereLights[0].skyColor, dot(N, hemisphereLights[0].direction) * 0.5 + 0.5) + aqAmbient(Nw, p) * (in_ * 3.14159 * mix(0.26, mix(1.12, 0.66, min(uAq[26].z * 1.2, 1.0)), sh));
+  vec3 ibl = textureLod(tEnvI, envMapRotation * Nw, 0.0).rgb * (envMapIntensity * mix(1.0, 0.12 * g.y, in_)), R = (vec4(reflect(-V, N), 0.0) * viewMatrix).xyz;
+  float mp = ro >= 0.8 ? 3.0 - ro * 5.0 : ro >= 0.4 ? 5.0 - ro * 7.5 : ro >= 0.305 ? (0.4 - ro) / 0.095 + 2.0 : (0.305 - ro) / 0.095 + 3.0; vec3 Re = envMapRotation * mix(R, Nw, al);
+  vec3 ra = (ro >= 1.0 ? textureLod(tEnvI, Re, 0.0).rgb : textureLod(tEnvC, Re, 4.0 - mp).rgb) * (envMapIntensity * mix(1.0, mix(0.25, 1.0, g.y), in_));
+  vec4 q = ro * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04); float a4 = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * a4 + q.zw;
+  float Em = 1.0 - ab.x - ab.y, ss = F0 * ab.x + ab.y, Fa = F0 + (1.0 - F0) * 0.047619, ms = ss * Fa / (1.0 - Em * Fa) * Em, fr = 1.0 - nv, f2 = fr * fr;
+  return col * ((dif + irr) * 0.31830989 + ibl * (1.0 - ss - ms)) + gThinColor * thru * (gThin * 0.31830989) + shine * gFilm + ra * ss + ibl * ms + surroundings(R, film) * (gLight + irr) * ((0.03 + 0.55 * f2 * f2 * fr) * gFilm * occ * 0.55);
+}
+#endif
 `;
 
 // MeshStandardMaterial with injected vertex/fragment code.
 //   vertPars / vert   must define `vec3 cPos` and `vec3 cNor` in instance space
 //   fragPars / frag   edit diffuseColor, may set cRough, gThin, gThinColor, gFilm, cBump, cEmit
 function creatureMaterial({ name, uniforms, vertPars = '', vert, fragPars = '', frag, defines = {}, transparent = false, bump = true, side = THREE.FrontSide }) {
-  defines = { AQ_VL: defines.LOD > 1 ? 2 : 1, ...defines };      // light by vertices, see scene.js: bodies are made of small triangles
+  defines = { AQ_VL: defines.LOD > 1 ? 2 : 1, AQ_OWN: 1, ...defines };      // light by vertices, see scene.js: bodies are made of small triangles
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0, transparent, side });
   m.name = name;
   m.defines = { ...m.defines, ...defines };
@@ -237,6 +257,17 @@ function creatureMaterial({ name, uniforms, vertPars = '', vert, fragPars = '', 
         vec3 g = sign(det) * (dFdx(cBump) * r1 + dFdy(cBump) * r2);
         normal = normalize(abs(det) * normal - g);
       }` : '')
+      .replace('#include <lights_physical_fragment>', /* glsl */`
+#if defined(AQ_OWN) && defined(USE_FOG)
+      { vec3 d = max(abs(dFdx(nonPerturbedNormal)), abs(dFdy(nonPerturbedNormal))); vec3 c = ownLight(vAqW, normal, normalize(vViewPosition), diffuseColor.rgb, min(max(roughnessFactor, 0.0525) + max(max(d.x, d.y), d.z), 1.0), cRough, cSpecOcc);
+        if (cGrey > 0.0) { const vec3 lw = vec3(0.3, 0.6, 0.1); c = mix(c, diffuseColor.rgb / max(dot(diffuseColor.rgb, lw), 1e-4) * dot(c, lw), cGrey); }   // no rainbow from the caustics
+        c = aqWater(c + cEmit, vAqW); if (!(c.r + c.g + c.b < 1e4)) c = diffuseColor.rgb * 0.3; c = min(max(c, 0.0), vec3(8.0)); float al = diffuseColor.a;
+#ifdef OPAQUE
+        al = 1.0;
+#endif
+        gl_FragColor = vec4(AQ_SCREEN ? aqGrade(c, gl_FragCoord.xy) : AQ_LENS ? c * AQ_FINE : c, clamp(al, 0.0, 1.0)); return; }
+#endif
+      #include <lights_physical_fragment>`)
       .replace('#include <opaque_fragment>', /* glsl */`{
         vec3 wn = inverseTransformDirection(normal, viewMatrix);
         vec3 wv = inverseTransformDirection(geometryViewDir, viewMatrix);
