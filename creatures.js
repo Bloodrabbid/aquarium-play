@@ -3239,7 +3239,8 @@ class Cat {
         sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvWorldP = (modelMatrix * vec4(transformed, 1.0)).xyz;').replace('varying vec3 vWorld;\n', '');
         sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', FUR_LATE + '\n#include <opaque_fragment>'); }; return m;
     };
-    this.fur = furry('fur', { BREATH: 1 }); this.lockMat = furry('furlocks', { BREATH: 1, LOCKS: 1 }); // they write depth, or the focus blur of scene.js would smear them into the background
+    const COAT = { AQ_VL: 3, AQ_COAT: 1, AQ_CORNER: 'aqCoat(vAqW, normalize(vNormal), normalize(vViewPosition), vLayer, vLayer, vFur.z, uGlow, uGlowFrom, gl_Position);' };
+    this.fur = furry('fur', { BREATH: 1, ...COAT }); this.lockMat = furry('furlocks', { BREATH: 1, LOCKS: 1, ...COAT, AQ_CORNER: COAT.AQ_CORNER.replace('vLayer', '.78 + .22 * v') }); // they write depth, or the focus blur of scene.js would smear them into the background
     this.faceMat = creatureMaterial({ name: 'catface', uniforms: u, transparent: true, bump: false, vertPars: FACE_VERT_PARS, vert: FACE_VERT, fragPars: FACE_FRAG_PARS, frag: FACE_FRAG });
     this.v = new THREE.Vector3(); this.e = new THREE.Euler(); this.q = new THREE.Quaternion(); this.s = new THREE.Vector3(1, 1, 1);
   }

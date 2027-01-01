@@ -219,7 +219,7 @@ function makeShade(S = 512) {
   // Materials write the height themselves (alphahash_fragment in patchChunks), so no second pass is needed to copy the depth. They also have the
   // finished picture bound while they draw, and a picture cannot be read and written at once: two of them take turns behind one shared texture.
   const one = () => { const t = new THREE.WebGLRenderTarget(S, S, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false }); return t; };
-  SHADE.rt = one(); SHADE.next = one(); const h = new THREE.Texture(); h.version = 0; h.minFilter = h.magFilter = THREE.NearestFilter; h.generateMipmaps = false; SHADE.tex = shareTex(h);      // version 0: three.js binds it as it is and never uploads
+  SHADE.rt = one(); SHADE.next = one(); SHADE.base = one(); const h = new THREE.Texture(); h.version = 0; h.minFilter = h.magFilter = THREE.NearestFilter; h.generateMipmaps = false; SHADE.tex = shareTex(h);      // version 0: three.js binds it as it is and never uploads
   const c = SHADE.cam = new THREE.Camera(); c.layers.set(3); c.matrixAutoUpdate = false; c.isOrthographicCamera = true;
 }
 
@@ -356,23 +356,23 @@ const VL_IO = 'varying vec4 vLa, vLb, vLt; varying vec3 vLs;';
 const VL_VERT = VL_IO + '\n#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + /* glsl */`
 #ifdef AQ_SITE
 void aqVertexLight(vec3 p){                                 // fronds of moss: everything was found once for the frond, see SITES
-  if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } vec4 a = site(0), b = site(1), c = site(2); if (uAq[11].w < .5) { vec3 T, S; aqWaterTS(p, T, S); a.rgb = T; b.rgb = S; }
+  if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } uvec4 h_ = site(0, 3); vec4 a = halves(h_.xy), b = halves(h_.zw), c = halves(site(1, 0).xy); if (uAq[11].w < .5) { vec3 T, S; aqWaterTS(p, T, S); a.rgb = T; b.rgb = S; }
   vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
 #if AQ_VL == 2                                              // close up every corner looks for itself
   if (a.w > .01) vLb = vec4(aqCaustic(p), aqShade(p));
 #else
   if (a.w > .01) {                                          // caustics and shade: two columns by four rows of places on the frond
-    float y = clamp((sQ.y - .1) * 3.3333, 0., 2.999); uvec4 d = siteBits(3), e = siteBits(4), q = y < 1. ? d : y < 2. ? uvec4(d.zw, e.xy) : e;
+    float y = clamp((sQ.y - .1) * 3.3333, 0., 2.999); uvec4 d = site(1, 1), e = site(1, 2), q = y < 1. ? d : y < 2. ? uvec4(d.zw, e.xy) : e;
     vec2 h = mix(mix(unpackHalf2x16(q.x), unpackHalf2x16(q.y), sQ.x), mix(unpackHalf2x16(q.z), unpackHalf2x16(q.w), sQ.x), fract(y)); vLb = vec4(vec3(h.x), h.y);
   }
 #endif
 }
 #elif defined(AQ_NODE)
 void aqVertexLight(vec3 p){
-  if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } vec4 a = node(6), b = node(7), c = node(8); if (uAq[11].w < .5) { vec3 T, S; aqWaterTS(p, T, S); a.rgb = T; b.rgb = S; } vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
+  if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } uvec4 h_ = node(2, 2), k_ = node(2, 3); vec4 a = halves(h_.xy), b = halves(h_.zw), c = halves(k_.xy); if (uAq[11].w < .5) { vec3 T, S; aqWaterTS(p, T, S); a.rgb = T; b.rgb = S; } vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
 #if AQ_VL == 2 || AQ_VL == 3
 #if AQ_VL == 3
-  if (vLa.x > .01) { vec4 e = node(10); vec2 q = min(abs(nQ), 1.3); vLb = vec4(aqCaustic(p), clamp(c.w + q.x * ((nQ.x > 0. ? e.x : e.y) - c.w) + q.y * ((nQ.y > 0. ? e.z : e.w) - c.w), 0., 1.)); }
+  if (vLa.x > .01) { vec4 e = halves(k_.zw); vec2 q = min(abs(nQ), 1.3); vLb = vec4(aqCaustic(p), clamp(c.w + q.x * ((nQ.x > 0. ? e.x : e.y) - c.w) + q.y * ((nQ.y > 0. ? e.z : e.w) - c.w), 0., 1.)); }
 #else
   if (vLa.x > .01) vLb = vec4(aqCaustic(p), aqShade(p));
 #endif
@@ -426,8 +426,27 @@ varying vec3 vVd, vVe;
 #if AQ_VL > 3
 varying vec3 vVl, vVa, vVg;
 #endif
+#ifdef AQ_COAT
+varying vec3 vVg;
+#endif
 ` + LIGHT_U + `uniform float envMapIntensity, roughness; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;
 ` + FULL_FN + /* glsl */`
+#ifdef AQ_COAT
+// light in the coat of the cat, found at the corners: he sits in the room and his hair is short, so light changes slowly along him. h, tip: height in
+// the hair, open: how deep the place lies, glow: light of the tank from the point "from". vVd is multiplied by the colour, vVg by the wet film. Hair lets
+// light through (t), is lit softly past the edge of the shade (w), has a rim of light in the loose tips and lights itself from below
+void aqCoat(vec3 p, vec3 N, vec3 V, float h, float tip, float open, vec3 glow, vec3 from, vec4 clip){
+  vVd = vVe = vVg = vec3(0.); if (uAq[11].w < -.5) return; float t = .22 + .45 * h, w = .12 + .45 * t, nv = clamp(dot(N, V), 0., 1.), a = .3844; vec3 Nw = (vec4(N, 0.) * viewMatrix).xyz, d = vec3(0.), sum = d;
+  for (int i = 0; i < 2; i++) {
+    vec3 l = directionalLights[i].direction, c = directionalLights[i].color; if (i == 0) c *= uAq[10].rgb * (uAq[1].x * .10 * exp(-.045 * length(p.xz * vec2(.7, 1.)))); float nl = dot(N, l), n0 = clamp(nl, 0., 1.);
+    d += c * (clamp((nl + w) / ((1. + w) * (1. + w)), 0., 1.) + (pow(clamp(dot(V, -normalize(l + N * .35)), 0., 1.), 2.5) + clamp(.25 - .75 * nl, 0., 1.) * .5) * t * 1.6); vVg += c * (n0 * aqGgx(l, V, N, a, n0, nv, .04)); sum += c;
+  }
+  vec3 irr = ambientLightColor + mix(hemisphereLights[0].groundColor, hemisphereLights[0].skyColor, dot(N, hemisphereLights[0].direction) * .5 + .5), ibl = textureLod(tEnvI, envMapRotation * Nw, 0.).rgb * envMapIntensity, R = (vec4(mix(reflect(-V, N), N, a), 0.) * viewMatrix).xyz, ra = textureLod(tEnvC, envMapRotation * R, 4. - (5. - .62 * 7.5)).rgb * envMapIntensity;
+  vec4 q = .62 * vec4(-1., -.0275, -.572, .022) + vec4(1., .0425, 1.04, -.04); float a4 = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * a4 + q.zw; float Em = 1. - ab.x - ab.y, ss = .04 * ab.x + ab.y, ms = ss * .0857142 / (1. - Em * .0857142) * Em, gl = clamp(dot(Nw, normalize(from - p)) * .75 + .25, 0., 1.);
+  vVd = (d + irr) * .31830989 + ibl * (1. - ss - ms) + (glow * gl * gl + (sum * .10 + irr * .20) * (pow(1. - nv, 2.5) * tip) + (sum * .085 + irr * .10) * (.5 - .5 * Nw.y)) * open; vVe = ra * ss + ibl * ms;
+  float x = 1.; if (AQ_SCREEN) x = aqExpo((clip.xy / max(clip.w, 1e-3) * .5 + .5) * uAq[11].xy); vec3 T = vLt.rgb * x; vVd *= T; vVg *= T; vVe = vVe * T + vLs * x;
+}
+#endif
 void aqVertexFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){                      // C: colour known at the corner, E: light let through, as a share of the lamp
   vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; if (!(dot(N, N) > .5)) N = V; vec3 D, S, L, G, A; aqFull(p, N, V, max(roughness, .0525), .04, vLa.x, vLa.yz, vLa.w, aqSunBeam(p), D, S, L, G, A);
   D += uAq[10].rgb * (uAq[1].x * vLa.w * vLa.y * E); float x = 1.; if (AQ_SCREEN) x = aqExpo((clip.xy / max(clip.w, 1e-3) * .5 + .5) * uAq[11].xy); vec3 T = vLt.rgb * x; C *= T;
@@ -440,17 +459,17 @@ void aqVertexFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){          
 }
 #ifdef AQ_SITE
 void aqSiteFull(float h){                                   // h: how young, 0 to 1. Light and colour are multiplied out for both ends, a corner only blends
-  vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; vec4 a = site(5), b = site(6), c = site(7), d = site(8), e = site(9), f = site(10); float x = AQ_SCREEN ? site(2).w : 1., q = vLb.r * vLb.w;
+  vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; uvec4 u = site(0, 0), v = site(0, 1), w = site(0, 2); vec4 a = halves(u.xy), b = halves(u.zw), c = halves(v.xy), d = halves(v.zw), e = halves(w.xy), f = halves(w.zw); float x = AQ_SCREEN ? unpackHalf2x16(site(1, 0).y).y : 1., q = vLb.r * vLb.w;
   vVd = (mix(a.rgb, vec3(a.a, b.rg), h) + mix(vec3(b.ba, c.r), c.gba, h) * q + mix(d.rgb, vec3(d.a, e.rg), h) * vLb.w) * vLt.rgb * x; vVe = ((vec3(e.ba, f.r) + f.gba * q) * vLt.rgb + vLs) * x;
 }
 #endif
 #ifdef AQ_NLIT
 void aqNodeFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){      // the same light, found once for the whole whorl
-  vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; vec4 a = node(13), b = node(14), c = node(15), d = node(16); vec3 D = a.rgb, L = vec3(a.a, b.rg), A = vec3(b.ba, c.r), S = c.gba, G = d.rgb;
+  vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; uvec4 u_ = node(2, 0), v_ = node(2, 1); vec4 a = halves(u_.xy), b = halves(u_.zw), c = halves(v_.xy), d = halves(v_.zw); vec3 D = a.rgb, L = vec3(a.a, b.rg), A = vec3(b.ba, c.r), S = c.gba, G = d.rgb;
   float x = 1.; if (AQ_SCREEN) x = aqExpo((clip.xy / max(clip.w, 1e-3) * .5 + .5) * uAq[11].xy); vec3 T = vLt.rgb * x; C *= T;
 #if AQ_VL > 3
   // leaves of all slopes: the lamp by its angle, light from all sides between a flat leaf and one on edge
-  if (!(dot(N, N) > .5)) N = V; vec3 l = directionalLights[0].direction, u = viewMatrix[1].xyz; float nl = clamp(dot(N, l), 0., 1.), nv = clamp(dot(N, V), 0., 1.), up = max(dot(N, u), -.3); vec2 k = unpackHalf2x16(texelFetch(tNode, ivec2(nP.x, nP.y + uNh * 9), 0).w); L *= nl / max(dot(u, l), .1);
+  if (!(dot(N, N) > .5)) N = V; vec3 l = directionalLights[0].direction, u = viewMatrix[1].xyz; float nl = clamp(dot(N, l), 0., 1.), nv = clamp(dot(N, V), 0., 1.), up = max(dot(N, u), -.3); vec2 k = unpackHalf2x16(node(1, 2).w); L *= nl / max(dot(u, l), .1);
   D = D * mix(k.y, 1., up) + (directionalLights[1].color * mix(1., .12 * vLa.z, vLa.x) + aqSunBeam(p) * vLa.x * 3.) * (clamp(dot(N, directionalLights[1].direction), 0., 1.) * .31830989) + uAq[10].rgb * (uAq[1].x * vLa.w * vLa.y * E);
   G = L * (3.14159265 * aqGgx(l, V, N, .36, nl, nv, .04 * mix(1., uAq[1].w, vLa.x))); vVl = C * L; vVa = C * A * mix(k.x, 1., up); vVg = G * T; if (vLa.x <= .5) { vVd += vVl; vVl = vec3(0.); vVe += vVg; vVg = vec3(0.); }
 #else
@@ -466,6 +485,9 @@ varying vec3 vVd, vVe;
 #endif
 #if AQ_VL > 3
 varying vec3 vVl, vVa, vVg;
+#endif
+#ifdef AQ_COAT
+varying vec3 vVg;
 #endif
 #define AQ_NOISE dot(gl_FragCoord.xy, vec2(.06711056, .00583715))
 #ifdef AQ_SHARP
@@ -503,7 +525,7 @@ function patchChunks() {
     if ( roughness >= 1. ) return vec4( textureLod( tEnvI, sampleDir, 0. ).rgb, 1. );      // light from all sides: so smooth that a tiny cube holds it
   #endif`);
   C.fog_fragment = '';
-  C.alphahash_fragment += '\n#ifdef USE_FOG\n if (uAq[11].w < -.5) { gl_FragColor = vec4(1. - gl_FragCoord.z, 0., 0., 1.); return; }\n#if defined(AQ_VL) && AQ_VL > 2\n { vec3 D = vVd, S = vVe;\n#if AQ_VL > 3\n { float sh = aqShade(vAqW); vec3 q = aqCaustic(vAqW) * sh; D += vVl * q + vVa * sh; S += vVg * q; }\n#endif\n vec3 c = min(diffuseColor.rgb * D + S, vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqFilmic(max(c, 0.), gl_FragCoord.xy) : AQ_LENS ? c * AQ_FINE : c, clamp(diffuseColor.a, 0., 1.)); return; }\n#endif\n#endif\n';   // the lamp's shade picture needs only the outline
+  C.alphahash_fragment += '\n#ifdef USE_FOG\n if (uAq[11].w < -.5) { gl_FragColor = vec4(1. - gl_FragCoord.z, 0., 0., 1.); return; }\n#if defined(AQ_VL) && AQ_VL > 2\n { vec3 D = vVd, S = vVe;\n#if AQ_VL > 3\n { float sh = aqShade(vAqW); vec3 q = aqCaustic(vAqW) * sh; D += vVl * q + vVa * sh; S += vVg * q; }\n#endif\n#ifdef AQ_COAT\n S += vVg * gFilm;\n#endif\n vec3 c = min(diffuseColor.rgb * D + S, vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqFilmic(max(c, 0.), gl_FragCoord.xy) : AQ_LENS ? c * AQ_FINE : c, clamp(diffuseColor.a, 0., 1.)); return; }\n#endif\n#endif\n';   // the lamp's shade picture needs only the outline
   C.tonemapping_fragment = /* glsl */`
 #ifdef USE_FOG
   gl_FragColor.rgb = aqWater(gl_FragColor.rgb, vAqW);
@@ -979,7 +1001,7 @@ function buildMoss(ctx) {
   // growth at which a frond appears: tied tufts first (a third of all fronds by 0.3), a full cushion at 1, a mane at 1.35
   const when = (u) => (u < 0.36 ? 0.02 + u * 0.70 : u < 0.88 ? 0.27 + (u - 0.36) * 1.27 : 0.93 + (u - 0.88) * 3.4);
   all.sort((p, q) => p.v[0] - q.v[0]).forEach((o, j) => { o.v[0] = o.tip.g = when(j / all.length); inst.setMatrixAt(j, o.m); aI.setXYZW(j, ...o.v); }); geo.setAttribute('aI', aI);
-  { const id = instAttr(N, 1), sites = all.map((o, j) => { id.setX(j, j); const e = o.m.elements, X = V3(e[0], e[1], e[2]), Y = V3(e[4], e[5], e[6]), Z = V3(e[8], e[9], e[10]), n = Y.clone().multiplyScalar(0.25 / Y.lengthSq()).addScaledVector(Z, 1 / Z.lengthSq()).normalize().lerp(up, 0.42).normalize(); return { p: V3(e[12], e[13], e[14]).addScaledVector(Y, 0.5).addScaledVector(Z, 0.105), n, a: X, b: Y, c: Z, v: [o.v[1], o.v[2]] }; }); geo.setAttribute('aId', id); setSites(sites); }
+  { const id = instAttr(N, 1), sites = all.map((o, j) => { id.setX(j, j); const e = o.m.elements, X = V3(e[0], e[1], e[2]), Y = V3(e[4], e[5], e[6]), Z = V3(e[8], e[9], e[10]), n = Y.clone().multiplyScalar(0.25 / Y.lengthSq()).addScaledVector(Z, 1 / Z.lengthSq()).normalize().lerp(up, 0.42).normalize(); return { p: V3(e[12], e[13], e[14]).addScaledVector(Y, 0.5).addScaledVector(Z, 0.105), n, a: X, b: Y, c: Z, g: o.v[0], v: [o.v[1], o.v[2]] }; }); geo.setAttribute('aId', id); setSites(sites); }
   const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, mat = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide, alphaToCoverage: high }), 'moss' + near + high, { vl: near ? 2 : 3, uniforms: near ? { ...SITES.u, ...N1 } : SITES.u,
     vk: 'aqSiteFull(smoothstep(.05, 1., vM.x));',
     vp: '#define AQ_SITE\n' + SITE_V + (near ? NEAR_V + 'attribute vec3 aO; attribute vec3 aK; varying vec3 vK;' : '') + 'attribute float aT; attribute vec2 aU; attribute vec4 aI; varying vec4 vM; varying vec3 vMu;' + PLANT_V + PART_V, vn: near ? 'vNm = nearM((instanceMatrix * vec4(0., .5, 0., 1.)).xyz);' : '', vt: UPN(near ? 'mix(.42, .16, aK.z * vNm)' : '.42'),
@@ -1016,43 +1038,55 @@ float stemOut(float sH){
 const STEM_VP = (needles) => (needles ? '#define NEEDLES\n' : '') + '#define AQ_NODE\nattribute float aT; attribute vec2 aU; varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;\n' + NODE_V;
 // A whorl of needles has 84 corners, and all of them need the same bent stem, the same push of a passing shrimp, the same water in front. So that is
 // found once: before the scene is drawn, a picture is painted in which every point is one node of one stem. Each corner then only looks it up.
-// 128 nodes in a row, NODE_K rows of numbers for every row of nodes. Whole-number format: it is allowed everywhere and keeps floats to the last bit.
+// 128 nodes in a row. The picture has four sheets, so one point gives sixteen numbers at once and the work of a node is not repeated for every four of
+// them; three blocks of rows, one under another, hold the rest. Whole-number format: it is allowed everywhere, keeps floats to the last bit and takes
+// pairs of half floats where those are enough.
 // Two such pictures take turns: a frame reads the one painted in the frame before. If corners had to wait for points of the same frame, the chip could
 // not work on both at once and would stand idle (that cost more than all the arithmetic saved). A stem that lags 1/60 s behind is not seen.
-const NODE_K = 17;
+const NODE_K = 3, HALVES = 'vec4 halves(uvec2 u){ return vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y)); }\n';
 const NODES = { data: null, rt: null, two: null, mat: null, scene: null, cam: null, u: { tNode: { value: null }, tStem: { value: null }, uNh: { value: 1 } }, lit: { directionalLights: { value: [0, 1].map(() => ({ direction: new THREE.Vector3(0, 1, 0), color: new THREE.Color(0, 0, 0) })) }, hemisphereLights: { value: [{ direction: new THREE.Vector3(0, 1, 0), skyColor: new THREE.Color(), groundColor: new THREE.Color() }] }, ambientLightColor: { value: new THREE.Color(0, 0, 0) }, envMapIntensity: { value: 1 }, envMapRotation: { value: new THREE.Matrix3() } } };
-const NODE_V = `attribute float aId; uniform highp usampler2D tNode; uniform highp sampler2D tStem; uniform int uNh; ivec2 nP; vec2 nQ = vec2(0.);
-vec4 node(int k){ return uintBitsToFloat(texelFetch(tNode, ivec2(nP.x, nP.y + uNh * k), 0)); }\n`;
-// numbers: 0 middle, size of the leaves; 1, 2 lower and upper end of the piece of stalk, half width; 3, 4 its direction there, height above the node;
-// 5 youth, stiffness if something pushes, ends' youth; 6 light passed by water, inside; 7 light scattered by water, openness; 8 lamp, open to the lamp,
-// sun, shade; 9 middle at rest, share of light from all sides that a sideways leaf gets; 10 shade on four sides of the whorl; 11, 12 ends of the
-// longer pieces that mirrors use; 13 to 16 the whole light of an upright leaf (D, L, A, S, G of aqFull)
+const NODE_V = `attribute float aId; uniform highp usampler2DArray tNode; uniform highp sampler2D tStem; uniform int uNh; ivec2 nP; vec2 nQ = vec2(0.);
+uvec4 node(int g, int l){ return texelFetch(tNode, ivec3(nP.x, nP.y + uNh * g, l), 0); }\n${HALVES}`;
+// block 0: middle, size of the leaves, youth and stiffness if something pushes; lower and upper end of the piece of stalk, half width, youth; directions
+// there and heights above the node. Block 1: ends of the longer pieces that mirrors use; middle at rest, share of light from all sides that a sideways leaf
+// gets. Block 2, in halves: the whole light of an upright leaf (D, L, A, S, G of aqFull), light passed by water, inside, light scattered by water, openness,
+// lamp, open to the lamp, sun, shade, shade on four sides of the whorl
+const OUT4 = [0, 1, 2, 3].map((i) => `layout(location = ${i}) out highp uvec4 o${i};\n`).join('');
 function buildNodeMat(high) {
   return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, uPu: PUSH.u.uPu, tStem: NODES.u.tStem, uNh: NODES.u.uNh, uW: { value: 0 }, uHalf: { value: high ? 1 : 4 }, ...NODES.lit, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } },
     vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
-    fragmentShader: 'layout(location = 0) out highp uvec4 oN; uniform int uNh; uniform float uW, uHalf; uniform highp sampler2D tStem;\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + 'vec4 aS0, aS1, aS2;\n' + PLANT_V + PART_V + PUSH_V(high) + STEM_FN + LIGHT_U + 'uniform float envMapIntensity; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;\n#define viewMatrix mat4(1.)\n' + FULL_FN + /* glsl */`
+    fragmentShader: OUT4 + 'uniform int uNh; uniform float uW, uHalf; uniform highp sampler2D tStem;\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + 'vec4 aS0, aS1, aS2;\n' + PLANT_V + PART_V + PUSH_V(high) + STEM_FN + LIGHT_U + 'uniform float envMapIntensity; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;\n#define viewMatrix mat4(1.)\n' + FULL_FN + /* glsl */`
+float STP, THICK, sH, sN, keepS;
 vec3 end_(float s, float fx){ vec3 p = stemSway(stemRest(s), s); return p + aqPush(p, 1.) * fx; }
+uint h2(float a, float b){ return packHalf2x16(vec2(a, b)); }
+float young(float s){ return 1. - smoothstep(0., 3.2, sH - s); }
+uvec4 tip(float s, float y){ return uvec4(floatBitsToUint(end_(s, smoothstep(.3, 5., s))), h2(THICK * mix(1.12, .50, smoothstep(0., 1., young(s))) * mix(1.12, .92, clamp(s / 20., 0., 1.)) * keepS, y)); }
+vec3 way(float s){ return stemRest(s + .25) - stemRest(max(s - .25, 0.)); }
 void main(){
-  ivec2 q = ivec2(gl_FragCoord.xy); int k = q.y / uNh, id = (q.y - k * uNh) * 128 + q.x; ivec2 t = ivec2(q.x * 3, q.y - k * uNh); aS0 = texelFetch(tStem, t, 0); aS1 = texelFetch(tStem, t + ivec2(1, 0), 0); aS2 = texelFetch(tStem, t + ivec2(2, 0), 0);
-  bool W = float(id) < uW; float STP = W ? NODE_STEPS.x : NODE_STEPS.y, THICK = W ? NODE_STEPS.z : NODE_STEPS.w, h = k > 10 ? uHalf : .5;
-  float sg = uAq[12].y, sH = aS0.w * (.10 + .84 * sg), sN = aS1.x, sTip = sH - sN, sOn = step(0., sTip) * step(aS2.w, .42 + .62 * sg) * step(.004, sg), keepS = sOn > 0. ? stemOut(sH) : 0.; vec4 o = vec4(0.);
-  if (sOn > 0.) {
-    if (k > 0 && k < 5 || k == 11 || k == 12) {
-      float up = k == 1 || k == 3 || k == 11 ? -1. : 1., s = min((floor(sN / STP + .5) + up * (h + .07)) * STP, sH), c = 1. - smoothstep(0., 3.2, sH - s);
-      o = k == 3 || k == 4 ? vec4(stemRest(s + .25) - stemRest(max(s - .25, 0.)), s - sN) : vec4(end_(s, smoothstep(.3, 5., s)), THICK * mix(1.12, .50, smoothstep(0., 1., c)) * mix(1.12, .92, clamp(s / 20., 0., 1.)) * keepS);
-    } else {
-      vec3 st = stemSway(stemRest(sN), sN); float sC = 1. - smoothstep(0., 3.2, sTip), fx = smoothstep(.3, 5., sN), sLf = step(aS1.z, .18 + uAq[13].x * 1.25 + (1. - smoothstep(0., 6., sTip)) * .5), sL = aS2.z * mix(1., .42, sC) * (.82 + .3 * min(sg, 1.2)) * sLf * keepS;
-      if (k == 0) o = vec4(st, sL * aqPart(st)); else if (k == 9) o = vec4(stemRest(sN), 0.);
-      else if (k > 12) { if (uAq[11].w > -.5) { vec3 N = vec3(0., 1., 0.), D, S, L, G, A, sun = W ? aqSunBeam(st) : vec3(0.); float in_ = aqInside(st); vec2 g = aqGrid(st); float la = aqLampAt(st); aqFull(st, N, normalize(uAq[8].xyz - st), .6, .04, in_, g, la, sun, D, S, L, G, A); if (!W) D -= directionalLights[1].color * mix(1., .12 * g.y, in_) * max(directionalLights[1].direction.y, 0.) * .31830989; o = k == 13 ? vec4(D, L.r) : k == 14 ? vec4(L.gb, A.rg) : k == 15 ? vec4(A.b, S) : vec4(G, 0.); } } else if (k == 10) { float R = sL * .75; if (W && uAq[11].w > -.5) o = vec4(aqShade(st + vec3(R, R * .15, 0.)), aqShade(st + vec3(-R, R * .15, 0.)), aqShade(st + vec3(0., R * .15, R)), aqShade(st + vec3(0., R * .15, -R))); }
-      else if (k == 5) { float near = 0.; for (int i = 0; i < PUN; i++) { vec4 u = uPu[i]; if (u.w <= 0.) break; vec3 d = st - u.xyz; if (d.y > 0.) d.y *= .42; if (length(d) < u.w * 2.3 + aS2.z * 1.65 + .4) { near = 1.; break; } }
-        float s0 = min((floor(sN / STP + .5) - h - .07) * STP, sH), s1 = min((floor(sN / STP + .5) + h + .07) * STP, sH); o = vec4(sC, near * fx, 1. - smoothstep(0., 3.2, sH - s0), 1. - smoothstep(0., 3.2, sH - s1)); }
-      else if (uAq[11].w > -.5) { vec3 p = st; float in_ = aqInside(p); if (k == 6) o = vec4(aqWaterK(vec3(1.), p, 0.), in_); else if (k == 7) o = vec4(aqWaterK(vec3(0.), p, 1.), aqGrid(p).y); else o = vec4(aqLampAt(p), aqGrid(p).x, uAq[14].w < .01 ? 0. : dot(aqSunBeam(p), vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4), in_ > .5 ? aqShade(p) : 1.); }
-    } }
-  oN = floatBitsToUint(o);
-  if (k == 9 && sOn > 0. && uAq[11].w > -.5) {      // light from all sides on a leaf that stands on edge, against that on a flat one
-    vec3 st = o.xyz, w = vec3(.3, .6, .1); vec2 g = aqGrid(st); float in_ = aqInside(st); vec3 la = uAq[10].rgb * (uAq[1].x * aqLampAt(st) * mix(.35, 1., g.x)), a0 = la * mix(uAq[19].rgb, vec3(.305, .320, .305), .5) + uAq[9].rgb * .725, a1 = la * vec3(.305, .320, .305) + uAq[9].rgb, e = vec3(0.); float m = mix(.16, 1., g.y) * in_, q = envMapIntensity * mix(1., .12 * g.y, in_);
-    e = textureLod(tEnvI, vec3(1., 0., 0.), 0.).rgb + textureLod(tEnvI, vec3(-1., 0., 0.), 0.).rgb + textureLod(tEnvI, vec3(0., 0., 1.), 0.).rgb + textureLod(tEnvI, vec3(0., 0., -1.), 0.).rgb;
-    float d0 = dot((hemisphereLights[0].skyColor + hemisphereLights[0].groundColor) * .1592 + a0 * m * .26 + e * .25 * q, w), d1 = dot(hemisphereLights[0].skyColor * .3183 + a1 * m * .26 + textureLod(tEnvI, vec3(0., 1., 0.), 0.).rgb * q, w); oN.w = packHalf2x16(vec2(dot(a0, w) / max(dot(a1, w), 1e-6), d0 / max(d1, 1e-6))); } }`.replace(/NODE_STEPS/g, 'vec4(.46, .74, .060, .070)') });
+  ivec2 q = ivec2(gl_FragCoord.xy); int g = q.y / uNh, id = (q.y - g * uNh) * 128 + q.x; ivec2 t = ivec2(q.x * 3, q.y - g * uNh); aS0 = texelFetch(tStem, t, 0); aS1 = texelFetch(tStem, t + ivec2(1, 0), 0); aS2 = texelFetch(tStem, t + ivec2(2, 0), 0);
+  bool W = float(id) < uW; STP = W ? NODE_STEPS.x : NODE_STEPS.y; THICK = W ? NODE_STEPS.z : NODE_STEPS.w; o0 = o1 = o2 = o3 = uvec4(0u);
+  float sg = uAq[12].y; sH = aS0.w * (.10 + .84 * sg); sN = aS1.x; float sTip = sH - sN, sOn = step(0., sTip) * step(aS2.w, .42 + .62 * sg) * step(.004, sg); if (sOn < .5) return; keepS = stemOut(sH);
+  float n = floor(sN / STP + .5), s0 = min((n - .57) * STP, sH), s1 = min((n + .57) * STP, sH);
+  if (g == 1) {
+    o0 = tip(min((n - uHalf - .07) * STP, sH), young(s0)); o1 = tip(min((n + uHalf + .07) * STP, sH), young(s1)); vec3 st = stemRest(sN); o2 = uvec4(floatBitsToUint(st), 0u);
+    if (uAq[11].w > -.5) {      // light from all sides on a leaf that stands on edge, against that on a flat one
+      vec3 w = vec3(.3, .6, .1); vec2 g = aqGrid(st); float in_ = aqInside(st); vec3 la = uAq[10].rgb * (uAq[1].x * aqLampAt(st) * mix(.35, 1., g.x)), a0 = la * mix(uAq[19].rgb, vec3(.305, .320, .305), .5) + uAq[9].rgb * .725, a1 = la * vec3(.305, .320, .305) + uAq[9].rgb, e = vec3(0.); float m = mix(.16, 1., g.y) * in_, q = envMapIntensity * mix(1., .12 * g.y, in_);
+      e = textureLod(tEnvI, vec3(1., 0., 0.), 0.).rgb + textureLod(tEnvI, vec3(-1., 0., 0.), 0.).rgb + textureLod(tEnvI, vec3(0., 0., 1.), 0.).rgb + textureLod(tEnvI, vec3(0., 0., -1.), 0.).rgb;
+      float d0 = dot((hemisphereLights[0].skyColor + hemisphereLights[0].groundColor) * .1592 + a0 * m * .26 + e * .25 * q, w), d1 = dot(hemisphereLights[0].skyColor * .3183 + a1 * m * .26 + textureLod(tEnvI, vec3(0., 1., 0.), 0.).rgb * q, w); o2.w = h2(dot(a0, w) / max(dot(a1, w), 1e-6), d0 / max(d1, 1e-6)); }
+    return;
+  }
+  vec3 st = stemSway(stemRest(sN), sN); float sC = 1. - smoothstep(0., 3.2, sTip), sLf = step(aS1.z, .18 + uAq[13].x * 1.25 + (1. - smoothstep(0., 6., sTip)) * .5), sL = aS2.z * mix(1., .42, sC) * (.82 + .3 * min(sg, 1.2)) * sLf * keepS;
+  if (g == 0) {
+    float near = 0.; for (int i = 0; i < PUN; i++) { vec4 u = uPu[i]; if (u.w <= 0.) break; vec3 d = st - u.xyz; if (d.y > 0.) d.y *= .42; if (length(d) < u.w * 2.3 + aS2.z * 1.65 + .4) { near = 1.; break; } }
+    o0 = uvec4(floatBitsToUint(st), h2(sL * aqPart(st), 0.) & 65535u | uint(sC * 511. + .5) << 16 | uint(near * smoothstep(.3, 5., sN) * 127. + .5) << 25); o1 = tip(s0, young(s0)); o2 = tip(s1, young(s1));
+    vec3 a = way(s0), b = way(s1); o3 = uvec4(h2(a.x, a.y), h2(a.z, s0 - sN), h2(b.x, b.y), h2(b.z, s1 - sN)); return;
+  }
+  if (uAq[11].w < -.5) return;
+  float in_ = aqInside(st), la = aqLampAt(st), R = sL * .75; vec2 gr = aqGrid(st); vec3 N = vec3(0., 1., 0.), D, S, L, G, A, T, Z, sun = aqSunBeam(st); aqFull(st, N, normalize(uAq[8].xyz - st), .6, .04, in_, gr, la, W ? sun : vec3(0.), D, S, L, G, A);
+  if (!W) D -= directionalLights[1].color * mix(1., .12 * gr.y, in_) * max(directionalLights[1].direction.y, 0.) * .31830989;
+  aqWaterTS(st, T, Z); vec4 e = vec4(1.); if (W) e = vec4(aqShade(st + vec3(R, R * .15, 0.)), aqShade(st + vec3(-R, R * .15, 0.)), aqShade(st + vec3(0., R * .15, R)), aqShade(st + vec3(0., R * .15, -R)));
+  o0 = uvec4(h2(D.r, D.g), h2(D.b, L.r), h2(L.g, L.b), h2(A.r, A.g)); o1 = uvec4(h2(A.b, S.r), h2(S.g, S.b), h2(G.r, G.g), h2(G.b, 0.)); o2 = uvec4(h2(T.r, T.g), h2(T.b, in_), h2(Z.r, Z.g), h2(Z.b, gr.y));
+  o3 = uvec4(h2(la, gr.x), h2(uAq[14].w < .01 ? 0. : dot(sun, vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4), in_ > .5 ? aqShade(st) : 1.), h2(e.x, e.y), h2(e.z, e.w)); }`.replace(/NODE_STEPS/g, 'vec4(.46, .74, .060, .070)') });
 }
 // all nodes of the tank, three texels each
 function setNodes(list, nW, high) {
@@ -1063,49 +1097,56 @@ function setNodes(list, nW, high) {
 }
 // The same for things that stand still: every frond of moss is one place with one slope. Its colour, light and water are found together and multiplied
 // out for the old and the young end of the frond, so a corner of a strand blends two numbers instead of working through the whole light.
-// numbers: 0 light passed by water, inside; 1 light scattered by water, openness; 2 lamp, open to the lamp, sun, exposure; 3, 4 caustics and shade at eight
-// places of the frond; 5 to 10 six colours: what does not depend on caustics and shade, what depends on both, what on shade only, each old and young,
-// then the shine of the window and of the lamp
-const SITE_K = 11, SITES = { n: 0, rows: 0, data: null, mat: null, scene: null, u: { tNode: NODES.u.tNode, uSy: { value: 0 }, uSh: { value: 1 } } };
-const SITE_V = `attribute float aId; uniform highp usampler2D tNode; uniform int uSy, uSh; vec2 sQ = vec2(0.); uvec4 siteBits(int k){ int i = int(aId + .5); return texelFetch(tNode, ivec2(i & 127, uSy + (i >> 7) + uSh * k), 0); } vec4 site(int k){ return uintBitsToFloat(siteBits(k)); }\n`;
-function setSites(list) {                                   // list: { p, n, a, b, c, v } = middle, slope; across, along and forwards; (health, tint)
-  const rows = Math.max(1, Math.ceil(list.length / 128)), D = new Float32Array(640 * rows * 4); list.forEach((o, i) => { D.set([o.p.x, o.p.y, o.p.z, o.v[0], o.n.x, o.n.y, o.n.z, o.v[1], ...o.a, 0, ...o.b, 0, ...o.c, 0], (i >> 7) * 2560 + (i & 127) * 20); });
+// block 0, in halves: six colours (what does not depend on caustics and shade, what depends on both, what on shade only, each old and young), the shine of
+// the window and of the lamp, light passed by water, inside, light scattered by water, openness. Block 1: lamp, open to the lamp, sun, exposure; caustics
+// and shade at eight places of the frond
+const SITE_K = 2, SITES = { n: 0, rows: 0, data: null, mat: null, scene: null, u: { tNode: NODES.u.tNode, uSy: { value: 0 }, uSh: { value: 1 } } };
+const SITE_V = `attribute float aId; uniform highp usampler2DArray tNode; uniform int uSy, uSh; vec2 sQ = vec2(0.); uvec4 site(int g, int l){ int i = int(aId + .5); return texelFetch(tNode, ivec3(i & 127, uSy + (i >> 7) + uSh * g, l), 0); }\n${HALVES}`;
+function setSites(list) {                                   // list: { p, n, a, b, c, g, v } = middle, slope; across, along and forwards; growth at which it appears, (health, tint)
+  const rows = Math.max(1, Math.ceil(list.length / 128)), D = new Float32Array(640 * rows * 4); list.forEach((o, i) => { D.set([o.p.x, o.p.y, o.p.z, o.v[0], o.n.x, o.n.y, o.n.z, o.v[1], ...o.a, o.g, ...o.b, 0, ...o.c, 0], (i >> 7) * 2560 + (i & 127) * 20); });
   SITES.data?.dispose(); const t = SITES.data = new THREE.DataTexture(D, 640, rows, THREE.RGBAFormat, THREE.FloatType); t.needsUpdate = true; SITES.n = list.length; SITES.rows = rows; NODES.cut = true;
   if (!SITES.mat) {
     SITES.mat = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, tSite: { value: null }, uSy: SITES.u.uSy, uSh: SITES.u.uSh, uVP: { value: new THREE.Matrix4() }, ...NODES.lit, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } },
       vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
-      fragmentShader: 'layout(location = 0) out highp uvec4 oN; uniform int uSy, uSh; uniform mat4 uVP; uniform highp sampler2D tSite;\n#undef texture2D\n#define texture2D(s, u) textureLod(s, u, 0.)\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n#define vLa vec4(aqInside(p), aqGrid(p), 1.)\n' + AQ_LIGHT + PLANT_F + LIGHT_U + 'uniform float envMapIntensity; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;\n#define viewMatrix mat4(1.)\n' + FULL_FN + GROW_V + /* glsl */`
+      fragmentShader: OUT4 + 'uniform int uSy, uSh; uniform mat4 uVP; uniform highp sampler2D tSite;\n#undef texture2D\n#define texture2D(s, u) textureLod(s, u, 0.)\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n#define vLa vec4(aqInside(p), aqGrid(p), 1.)\n' + AQ_LIGHT + PLANT_F + LIGHT_U + 'uniform float envMapIntensity; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;\n#define viewMatrix mat4(1.)\n' + FULL_FN + GROW_V + /* glsl */`
+uint h2(float a, float b){ return packHalf2x16(vec2(a, b)); }
 void main(){
-  ivec2 q = ivec2(gl_FragCoord.xy); q.y -= uSy; int k = q.y / uSh; ivec2 t = ivec2(q.x * 5, q.y - k * uSh); vec4 s0 = texelFetch(tSite, t, 0), s1 = texelFetch(tSite, t + ivec2(1, 0), 0); vec3 p = s0.xyz; vec4 o = vec4(0.);
-  if (dot(s1.xyz, s1.xyz) > .5) {
-    if (k < 2) { vec3 T, S; aqWaterTS(p, T, S); o = k == 0 ? vec4(T, aqInside(p)) : vec4(S, aqGrid(p).y); }
-    else if (k == 2) { vec4 c = uVP * vec4(p, 1.); o = vec4(aqLampAt(p), aqGrid(p).x, uAq[14].w < .01 ? 0. : dot(aqSunBeam(p), vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4), aqExpo((c.xy / max(c.w, 1e-3) * .5 + .5) * uAq[11].xy)); }
-    else if (k < 5) {
-      mat3 M = mat3(texelFetch(tSite, t + ivec2(2, 0), 0).xyz, texelFetch(tSite, t + ivec2(3, 0), 0).xyz, texelFetch(tSite, t + ivec2(4, 0), 0).xyz); uvec4 h;
-      for (int i = 0; i < 4; i++) { float y = .1 + .3 * float((k - 3) * 2 + (i >> 1)), x = (i & 1) == 0 ? -.25 : .25; vec3 a = p + M * vec3(x, y - .5, .42 * y * y - .105); h[i] = packHalf2x16(vec2(dot(aqCaustic(a), vec3(.3333)), aqShade(a))); }
-      oN = h; return;
-    }
-    else { vec3 D, S, L, G, A; float in_ = aqInside(p); aqFull(p, s1.xyz, normalize(uAq[8].xyz - p), .75, .04, in_, aqGrid(p), aqLampAt(p), aqSunBeam(p), D, S, L, G, A); vec3 m = vec3(0., s0.w, s1.w), C0 = aqGrow(aqLeaf(${MOSS_C('m')}, 0., m.y), p), C1 = aqGrow(aqLeaf(${MOSS_C('m')}, 1., m.y), p);
-      vec3 P0 = C0 * D, P1 = C1 * D, Q0 = C0 * L, Q1 = C1 * L, R0 = C0 * A, R1 = C1 * A; o = k == 5 ? vec4(P0, P1.r) : k == 6 ? vec4(P1.gb, Q0.rg) : k == 7 ? vec4(Q0.b, Q1) : k == 8 ? vec4(R0, R1.r) : k == 9 ? vec4(R1.gb, S.rg) : vec4(S.b, G); }
+  ivec2 q = ivec2(gl_FragCoord.xy); q.y -= uSy; int g = q.y / uSh; ivec2 t = ivec2(q.x * 5, q.y - g * uSh); vec4 s0 = texelFetch(tSite, t, 0), s1 = texelFetch(tSite, t + ivec2(1, 0), 0), s2 = texelFetch(tSite, t + ivec2(2, 0), 0); vec3 p = s0.xyz; o0 = o1 = o2 = o3 = uvec4(0u);
+  if (dot(s1.xyz, s1.xyz) < .5 || s2.w > uAq[12].x + .04) return; vec2 gr = aqGrid(p); float la = aqLampAt(p); vec3 sun = aqSunBeam(p);
+  if (g == 1) {
+    vec4 c = uVP * vec4(p, 1.); o0.xy = uvec2(h2(la, gr.x), h2(uAq[14].w < .01 ? 0. : dot(sun, vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4), aqExpo((c.xy / max(c.w, 1e-3) * .5 + .5) * uAq[11].xy)));
+    mat3 M = mat3(s2.xyz, texelFetch(tSite, t + ivec2(3, 0), 0).xyz, texelFetch(tSite, t + ivec2(4, 0), 0).xyz); uint h[8];
+    for (int i = 0; i < 8; i++) { float y = .1 + .3 * float(i >> 1), x = (i & 1) == 0 ? -.25 : .25; vec3 a = p + M * vec3(x, y - .5, .42 * y * y - .105); h[i] = h2(dot(aqCaustic(a), vec3(.3333)), aqShade(a)); }
+    o1 = uvec4(h[0], h[1], h[2], h[3]); o2 = uvec4(h[4], h[5], h[6], h[7]); return;
   }
-  oN = floatBitsToUint(o); }` });
+  vec3 D, S, L, G, A, T, Z; float in_ = aqInside(p); aqWaterTS(p, T, Z); aqFull(p, s1.xyz, normalize(uAq[8].xyz - p), .75, .04, in_, gr, la, sun, D, S, L, G, A); vec3 m = vec3(0., s0.w, s1.w), C0 = aqGrow(aqLeaf(${MOSS_C('m')}, 0., m.y), p), C1 = aqGrow(aqLeaf(${MOSS_C('m')}, 1., m.y), p);
+  vec3 P0 = C0 * D, P1 = C1 * D, Q0 = C0 * L, Q1 = C1 * L, R0 = C0 * A, R1 = C1 * A; o0 = uvec4(h2(P0.r, P0.g), h2(P0.b, P1.r), h2(P1.g, P1.b), h2(Q0.r, Q0.g)); o1 = uvec4(h2(Q0.b, Q1.r), h2(Q1.g, Q1.b), h2(R0.r, R0.g), h2(R0.b, R1.r)); o2 = uvec4(h2(R1.g, R1.b), h2(S.r, S.g), h2(S.b, G.r), h2(G.g, G.b));
+  o3 = uvec4(h2(T.r, T.g), h2(T.b, in_), h2(Z.r, Z.g), h2(Z.b, gr.y)); }` });
     SITES.scene = new THREE.Scene(); const m = new THREE.Mesh(fullTri(), SITES.mat); m.frustumCulled = false; SITES.scene.add(m);
   } SITES.mat.uniforms.tSite.value = t;
+}
+// a picture of four sheets that are painted at once: three.js has no such target, so it is made by hand and handed over
+function makeSheets(renderer, h) {
+  const gl = renderer.getContext(), P = renderer.properties, A = gl.TEXTURE_2D_ARRAY, t = gl.createTexture(), fb = gl.createFramebuffer(), rt = new THREE.WebGLRenderTarget(128, h, { count: 4, depthBuffer: false, generateMipmaps: false }), tex = new THREE.DataArrayTexture(null, 1, 1, 1);
+  renderer.state.bindTexture(A, t); gl.texStorage3D(A, 1, gl.RGBA32UI, 128, h, 4); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(A, k, v);
+  renderer.state.bindFramebuffer(gl.FRAMEBUFFER, fb); for (let i = 0; i < 4; i++) gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, t, 0, i); gl.drawBuffers([0, 1, 2, 3].map((i) => gl.COLOR_ATTACHMENT0 + i));
+  renderer.setRenderTargetFramebuffer(rt, fb); P.get(tex).__webglTexture = t; tex.version = 0;
+  return { h, rt, tex, alive: () => P === renderer.properties && P.get(tex).__webglTexture === t, dispose() { rt.dispose(); if (P.get(tex).__webglTexture === t) { P.remove(tex); gl.deleteTexture(t); gl.deleteFramebuffer(fb); } } };
 }
 // at the start of a frame. now: the picture has jumped and the old numbers are of no use
 function paintNodes(renderer, camera, now, stems, moss) {
   const a = renderer.autoClear, Hn = NODES.data ? NODES.rows * NODE_K : 0, Hs = SITES.data ? SITES.rows * SITE_K : 0, H = Hn + Hs; if (!H) return;
-  if (!NODES.two || NODES.two[0].height !== H) { for (const q of NODES.two || []) q.dispose(); NODES.two = [0, 1].map(() => new THREE.WebGLRenderTarget(128, H, { format: THREE.RGBAIntegerFormat, type: THREE.UnsignedIntType, internalFormat: 'RGBA32UI', minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, depthBuffer: false })); NODES.cut = true; }
-  const { two } = NODES, now_ = now || NODES.cut; two.reverse(); renderer.autoClear = false; const part = (y, h, scene) => { two[0].viewport.set(0, y, 128, h); renderer.setRenderTarget(two[0]); renderer.render(scene, NODES.cam); };
+  if (!NODES.two || NODES.two[0].h !== H || !NODES.two[0].alive()) { for (const q of NODES.two || []) q.dispose(); NODES.two = [makeSheets(renderer, H), makeSheets(renderer, H)]; NODES.cut = true; }
+  const { two } = NODES, now_ = now || NODES.cut; two.reverse(); renderer.autoClear = false; const part = (y, h, scene) => { two[0].rt.viewport.set(0, y, 128, h); renderer.setRenderTarget(two[0].rt); renderer.render(scene, NODES.cam); };
   if (Hn && stems) part(0, Hn, NODES.scene); if (Hs && moss) { SITES.u.uSy.value = Hn; SITES.u.uSh.value = SITES.rows; SITES.mat.uniforms.uVP.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); part(Hn, Hs, SITES.scene); }
-  renderer.autoClear = a; NODES.u.tNode.value = two[now_ ? 0 : 1].texture; NODES.cut = false;
+  renderer.autoClear = a; NODES.u.tNode.value = two[now_ ? 0 : 1].tex; NODES.cut = false;
 }
 const STEM_VB = /* glsl */`
 #ifndef AQ_NLIT
 bool isStalk = aU.x < -2.;
 if (isStalk) {
-  bool up = position.y > 0., lng = abs(position.y) > .8; vec4 e = node(lng ? (up ? 12 : 11) : up ? 2 : 1), f = node(up ? 4 : 3); if (lng) f.xyz = node(12).xyz - node(11).xyz; f.xyz = normalize(cross(f.xyz, uAq[8].xyz - e.xyz) + vec3(1e-4, 0., 0.));
-  float c = up ? n5.w : n5.z; transformed = e.xyz + f.xyz * position.x * e.w;
+  bool up = position.y > 0., lng = abs(position.y) > .8; uvec4 E = lng ? node(1, up ? 1 : 0) : node(0, up ? 2 : 1), F = node(0, 3); vec3 e = uintBitsToFloat(E.xyz); vec2 wc = unpackHalf2x16(E.w); vec4 f = halves(up ? F.zw : F.xy); if (lng) f.xyz = uintBitsToFloat(node(1, 1).xyz) - uintBitsToFloat(node(1, 0).xyz); f.xyz = normalize(cross(f.xyz, uAq[8].xyz - e.xyz) + vec3(1e-4, 0., 0.));
+  float c = wc.y; transformed = e + f.xyz * position.x * wc.x;
   vS = vec4(aT, fract(nD.w * 7.3), c, clamp((nS.x + f.w) / 20., 0., 1.)); vSu = vec2(-3., f.w); vSt = vec4(f.xyz, position.x);
 } else
 #endif
@@ -1179,7 +1220,7 @@ function buildStems(ctx) {
       vk: `{ vec3 C = aqGrow(aqLeaf(${deep}, mix(${tip}, ${tip2}, smoothstep(.35, 1., fract(vSk * 13.7))), clamp(vS.x * .42 + vS.z * .62 + vS.w * .12 - .05, 0., 1.), vS.y), vAqW), N = normalize(vNormal), V = normalize(vViewPosition); float E = ${trans};
         if (vSu.x < -2.) { float x = clamp(vSt.w, -.98, .98); N = normalize(normalize((viewMatrix * vec4(vSt.xyz, 0.)).xyz) * x + V * sqrt(1. - x * x) + (viewMatrix * vec4(0., .55, 0., 0.)).xyz); E *= .45 + .75 * (1. - vSt.w * vSt.w); }${leaf ? ' aqNodeFull' : ' aqVertexFull'}(vAqW, N, V, C, E, gl_Position); }`,
       vp: PUSH_V(high) + STEM_VP(key === 'W') + (near ? '' : PLANT_F) + (near ? '#define NEARM\n' + NEAR_V + 'attribute vec3 aO; attribute vec3 aK;' + (key === 'F' ? 'attribute vec3 aM;' : '') : ''), uniforms: near ? { ...PUSH.u, ...NODES.u, ...N1 } : { ...PUSH.u, ...NODES.u }, vt: UPN(key === 'W' ? '.6' : '.38'), vb: STEM_VB, fp: (near ? 'varying float vNm;' : '') + 'varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;' + (near && key === 'F' ? 'vec3 lfG;' : '') + PLANT_F,
-      vn: 'nP = ivec2(int(aId + .5) & 127, int(aId + .5) >> 7); vec4 nS = texelFetch(tStem, ivec2(nP.x * 3 + 1, nP.y), 0), nD = texelFetch(tStem, ivec2(nP.x * 3 + 2, nP.y), 0), n0 = node(0), n5 = node(5); float ncr = cos(nS.y), nsr = sin(nS.y);\n' + (near ? 'vNm = nearM(node(9).xyz);' + (key === 'F' ? ' objectNormal = normalize(mix(objectNormal, aM, vNm));' : '') : '') + 'objectNormal = vec3(objectNormal.x * ncr - objectNormal.z * nsr, objectNormal.y, objectNormal.x * nsr + objectNormal.z * ncr);',
+      vn: 'nP = ivec2(int(aId + .5) & 127, int(aId + .5) >> 7); vec4 nS = texelFetch(tStem, ivec2(nP.x * 3 + 1, nP.y), 0), nD = texelFetch(tStem, ivec2(nP.x * 3 + 2, nP.y), 0), n0; uvec4 nB = node(0, 0); n0 = vec4(uintBitsToFloat(nB.xyz), unpackHalf2x16(nB.w).x); vec2 n5 = vec2(float(nB.w >> 16 & 511u) / 511., float(nB.w >> 25) / 127.); float ncr = cos(nS.y), nsr = sin(nS.y);\n' + (near ? 'vNm = nearM(uintBitsToFloat(node(1, 2).xyz));' + (key === 'F' ? ' objectNormal = normalize(mix(objectNormal, aM, vNm));' : '') : '') + 'objectNormal = vec3(objectNormal.x * ncr - objectNormal.z * nsr, objectNormal.y, objectNormal.x * nsr + objectNormal.z * ncr);',
       fc: (near ? `{ float sk = fract(vSk * 13.7); diffuseColor.rgb = aqLeaf(${deep}, mix(${tip}, ${tip2}, smoothstep(.35, 1., sk)), clamp(vS.x * .42 + vS.z * .62 + vS.w * .12 - .05, 0., 1.), vS.y); }` : 'diffuseColor.rgb = vec3(1.);') + `
       if (vSu.x < -2.) { float fw = fwidth(vSt.w), near = 1. - smoothstep(.12, .6, fw); float n = texture2D(tAqN, vec2(vSt.w * .05 + vSk * 9., vAqW.y * .10)).g, n2 = texture2D(tAqN, vec2(vSk * 5., vAqW.y * .035)).r, ring = exp(-pow(vSu.y / .045, 2.)); diffuseColor.rgb *= 1. + near * ((n - .5) * .55 + (n2 - .5) * .5 - ring * .30 + .18 * exp(-pow((vSu.y + .10) / .05, 2.))); }` + (key === 'W' && near ? `
       else { float x = clamp(vSu.y, -1., 1.); diffuseColor.rgb *= 1. + .10 - .34 * x * x + .22 * (texture2D(tAqN, vec2(clamp(vSu.x, 0., 1.) * .35 + vSk * 7., vS.y)).g - .5); }                                // a round needle` : key === 'W' ? `
@@ -2898,15 +2939,24 @@ export function createScene(canvas, opts = {}) {
   const freeRect = () => ({ x: AQ[72], y: AQ[73], w: Math.max(0.2, (viewW - frameNow.left - frameNow.right) / viewW), h: Math.max(0.2, (viewH - frameNow.top - frameNow.bottom) / viewH) });
   function drawVial() { if (!vial.mesh.visible) return; renderer.autoClear = false; renderer.render(vial.scene, dblur.cam); renderer.autoClear = true; }
   TXL.fresh = () => { roomDirty = true; };
-  let shKey = null; const shOff = [];
+  let shKey = null, shStill = NaN, shBase = null, shOld = 0;
   const shCol = new THREE.Color();
   function turnShade() { SHADE.fresh = false; const rt = SHADE.next; SHADE.next = SHADE.rt; SHADE.rt = rt; renderer.properties.get(SHADE.tex).__webglTexture = renderer.properties.get(rt.texture).__webglTexture; }
   function castShade() {                                    // the lamp's view of the tank: one small depth picture
     const c = SHADE.cam, H = ctx.H + 2, sx = 0.16, sz = 0.30, X = ctx.hL + 1 + H * sx / 2, Z = ctx.hW + 1 + H * sz / 2; aqSet(26, sx, sz, W.lamp > 0.02 ? 0.86 : 0, H);
     c.projectionMatrix.set(1 / X, sx / X, 0, -H * sx / 2 / X, 0, -sz / Z, -1 / Z, H * sz / 2 / Z, 0, -2 / H, 0, 1, 0, 0, 0, 1); c.projectionMatrixInverse.copy(c.projectionMatrix).invert(); c.matrixWorld.identity(); c.matrixWorldInverse.identity();
-    const keep8 = [AQ[32], AQ[33], AQ[34]]; bind(c, 512, 512, -1); aqSet(8, 0, ctx.H + 40, 26); const q = AQ[96 + 3]; AQ[99] = 0; tankG.traverse((o) => { if (o.isMesh) { const on = casts(o); if (on) o.layers.enable(3); else o.layers.disable(3); } }); const mossN = T.moss.mesh.count; T.moss.mesh.count = Math.min(mossN, 700);
-    const ca = renderer.getClearAlpha(); renderer.getClearColor(shCol); renderer.setClearColor(0x000000, 0); const rt = SHADE.next; renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, c); renderer.setRenderTarget(null); SHADE.fresh = true; if (!renderer.properties.get(SHADE.tex).__webglTexture) turnShade(); renderer.setClearColor(shCol, ca); T.moss.mesh.count = mossN; AQ[99] = q; AQ[32] = keep8[0]; AQ[33] = keep8[1]; AQ[34] = keep8[2]; void shOff;
+    const keep8 = [AQ[32], AQ[33], AQ[34]]; bind(c, 512, 512, -1); aqSet(8, 0, ctx.H + 40, 26); const q = AQ[96 + 3]; AQ[99] = 0; const mossN = T.moss.mesh.count; T.moss.mesh.count = Math.min(mossN, 700);
+    // stones, wood and equipment stand still: they are drawn into a picture of their own, and only again after a change. Plants sway: they are added on a
+    // copy of it
+    let sum = H * 7 + ctx.id * 3.1; for (let i = 48; i < 56; i++) sum += Math.round(AQ[i] * 150) * (i - 40);      // growth and health move slowly
+    const still = [], sway = []; tankG.traverse((o) => { if (!o.isMesh) return; o.layers.disable(3); if (!casts(o)) return; if (SWAYS.has(idOf(o))) { sway.push(o); return; } still.push(o); let v = 1; for (let u = o; u && u !== tankG; u = u.parent) v &= u.visible ? 1 : 0; const e = o.matrixWorld.elements; sum += v * (o.id * 0.37 + o.geometry.id * 1.7 + (o.count || 1) * 0.011 + e[12] * 3.3 + e[13] * 5.1 + e[14] * 7.7 + e[0] * 11.3 + e[2] * 13.1 + e[5] * 17.9 + Math.min(o.geometry.drawRange.count, 1e7) * 1e-4); });
+    const ca = renderer.getClearAlpha(), ac = renderer.autoClear, P = renderer.properties, base = SHADE.base, rt = SHADE.next; renderer.getClearColor(shCol); renderer.setClearColor(0x000000, 0);
+    if (Math.abs(sum - shStill) > 1e-3 || shBase !== shadeKey || ++shOld > 60 || !P.get(base).__webglFramebuffer) { shStill = sum; shBase = shadeKey; shOld = 0; for (const o of still) o.layers.enable(3); renderer.setRenderTarget(base); renderer.clear(); renderer.render(scene, c); for (const o of still) o.layers.disable(3); }
+    renderer.setRenderTarget(rt); { const gl = renderer.getContext(), st = renderer.state, a = P.get(base).__webglFramebuffer, b = P.get(rt).__webglFramebuffer; st.bindFramebuffer(gl.READ_FRAMEBUFFER, a); st.bindFramebuffer(gl.DRAW_FRAMEBUFFER, b); gl.blitFramebuffer(0, 0, rt.width, rt.height, 0, 0, rt.width, rt.height, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST); st.bindFramebuffer(gl.READ_FRAMEBUFFER, null); st.bindFramebuffer(gl.FRAMEBUFFER, b); }
+    if (sway.length) { for (const o of sway) o.layers.enable(3); renderer.autoClear = false; renderer.render(scene, c); renderer.autoClear = ac; for (const o of sway) o.layers.disable(3); }
+    renderer.setRenderTarget(null); SHADE.fresh = true; if (!P.get(SHADE.tex).__webglTexture) turnShade(); renderer.setClearColor(shCol, ca); T.moss.mesh.count = mossN; AQ[99] = q; AQ[32] = keep8[0]; AQ[33] = keep8[1]; AQ[34] = keep8[2];
   }
+  const SWAYS = new Set(['moss', 'stems', 'floats', 'anubias', 'vine']), idOf = (o) => { let u = o; while (u && u !== tankG) { if (u.userData.id) return u.userData.id; u = u.parent; } return ''; };
   const CASTS = new Set(['wood', 'stone', 'cave', 'decor', 'plant', 'leaf', 'filter', 'heater']);
   const casts = (o) => { let u = o, t = null; while (u && u !== tankG) { t ||= u.userData.type; u = u.parent; } return CASTS.has(t) && !(o.material.transparent && !o.material.depthWrite); };
   const camKey = () => `${camera.fov.toFixed(3)},${camera.zoom.toFixed(3)},${camera.view.offsetX.toFixed(1)},${camera.view.offsetY.toFixed(1)}`;
@@ -3012,7 +3062,7 @@ export function createScene(canvas, opts = {}) {
     tray, cine, sights, gaze, lens: () => ({ view, ok: foc.ok, id: foc.id, type: foc.type, hidden: foc.cutK > 0.6, len: foc.len }), get land() { return T?.land || null; }, landHit: (cx, cy) => { aimRay(cx, cy); return T?.land?.hit(ray) || null; },
     mindOf: (id, type) => (type === 'crab' ? life?.mindOf(id) : creatures.mindOf?.(id, type)), get life() { return life; },
     startle: (p, r) => creatures?.startle?.(p, r),
-    three: { scene, camera, renderer }, debug: { near, SHADE, look(p, w, pitch = 0.2, yaw = -0.4) { foc.id = 'look' + w + p.x; foc.type = 'spot'; foc.spot = { p, w, pitch, yaw }; foc.staged = null; foc.ok = false; goView('close', true); }, shared, AQ, W, step, soft: softF, PUSH, creatures: () => creatures, frame: () => ({ view, ...frameNow, fov: camera.fov, pitch: camN.pitch, foc, zm }), march, S: () => S }, update, setView(name, instant) { if (!ctx) update({}); if (name !== 'close') release(); goView(name, instant); }, focus, arrange, bench: benchApi, zoomBy, panBy, zoom: () => (view === 'close' ? foc.z : zm.to.z), stir: (a) => { W.stir = clamp(W.stir + a, 0, 3); }, zoomReset: () => zoomReset(false), setFrame, effect: (n, p) => { if (!ctx) update({}); return fx.run(n, p); },
+    three: { scene, camera, renderer }, debug: { near, SHADE, NODES, look(p, w, pitch = 0.2, yaw = -0.4) { foc.id = 'look' + w + p.x; foc.type = 'spot'; foc.spot = { p, w, pitch, yaw }; foc.staged = null; foc.ok = false; goView('close', true); }, shared, AQ, W, step, soft: softF, PUSH, creatures: () => creatures, frame: () => ({ view, ...frameNow, fov: camera.fov, pitch: camN.pitch, foc, zm }), march, S: () => S }, update, setView(name, instant) { if (!ctx) update({}); if (name !== 'close') release(); goView(name, instant); }, focus, arrange, bench: benchApi, zoomBy, panBy, zoom: () => (view === 'close' ? foc.z : zm.to.z), stir: (a) => { W.stir = clamp(W.stir + a, 0, 3); }, zoomReset: () => zoomReset(false), setFrame, effect: (n, p) => { if (!ctx) update({}); return fx.run(n, p); },
     groundAt: (x, z) => (ctx ? ctx.groundAt(x, z) : 0), perches, sdf: solids.fn, soft: softF.fn, pushers: PUSH.in, pick, siphonAt, orbit(dx, dy) { orb.tx = clamp(orb.tx - dx * 0.0045, -0.436, 0.436); orb.ty = clamp(orb.ty + dy * 0.003, -0.12, 0.35); }, handOrbit, handZoom, handy, tick, resize, dispose,
   };
 }
