@@ -14,7 +14,7 @@
 import * as THREE from 'three';
 import { createCreatures } from './creatures.js';
 import { createTrayView } from './tray.js';
-import { terrain, buildLand } from './land.js';
+import { terrain, buildLand, DEW } from './land.js';
 import { createLandLife } from './landlife.js';
 import { buildDecor, ITEMS, inside, sizeK } from './decor.js';
 import { createCritters } from './critters.js';
@@ -78,7 +78,15 @@ class Geo {
     g.dispose();
     return this;
   }
-  build() {
+  // long: no edge stays longer than this (cm, 0 = as it is). Smooth light is worked out at the corners, so they must not be too far apart. An edge is
+  // always cut in its middle, whichever side asks for it, so no cracks open between neighbours
+  build(long = 7) {
+    if (long) {
+      const { p, n, uv, c, m } = this, L = long * long, mid = new Map(), out = [], todo = this.i, d2 = (a, b) => (p[a * 3] - p[b * 3]) ** 2 + (p[a * 3 + 1] - p[b * 3 + 1]) ** 2 + (p[a * 3 + 2] - p[b * 3 + 2]) ** 2;
+      const half = (a, b) => { const k = a < b ? a * 1e6 + b : b * 1e6 + a; let q = mid.get(k); if (q !== undefined) return q; q = p.length / 3; mid.set(k, q); for (let i = 0; i < 3; i++) { p.push((p[a * 3 + i] + p[b * 3 + i]) / 2); c.push((c[a * 3 + i] + c[b * 3 + i]) / 2); } const x = n[a * 3] + n[b * 3], y = n[a * 3 + 1] + n[b * 3 + 1], z = n[a * 3 + 2] + n[b * 3 + 2], l = Math.hypot(x, y, z) || 1; n.push(x / l, y / l, z / l); for (let i = 0; i < 2; i++) { uv.push((uv[a * 2 + i] + uv[b * 2 + i]) / 2); m.push((m[a * 2 + i] + m[b * 2 + i]) / 2); } return q; };
+      while (todo.length) { const z = todo.pop(), y = todo.pop(), x = todo.pop(), a = d2(x, y), b = d2(y, z), e = d2(z, x), q = Math.max(a, b, e); if (q <= L) { out.push(x, y, z); continue; } const [u, v, w] = q === a ? [x, y, z] : q === b ? [y, z, x] : [z, x, y], h = half(u, v); todo.push(u, h, w, h, v, w); }
+      this.i = out;
+    }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
@@ -211,7 +219,7 @@ function makeShade(S = 512) {
   // Materials write the height themselves (alphahash_fragment in patchChunks), so no second pass is needed to copy the depth. They also have the
   // finished picture bound while they draw, and a picture cannot be read and written at once: two of them take turns behind one shared texture.
   const one = () => { const t = new THREE.WebGLRenderTarget(S, S, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false }); return t; };
-  SHADE.rt = one(); SHADE.next = one(); const h = new THREE.Texture(); h.version = 0; h.minFilter = h.magFilter = THREE.NearestFilter; h.generateMipmaps = false; SHADE.tex = shareTex(h);      // version 0: three.js binds it as it is and never uploads
+  SHADE.rt = one(); SHADE.next = one(); SHADE.base = one(); const h = new THREE.Texture(); h.version = 0; h.minFilter = h.magFilter = THREE.NearestFilter; h.generateMipmaps = false; SHADE.tex = shareTex(h);      // version 0: three.js binds it as it is and never uploads
   const c = SHADE.cam = new THREE.Camera(); c.layers.set(3); c.matrixAutoUpdate = false; c.isOrthographicCamera = true;
 }
 
@@ -223,11 +231,13 @@ uniform sampler2D tAqC;
 uniform sampler2D tAqN;
 uniform sampler2D tAqD;
 #define AQ_SCREEN (uAq[11].w > .5 && uAq[11].w < 1.5)
-vec3 aqGrade(vec3 c, vec2 fc){
-  // exposure, vignette around the free part of the frame, filmic curve, split tone, grain
-  c = max(c, 0.) * uAq[11].z;
+#define AQ_LENS (uAq[11].w > 1.5)
+#define AQ_FINE (1. + (fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584)))) + 2. - 4. * fract(uAq[11].w)) * vec3(.0104, .0104, .0208))      // the lens keeps 6 bits after the point: a grain of the same size hides the steps, see lensTarget
+float aqExpo(vec2 fc){                                    // exposure, vignette around the free part of the frame
   vec2 q = (fc / uAq[11].xy - uAq[18].xy) * vec2(min(1., uAq[11].x / uAq[11].y), 1.);
-  c *= 1. - uAq[18].z * smoothstep(.12, .95, length(q));
+  return uAq[11].z * (1. - uAq[18].z * smoothstep(.12, .95, length(q)));
+}
+vec3 aqCurve(vec3 c){                                    // filmic curve, split tone
   float l0 = dot(c, vec3(.2126, .7152, .0722));
   vec3 x = c * .62;
   x = (x * (2.51 * x + .03)) / (x * (2.43 * x + .59) + .14);
@@ -238,10 +248,11 @@ vec3 aqGrade(vec3 c, vec2 fc){
   x = mix(x, x * vec3(.95, .99, 1.055), (1. - smoothstep(0., .35, l)) * .5);  // cool shadows
   x = mix(x, x * vec3(1.025, 1.0, .965), smoothstep(.4, 1., l));              // warm lights
   x = clamp(x, 0., 1.);
-  x = mix(12.92 * x, 1.055 * pow(x, vec3(1. / 2.4)) - .055, step(.0031308, x));
-  vec3 h = fract(vec3(fc.xyx) * .1031 + uAq[18].w * .137); h += dot(h, h.yzx + 33.33); float n = fract((h.x + h.y) * h.z);
-  return x + (n - .5) * .011;
+  return mix(12.92 * x, 1.055 * pow(x, vec3(1. / 2.4)) - .055, step(.0031308, x));
 }
+vec3 aqGrain(vec3 x, vec2 fc){ vec3 h = fract(vec3(fc.xyx) * .1031 + uAq[18].w * .137); h += dot(h, h.yzx + 33.33); return x + (fract((h.x + h.y) * h.z) - .5) * .011; }
+vec3 aqFilmic(vec3 c, vec2 fc){ return aqGrain(aqCurve(c), fc); }
+vec3 aqGrade(vec3 c, vec2 fc){ return aqFilmic(max(c, 0.) * aqExpo(fc), fc); }
 `;
 // everything that needs the world position of a fragment
 const AQ_LIGHT = /* glsl */`
@@ -265,12 +276,12 @@ const vec2 AQ_B[9] = vec2[9](vec2(.10691, .21006), vec2(-.38231, -.14321), vec2(
 float aqShade(vec3 p){
   if (uAq[26].z < .01) return 1.;
   vec2 k = .5 / (uAq[0].xy + 1. + .5 * uAq[26].w * uAq[26].xy), uv = (p.xz + (p.y - .5 * uAq[26].w) * uAq[26].xy) * k; uv = vec2(uv.x + .5, .5 - uv.y); vec2 cm = vec2(k.x, k.y);
-  float an = fract(52.9829 * fract(AQ_NOISE)) * 6.2832, c = cos(an), s = sin(an); mat2 R = mat2(c, -s, s, c);
+  float an = fract(52.9829 * fract(AQ_NOISE)) * 6.2832; vec4 R = vec4(cos(an), -sin(an), sin(an), cos(an)) * cm.xyxy;      // the spiral turned: two arrows, x and y of every tap go along them
   float H = uAq[26].w, b = 0., n = 0., base = p.y + .22;
-  for (int i = 0; i < 5; i++) { float h = textureLod(tAqS, uv + R * AQ_A[i] * cm, 0.).r * H; if (h > base) { b += h; n += 1.; } }
+  for (int i = 0; i < 5; i++) { float h = textureLod(tAqS, uv + R.xy * AQ_A[i].x + R.zw * AQ_A[i].y, 0.).r * H; if (h > base) { b += h; n += 1.; } }
   if (n < .5) return 1.;
-  float w = clamp((b / n - p.y) * .062, .10, 1.5), l = 0.;
-  cm *= w; for (int i = 0; i < 9; i++) { float h = textureLod(tAqS, uv + R * AQ_B[i] * cm, 0.).r * H; l += 1. - smoothstep(base, base + .35, h); }
+  R *= clamp((b / n - p.y) * .062, .10, 1.5); float l = 9., g = H / .35, o = base / .35;
+  for (int i = 0; i < 9; i++) { float h = clamp(textureLod(tAqS, uv + R.xy * AQ_B[i].x + R.zw * AQ_B[i].y, 0.).r * g - o, 0., 1.); l -= h * h * (3. - 2. * h); }
   return mix(1., l / 9., uAq[26].z);
 }
 vec3 aqCaustic(vec3 p){
@@ -294,17 +305,17 @@ vec3 aqAmbient(vec3 n, vec3 p){
   return (a + uAq[9].rgb * (.45 + .55 * up)) * mix(.16, 1., g.g);
 }
 // absorption and scattering along the part of the view ray that lies in the water
-vec3 aqWaterK(vec3 col, vec3 P, float keep){
+void aqWaterTS(vec3 P, out vec3 T, out vec3 S){      // T: what passes, S: what the water adds
   vec3 ro = uAq[8].xyz, v = P - ro; float tm = length(v); vec3 rd = v / tm, inv = 1. / (rd + vec3(1.3e-5));
   vec3 a = (vec3(-uAq[0].x - .04, -.04, -uAq[0].y - .04) - ro) * inv, b = (vec3(uAq[0].x + .04, uAq[0].z, uAq[0].y + .04) - ro) * inv;
   vec3 mn = min(a, b), mx = max(a, b);
   float t0 = max(max(mn.x, mn.y), max(mn.z, 0.)), t1 = min(min(mx.x, mx.y), min(mx.z, tm)), d = t1 - t0;
-  if (d <= .01) return col;
-  float st = d / 3.; vec3 T = vec3(1.), S = vec3(0.);
+  T = vec3(1.); S = vec3(0.); if (d <= .01) return;
+  float st = d / 3.;
   if (uAq[3].w < 1e-5 && uAq[2].w <= .006) {             // clear water is the same everywhere: what a step takes away is found once
     vec3 ext = uAq[2].rgb + uAq[2].w, tr = exp(-ext * st), k = uAq[3].rgb * (uAq[2].w / ext) * (1. - tr), A = uAq[10].rgb * uAq[1].x;
     for (int i = 0; i < 3; i++) { vec3 p = ro + rd * (t0 + st * (float(i) + .5)); S += T * k * (A * aqLampAt(p) + uAq[4].rgb + aqSunBeam(p) * .35); T *= tr; }
-    return col * T + S * keep;
+    return;
   }
   for (int i = 0; i < 3; i++) {
     vec3 p = ro + rd * (t0 + st * (float(i) + .5));
@@ -314,8 +325,8 @@ vec3 aqWaterK(vec3 col, vec3 P, float keep){
     vec3 ext = uAq[2].rgb + dens, tr = exp(-ext * st);
     S += T * uAq[3].rgb * L * (dens / ext) * (1. - tr); T *= tr;
   }
-  return col * T + S * keep;
 }
+vec3 aqWaterK(vec3 col, vec3 P, float keep){ vec3 T, S; aqWaterTS(P, T, S); return col * T + S * keep; }
 vec3 aqWater(vec3 col, vec3 P){ return aqWaterK(col, P, 1.); }
 `;
 const AQ_REST = /* glsl */`
@@ -343,24 +354,185 @@ const AQ_FUNCS = '#define AQ_NOISE dot(gl_FragCoord.xy, vec2(.06711056, .0058371
 // lamp) is found at the corners and blended across. AQ_VL 2 does so with shade and caustics as well: for shapes smaller than their pattern.
 const VL_IO = 'varying vec4 vLa, vLb, vLt; varying vec3 vLs;';
 const VL_VERT = VL_IO + '\n#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + /* glsl */`
+#ifdef AQ_SITE
+void aqVertexLight(vec3 p){                                 // fronds of moss: everything was found once for the frond, see SITES
+  if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } uvec4 h_ = site(0, 3); vec4 a = halves(h_.xy), b = halves(h_.zw), c = halves(site(1, 0).xy); if (uAq[11].w < .5) { vec3 T, S; aqWaterTS(p, T, S); a.rgb = T; b.rgb = S; }
+  vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
+#ifdef AQ_SITE_NEAR                                         // close up every corner looks for itself
+  if (a.w > .01) vLb = vec4(aqCaustic(p), aqShade(p));
+#else
+  if (a.w > .01) {                                          // caustics and shade: two columns by four rows of places on the frond
+    float y = clamp((sQ.y - .1) * 3.3333, 0., 2.999); uvec4 d = site(1, 1), e = site(1, 2), q = y < 1. ? d : y < 2. ? uvec4(d.zw, e.xy) : e;
+    vec2 h = mix(mix(unpackHalf2x16(q.x), unpackHalf2x16(q.y), sQ.x), mix(unpackHalf2x16(q.z), unpackHalf2x16(q.w), sQ.x), fract(y)); vLb = vec4(vec3(h.x), h.y);
+  }
+#endif
+}
+#elif defined(AQ_NODE)
+void aqVertexLight(vec3 p){
+  if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } uvec4 h_ = node(2, 2), k_ = node(2, 3); vec4 a = halves(h_.xy), b = halves(h_.zw), c = halves(k_.xy); if (uAq[11].w < .5) { vec3 T, S; aqWaterTS(p, T, S); a.rgb = T; b.rgb = S; } vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
+#if AQ_VL == 2 || AQ_VL == 3
+#if AQ_VL == 3
+  if (vLa.x > .01) { vec4 e = halves(k_.zw); vec2 q = min(abs(nQ), 1.3); vLb = vec4(aqCaustic(p), clamp(c.w + q.x * ((nQ.x > 0. ? e.x : e.y) - c.w) + q.y * ((nQ.y > 0. ? e.z : e.w) - c.w), 0., 1.)); }
+#else
+  if (vLa.x > .01) vLb = vec4(aqCaustic(p), aqShade(p));
+#endif
+#endif
+}
+#else
 void aqVertexLight(vec3 p){
   if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; }      // the lamp's shade picture has no light in it
   vec2 g = aqGrid(p); vLa = vec4(aqInside(p), g, aqLampAt(p)); vLb = vec4(1.);
-#if AQ_VL > 1
+#if AQ_VL == 2 || AQ_VL == 3
   if (vLa.x > .01) vLb = vec4(aqCaustic(p), aqShade(p));
 #endif
-  vec3 b = aqSunBeam(p); vLs = aqWaterK(vec3(0.), p, 1.); vLt = vec4(aqWaterK(vec3(1.), p, 0.), uAq[14].w < .01 ? 0. : dot(b, vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4));
+  vec3 b = aqSunBeam(p); vec3 T; aqWaterTS(p, T, vLs); vLt = vec4(T, uAq[14].w < .01 ? 0. : dot(b, vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4));
+}
+#endif
+`;
+// The whole light of one place, with the same formulas as in three.js but put together for what is in a tank: no metal, grey shine, two lamps of
+// known kind. three.js spends about 650 instructions of a graphics chip on it, this spends half. Light that depends on caustics and shade
+// (lamp L, its shine G, sky A) is kept apart, so these two may be found for every point while the rest comes from the corners.
+const FULL_FN = /* glsl */`
+#ifdef AQ_METAL
+#define F_ vec3
+#else
+#define F_ float
+#endif
+F_ aqGgx(vec3 L, vec3 V, vec3 N, float a, float nl, float nv, F_ F0){ vec3 H = normalize(L + V); float nh = clamp(dot(N, H), 0., 1.), vh = clamp(dot(V, H), 0., 1.), a2 = a * a, d = nh * nh * (a2 - 1.) + 1.;
+  float f = exp2((-5.55473 * vh - 6.98316) * vh); return .5 / max(nl * sqrt(a2 + (1. - a2) * nv * nv) + nv * sqrt(a2 + (1. - a2) * nl * nl), 1e-6) * .31830989 * a2 / (d * d) * (F0 * (1. - f) + f); }
+// g: open space, la: falloff of the lamp, sun: beam from the window. D, L, A are multiplied by the colour of the surface, S and G are added
+void aqFull(vec3 p, vec3 N, vec3 V, float ro, F_ F0, float in_, vec2 g, float la, vec3 sun, out vec3 D, out vec3 S, out vec3 L, out vec3 G, out vec3 A){
+  float wet = 1. - smoothstep(uAq[0].z - .05, uAq[0].z + .1, p.y), nv = clamp(dot(N, V), 0., 1.), a = ro * ro; F0 *= mix(1., uAq[1].w, in_ * wet); vec3 Nw = (vec4(N, 0.) * viewMatrix).xyz;
+  L = directionalLights[0].color * uAq[10].rgb * (uAq[1].x * mix(.10 * exp(-.045 * length(p.xz * vec2(.7, 1.))), la * mix(g.x, 1., uAq[26].z * .45), in_) * (in_ > .5 ? 1.75 : 1.));
+  vec3 c1 = directionalLights[1].color * mix(1., .12 * g.y, in_) + sun * in_ * 3.; float n0 = clamp(dot(N, directionalLights[0].direction), 0., 1.), n1 = clamp(dot(N, directionalLights[1].direction), 0., 1.);
+  L *= n0; c1 *= n1; G = L * aqGgx(directionalLights[0].direction, V, N, a, n0, nv, F0); S = c1 * aqGgx(directionalLights[1].direction, V, N, a, n1, nv, F0); L *= .31830989;
+  float up = Nw.y * .5 + .5; vec3 am = (uAq[10].rgb * (uAq[1].x * la * mix(.35, 1., g.x)) * mix(uAq[19].rgb, vec3(.305, .320, .305), up) + uAq[9].rgb * (.45 + .55 * up)) * (mix(.16, 1., g.y) * in_);
+  A = am * (mix(1.12, .66, min(uAq[26].z * 1.2, 1.)) - .26); D = (c1 + ambientLightColor * (1. - in_) + mix(hemisphereLights[0].groundColor, hemisphereLights[0].skyColor, dot(N, hemisphereLights[0].direction) * .5 + .5)) * .31830989 + am * .26;
+  vec3 ibl = textureLod(tEnvI, envMapRotation * Nw, 0.).rgb * (envMapIntensity * mix(1., .12 * g.y, in_)), R = (vec4(mix(reflect(-V, N), N, a), 0.) * viewMatrix).xyz;
+  float mp = ro >= .8 ? 3. - ro * 5. : ro >= .4 ? 5. - ro * 7.5 : ro >= .305 ? (.4 - ro) / .095 + 2. : (.305 - ro) / .095 + 3.;
+  vec3 ra = (ro >= 1. ? textureLod(tEnvI, envMapRotation * R, 0.).rgb : textureLod(tEnvC, envMapRotation * R, 4. - mp).rgb) * (envMapIntensity * mix(1., mix(.25, 1., g.y), in_));
+  vec4 q = ro * vec4(-1., -.0275, -.572, .022) + vec4(1., .0425, 1.04, -.04); float a4 = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * a4 + q.zw;
+  float Em = 1. - ab.x - ab.y; F_ ss = F0 * ab.x + ab.y, Fa = F0 + (1. - F0) * .047619, ms = ss * Fa / (1. - Em * Fa) * Em; S += ra * ss + ibl * ms; D += ibl * (1. - ss - ms);
+}
+`;
+// AQ_VL 3: all of it is found at the corners, a point is left with its colour, the outline and the film curve. For things of a few points across,
+// where the light has no room to change inside a triangle. AQ_VL 4: caustics and shade stay with the point: for leaves large enough to show them.
+const LIGHT_U = `struct DirectionalLight { vec3 direction; vec3 color; }; uniform DirectionalLight directionalLights[2];
+struct HemisphereLight { vec3 direction; vec3 skyColor; vec3 groundColor; }; uniform HemisphereLight hemisphereLights[1];
+uniform vec3 ambientLightColor;
+`;
+const VL_FULL = /* glsl */`
+centroid varying vec3 vVd, vVe;
+#if AQ_VL > 3
+varying vec3 vVl, vVa, vVg;
+#endif
+#ifdef AQ_COAT
+varying vec3 vVg;
+#endif
+` + LIGHT_U + `uniform float envMapIntensity, roughness; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;
+` + FULL_FN + /* glsl */`
+#ifdef AQ_COAT
+// light in the coat of the cat, found at the corners: he sits in the room and his hair is short, so light changes slowly along him. h, tip: height in
+// the hair, open: how deep the place lies, glow: light of the tank from the point "from". vVd is multiplied by the colour, vVg by the wet film. Hair lets
+// light through (t), is lit softly past the edge of the shade (w), has a rim of light in the loose tips and lights itself from below
+void aqCoat(vec3 p, vec3 N, vec3 V, float h, float tip, float open, vec3 glow, vec3 from, vec4 clip){
+  vVd = vVe = vVg = vec3(0.); if (uAq[11].w < -.5) return; float t = .22 + .45 * h, w = .12 + .45 * t, nv = clamp(dot(N, V), 0., 1.), a = .3844, in_ = vLa.x; vec3 Nw = (vec4(N, 0.) * viewMatrix).xyz, d = vec3(0.), sum = d;
+  for (int i = 0; i < 2; i++) {                             // on the lid he lies close to the lamp: in_ is not zero there
+    vec3 l = directionalLights[i].direction, c = directionalLights[i].color; if (i == 0) c *= uAq[10].rgb * (uAq[1].x * mix(.10 * exp(-.045 * length(p.xz * vec2(.7, 1.))), vLa.w * mix(vLa.y, 1., uAq[26].z * .45), in_)) * (in_ > .5 ? vLb.rgb * (vLb.w * 1.75) : vec3(1.)); else c = c * mix(1., .12 * vLa.z, in_) + aqSunBeam(p) * (in_ * 3.);
+    float nl = dot(N, l), n0 = clamp(nl, 0., 1.);
+    d += c * (clamp((nl + w) / ((1. + w) * (1. + w)), 0., 1.) + (pow(clamp(dot(V, -normalize(l + N * .35)), 0., 1.), 2.5) + clamp(.25 - .75 * nl, 0., 1.) * .5) * t * 1.6); vVg += c * (n0 * aqGgx(l, V, N, a, n0, nv, .04)); sum += c;
+  }
+  vec3 irr = ambientLightColor * (1. - in_) + mix(hemisphereLights[0].groundColor, hemisphereLights[0].skyColor, dot(N, hemisphereLights[0].direction) * .5 + .5), ibl = textureLod(tEnvI, envMapRotation * Nw, 0.).rgb * (envMapIntensity * mix(1., .12 * vLa.z, in_)), R = (vec4(mix(reflect(-V, N), N, a), 0.) * viewMatrix).xyz, ra = textureLod(tEnvC, envMapRotation * R, 4. - (5. - .62 * 7.5)).rgb * (envMapIntensity * mix(1., mix(.25, 1., vLa.z), in_));
+  if (in_ > 0.) irr += aqAmbient(Nw, p) * (in_ * 3.14159 * mix(.26, mix(1.12, .66, min(uAq[26].z * 1.2, 1.)), in_ > .5 ? vLb.w : 1.));
+  vec4 q = .62 * vec4(-1., -.0275, -.572, .022) + vec4(1., .0425, 1.04, -.04); float a4 = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * a4 + q.zw; float Em = 1. - ab.x - ab.y, ss = .04 * ab.x + ab.y, ms = ss * .0857142 / (1. - Em * .0857142) * Em, gl = clamp(dot(Nw, normalize(from - p)) * .75 + .25, 0., 1.);
+  vVd = (d + irr) * .31830989 + ibl * (1. - ss - ms) + (glow * gl * gl + (sum * .10 + irr * .20) * (pow(1. - nv, 2.5) * tip) + (sum * .085 + irr * .10) * (.5 - .5 * Nw.y)) * open; vVe = ra * ss + ibl * ms;
+  float x = 1.; if (AQ_SCREEN) x = aqExpo((clip.xy / max(clip.w, 1e-3) * .5 + .5) * uAq[11].xy); vec3 T = vLt.rgb * x; vVd *= T; vVg *= T; vVe = vVe * T + vLs * x;
+}
+#endif
+void aqVertexFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){                      // C: colour known at the corner, E: light let through, as a share of the lamp
+  vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; if (!(dot(N, N) > .5)) N = V; vec3 D, S, L, G, A; aqFull(p, N, V, max(roughness, .0525), .04, vLa.x, vLa.yz, vLa.w, aqSunBeam(p), D, S, L, G, A);
+  D += uAq[10].rgb * (uAq[1].x * vLa.w * vLa.y * E); float x = 1.; if (AQ_SCREEN) x = aqExpo((clip.xy / max(clip.w, 1e-3) * .5 + .5) * uAq[11].xy); vec3 T = vLt.rgb * x; C *= T;
+#if AQ_VL > 3
+  vVl = C * L; vVa = C * A; vVg = G * T; if (vLa.x <= .5) { vVd += vVl; vVl = vec3(0.); vVe += vVg; vVg = vec3(0.); }
+#else
+  D += L * vLb.rgb * vLb.w + A * vLb.w; S += G * vLb.rgb * vLb.w;
+#endif
+  vVd += C * D; vVe += S * T + vLs * x;
+}
+#ifdef AQ_SITE
+void aqSiteFull(float h){                                   // h: how young, 0 to 1. Light and colour are multiplied out for both ends, a corner only blends
+  vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; uvec4 u = site(0, 0), v = site(0, 1), w = site(0, 2); vec4 a = halves(u.xy), b = halves(u.zw), c = halves(v.xy), d = halves(v.zw), e = halves(w.xy), f = halves(w.zw); float x = AQ_SCREEN ? unpackHalf2x16(site(1, 0).y).y : 1., q = vLb.r * vLb.w;
+  vVd = (mix(a.rgb, vec3(a.a, b.rg), h) + mix(vec3(b.ba, c.r), c.gba, h) * q + mix(d.rgb, vec3(d.a, e.rg), h) * vLb.w) * vLt.rgb * x; vVe = ((vec3(e.ba, f.r) + f.gba * q) * vLt.rgb + vLs) * x;
+}
+#endif
+#ifdef AQ_NLIT
+void aqNodeFull(vec3 p, vec3 N, vec3 V, vec3 C, float E, vec4 clip){      // the same light, found once for the whole whorl
+  vVd = vVe = vec3(0.); if (uAq[11].w < -.5) return; uvec4 u_ = node(2, 0), v_ = node(2, 1); vec4 a = halves(u_.xy), b = halves(u_.zw), c = halves(v_.xy), d = halves(v_.zw); vec3 D = a.rgb, L = vec3(a.a, b.rg), A = vec3(b.ba, c.r), S = c.gba, G = d.rgb;
+  float x = 1.; if (AQ_SCREEN) x = aqExpo((clip.xy / max(clip.w, 1e-3) * .5 + .5) * uAq[11].xy); vec3 T = vLt.rgb * x; C *= T;
+#if AQ_VL > 3
+  // leaves of all slopes: the lamp by its angle, light from all sides between a flat leaf and one on edge
+  if (!(dot(N, N) > .5)) N = V; vec3 l = directionalLights[0].direction, u = viewMatrix[1].xyz; float nl = clamp(dot(N, l), 0., 1.), nv = clamp(dot(N, V), 0., 1.), up = max(dot(N, u), -.3); vec2 k = unpackHalf2x16(node(1, 2).w); L *= nl / max(dot(u, l), .1);
+  D = D * mix(k.y, 1., up) + (directionalLights[1].color * mix(1., .12 * vLa.z, vLa.x) + aqSunBeam(p) * vLa.x * 3.) * (clamp(dot(N, directionalLights[1].direction), 0., 1.) * .31830989) + uAq[10].rgb * (uAq[1].x * vLa.w * vLa.y * E);
+  G = L * (3.14159265 * aqGgx(l, V, N, .36, nl, nv, .04 * mix(1., uAq[1].w, vLa.x))); vVl = C * L; vVa = C * A * mix(k.x, 1., up); vVg = G * T; if (vLa.x <= .5) { vVd += vVl; vVl = vec3(0.); vVe += vVg; vVg = vec3(0.); }
+#else
+  D += uAq[10].rgb * (uAq[1].x * vLa.w * vLa.y * E) + L * vLb.rgb * vLb.w + A * vLb.w; S += G * vLb.rgb * vLb.w;
+#endif
+  vVd += C * D; vVe += S * T + vLs * x;
+}
+#endif
+`;
+// AQ_ROUGH: gravel, wood, stones. Nothing is mirrored in them, and of the whole light only three things follow every bump: how the lamp, the window and the sky
+// fall on it. The rest (the faint shine of the room, the sky above and below, falloff) is the same for a whole palm of ground and comes from the corners.
+// AQ_ROUGH 1 takes the shine of the lamp from the corners too, 2 finds it for every point, 3 is for balls drawn on a flat sheet that faces the viewer
+const ROUGH_IO = 'varying vec3 vRs, vRa, vRb, vRk;';      // shine of the room and the window; sky: its even part and what grows upwards; strength of the lamp, its shine, share of the room
+const VL_ROUGH = ROUGH_IO + LIGHT_U + `uniform float envMapIntensity, roughness; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;
+` + FULL_FN.slice(0, FULL_FN.indexOf('// g: open space')) + /* glsl */`
+void aqVertexRough(vec3 p, vec3 N, vec3 V){
+  vRs = vRa = vRb = vRk = vec3(0.); if (uAq[11].w < -.5) return; if (!(dot(N, N) > .5)) N = V; float in_ = vLa.x, la = vLa.w, ro = max(roughness, .0525), a = ro * ro, nv = clamp(dot(N, V), 0., 1.), F0 = .04 * mix(1., uAq[1].w, in_ * aqWet(p)); vec2 g = vLa.yz; vec3 Nw = (vec4(N, 0.) * viewMatrix).xyz;
+  vRk.x = uAq[1].x * mix(.10 * exp(-.045 * length(p.xz * vec2(.7, 1.))), la * mix(g.x, 1., uAq[26].z * .45), in_) * (in_ > .5 ? 1.75 : 1.); float n0 = clamp(dot(N, directionalLights[0].direction), 0., 1.), n1 = clamp(dot(N, directionalLights[1].direction), 0., 1.);
+  vRk.y = vRk.x * n0 * aqGgx(directionalLights[0].direction, V, N, a, n0, nv, F0); vRs = (directionalLights[1].color * mix(1., .12 * g.y, in_) + aqSunBeam(p) * in_ * 3.) * (n1 * aqGgx(directionalLights[1].direction, V, N, a, n1, nv, F0));
+  float k = mix(.16, 1., g.y) * in_, q0 = envMapIntensity * mix(1., .12 * g.y, in_); vec3 c = uAq[10].rgb * (uAq[1].x * la * mix(.35, 1., g.x)); vRa = (c * uAq[19].rgb + uAq[9].rgb * .45) * k; vRb = (c * (vec3(.305, .320, .305) - uAq[19].rgb) + uAq[9].rgb * .55) * k;
+  vec3 ibl = textureLod(tEnvI, envMapRotation * Nw, 0.).rgb * q0, R = (vec4(mix(reflect(-V, N), N, a), 0.) * viewMatrix).xyz, ra = (ro >= 1. ? textureLod(tEnvI, envMapRotation * R, 0.).rgb : textureLod(tEnvC, envMapRotation * R, 4. - (ro >= .8 ? 3. - ro * 5. : 5. - ro * 7.5)).rgb) * (envMapIntensity * mix(1., mix(.25, 1., g.y), in_));
+  vec4 q = ro * vec4(-1., -.0275, -.572, .022) + vec4(1., .0425, 1.04, -.04); float a4 = min(q.x * q.x, exp2(-9.28 * sqrt(nv * nv + .3))) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * a4 + q.zw;      // bumps turn to the viewer, so along the ground there is less shine than on a flat sheet
+  float Em = 1. - ab.x - ab.y, ss = F0 * ab.x + ab.y, Fa = F0 + (1. - F0) * .047619, ms = ss * Fa / (1. - Em * Fa) * Em; vRs += ra * ss + ibl * ms; vRk.z = q0 * (1. - ss - ms);
+}
+`;
+const FS_ROUGH = ROUGH_IO + FULL_FN.slice(0, FULL_FN.indexOf('// g: open space')) + /* glsl */`
+void aqRough(vec3 p, vec3 N, vec3 V, float ro, out vec3 D, out vec3 S, out vec3 L, out vec3 G, out vec3 A){
+  vec3 Nw = (vec4(N, 0.) * viewMatrix).xyz; float up = Nw.y * .5 + .5, n0 = clamp(dot(N, directionalLights[0].direction), 0., 1.); vec3 am = max(vRa + vRb * up, 0.); L = directionalLights[0].color * uAq[10].rgb;
+#if AQ_ROUGH > 1
+  G = L * (vRk.x * n0 * aqGgx(directionalLights[0].direction, V, N, ro * ro, n0, clamp(dot(N, V), 0., 1.), .04 * mix(1., uAq[1].w, vLa.x * aqWet(p))));
+#else
+  G = L * vRk.y;
+#endif
+  L *= vRk.x * n0 * .31830989; A = am * (mix(1.12, .66, min(uAq[26].z * 1.2, 1.)) - .26); S = vRs;
+  D = ((directionalLights[1].color * mix(1., .12 * vLa.z, vLa.x) + uAq[14].rgb * (vLt.w * vLa.x * 3.)) * clamp(dot(N, directionalLights[1].direction), 0., 1.) + ambientLightColor * (1. - vLa.x) + mix(hemisphereLights[0].groundColor, hemisphereLights[0].skyColor, up)) * .31830989 + am * .26 + textureLod(tEnvI, envMapRotation * Nw, 0.).rgb * vRk.z;
 }
 `;
 const VL_FRAG = (() => { const cut = (n) => { const a = AQ_LIGHT.indexOf(n), b = AQ_LIGHT.indexOf('\n}\n', a) + 3; return AQ_LIGHT.slice(a, b); }, line = (n) => { const a = AQ_LIGHT.indexOf(n); return AQ_LIGHT.slice(a, AQ_LIGHT.indexOf('\n', a) + 1); }; return VL_IO + /* glsl */`
+#if AQ_VL > 2
+centroid varying vec3 vVd, vVe;
+#endif
+#if AQ_VL > 3
+varying vec3 vVl, vVa, vVg;
+#endif
+#ifdef AQ_COAT
+varying vec3 vVg;
+#endif
+#ifdef AQ_BODY
+varying vec3 vBt, vBs, vBe;
+#endif
 #define AQ_NOISE dot(gl_FragCoord.xy, vec2(.06711056, .00583715))
+#ifdef AQ_SHARP
+` + cut('float aqInside(') + `#else
 float aqInside(vec3 p){ return vLa.x; }
+#endif
 float aqLampAt(vec3 p){ return vLa.w; }
 vec2 aqGrid(vec3 p){ return vLa.yz; }
 vec3 aqSunBeam(vec3 p){ return uAq[14].rgb * vLt.w; }
 vec3 aqWaterK(vec3 col, vec3 P, float keep){ return col * vLt.rgb + vLs * keep; }
 vec3 aqWater(vec3 col, vec3 P){ return col * vLt.rgb + vLs; }
-` + line('float aqWet(') + `#if AQ_VL > 1
+` + line('float aqWet(') + `#if AQ_VL == 2 || AQ_VL == 3
 vec3 aqCaustic(vec3 p){ return vLb.rgb; }
 float aqShade(vec3 p){ return vLb.w; }
 #else
@@ -374,8 +546,8 @@ function patchChunks() {
   const C = THREE.ShaderChunk, U = { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } };
   for (const k in THREE.ShaderLib) Object.assign(THREE.ShaderLib[k].uniforms, U);
   C.common += AQ_DECL;
-  C.fog_pars_vertex = '#ifdef USE_FOG\n varying vec3 vAqW;\n#ifdef AQ_VL\n' + VL_VERT + '\n#endif\n#endif';
-  C.fog_vertex = '#ifdef USE_FOG\n { vec4 aqM = vec4(mvPosition.xyz, 1.); vAqW = vec3(dot(uAq[5], aqM), dot(uAq[6], aqM), dot(uAq[7], aqM)); }\n#ifdef AQ_VL\n aqVertexLight(vAqW);\n#endif\n#endif';
+  C.fog_pars_vertex = '#ifdef USE_FOG\n varying vec3 vAqW;\n#ifdef AQ_VL\n' + VL_VERT + '\n#if AQ_VL > 2\n' + VL_FULL + GROW_V + '\n#elif defined(AQ_ROUGH)\n' + VL_ROUGH + '\n#endif\n#endif\n#endif';
+  C.fog_vertex = '#ifdef USE_FOG\n { vec4 aqM = vec4(mvPosition.xyz, 1.); vAqW = vec3(dot(uAq[5], aqM), dot(uAq[6], aqM), dot(uAq[7], aqM)); }\n#ifdef AQ_VL\n aqVertexLight(vAqW);\n#if AQ_VL > 2\n AQ_CORNER\n#elif defined(AQ_ROUGH)\n aqVertexRough(vAqW, normalize(AQ_ROUGH > 2 ? vViewPosition : vNormal), normalize(vViewPosition));\n#endif\n#endif\n#endif';
   C.fog_pars_fragment = '#ifdef USE_FOG\n varying vec3 vAqW;\n#ifdef AQ_VL\n' + VL_FRAG + '\n#else\n' + AQ_FUNCS + '\n#endif\n#endif';
   C.cube_uv_reflection_fragment = C.cube_uv_reflection_fragment.replace('vec4 textureCubeUV( sampler2D envMap, vec3 sampleDir, float roughness ) {', `#ifdef STANDARD
   uniform samplerCube tEnvC, tEnvI;
@@ -386,12 +558,12 @@ function patchChunks() {
     if ( roughness >= 1. ) return vec4( textureLod( tEnvI, sampleDir, 0. ).rgb, 1. );      // light from all sides: so smooth that a tiny cube holds it
   #endif`);
   C.fog_fragment = '';
-  C.alphahash_fragment += '\n#ifdef USE_FOG\n if (uAq[11].w < -.5) { gl_FragColor = vec4(1. - gl_FragCoord.z, 0., 0., 1.); return; }\n#endif\n';   // the lamp's shade picture needs only the outline
+  C.alphahash_fragment += '\n#ifdef USE_FOG\n if (uAq[11].w < -.5) { gl_FragColor = vec4(1. - gl_FragCoord.z, 0., 0., 1.); return; }\n#if defined(AQ_VL) && AQ_VL > 2\n { vec3 D = vVd, S = vVe;\n#if AQ_VL > 3\n { float sh = aqShade(vAqW);\n#ifdef AQ_DRY\n vec3 q = vec3(sh);\n#else\n vec3 q = aqCaustic(vAqW) * sh;\n#endif\n D += vVl * q + vVa * sh; S += vVg * q; }\n#endif\n#ifdef AQ_COAT\n S += vVg * gFilm;\n#endif\n#ifdef AQ_BODY\n S += gThinColor * vBt * gThin + (vBs + vBe * cSpecOcc) * gFilm;\n#endif\n vec3 c = min(diffuseColor.rgb * D + S, vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqFilmic(max(c, 0.), gl_FragCoord.xy) : AQ_LENS ? c * AQ_FINE : c, clamp(diffuseColor.a, 0., 1.)); return; }\n#endif\n#endif\n';   // the lamp's shade picture needs only the outline
   C.tonemapping_fragment = /* glsl */`
 #ifdef USE_FOG
   gl_FragColor.rgb = aqWater(gl_FragColor.rgb, vAqW);
 #endif
-if (AQ_SCREEN) gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy);
+if (AQ_SCREEN) gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy); else if (AQ_LENS) gl_FragColor.rgb *= AQ_FINE;
 if (!(gl_FragColor.a >= 0. && gl_FragColor.a <= 1.)) gl_FragColor.a = 1.;                              // a needle seen edge-on may have no normal: no white sparks from it
 if (!(dot(gl_FragColor.rgb, vec3(1.)) < 1e4)) gl_FragColor.rgb = diffuseColor.rgb * .3;
 gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(8.));
@@ -422,6 +594,25 @@ gl_FragColor.rgb = min(gl_FragColor.rgb, vec3(8.));
   iblIrradiance *= mix(1., .12 * aqG.g, aqIn); radiance *= mix(1., mix(.25, 1., aqG.g), aqIn);
 #endif
 ` + C.lights_fragment_end;
+  C.lights_physical_pars_fragment += '\n#if defined(USE_FOG) && (defined(AQ_FAST) || defined(AQ_OWN))\n#ifdef AQ_ROUGH\n' + FS_ROUGH + '\n#else\n' + FULL_FN + '\n#endif\n#endif\n';
+  C.lights_physical_fragment = `#if defined(USE_FOG) && defined(AQ_FAST)
+{ float ro = roughnessFactor, in_ = aqInside(vAqW), sh = in_ > .5 ? aqShade(vAqW) : 1.; vec3 D, S, L, G, A, q = in_ > .5 ? aqCaustic(vAqW) * sh : vec3(1.);
+#if AQ_FAST > 1
+  { vec3 d = max(abs(dFdx(nonPerturbedNormal)), abs(dFdy(nonPerturbedNormal))); ro = min(max(ro, .0525) + max(max(d.x, d.y), d.z), 1.); }
+#endif
+#ifdef AQ_METAL
+  vec3 F0 = mix(vec3(.04), diffuseColor.rgb, metalnessFactor); diffuseColor.rgb *= 1. - metalnessFactor;
+#else
+  const float F0 = .04;
+#endif
+#ifdef AQ_ROUGH
+  aqRough(vAqW, normal, normalize(vViewPosition), ro, D, S, L, G, A);
+#else
+  aqFull(vAqW, normal, normalize(vViewPosition), ro, F0, in_, aqGrid(vAqW), aqLampAt(vAqW), aqSunBeam(vAqW), D, S, L, G, A);
+#endif
+  vec3 c = aqWater(diffuseColor.rgb * (D + L * q + A * sh) + S + G * q + totalEmissiveRadiance, vAqW); if (!(c.r + c.g + c.b < 1e4)) c = diffuseColor.rgb * .3; c = min(max(c, 0.), vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqGrade(c, gl_FragCoord.xy) : AQ_LENS ? c * AQ_FINE : c, clamp(diffuseColor.a, 0., 1.)); return; }
+#endif
+` + C.lights_physical_fragment;
   C.lights_physical_fragment += '\n#ifdef USE_FOG\n material.specularColor *= mix(1., uAq[1].w, aqInside(vAqW) * aqWet(vAqW));\n#endif\n';
 }
 
@@ -443,12 +634,20 @@ function layEnv(renderer, tex) {
 }
 // adds code to a built-in material. Keys: vp vn vt vb vw (vertex: declarations, normal, view normal, position, world position w)
 // fp fc fr fn fe (fragment: declarations, colour, roughness, normal, emission)
+// "discard" only marks a point as gone, and the chip goes on with its colour; only "return" ends the work. The condition is always true: without it the
+// translator of the browser would drop what stands after discard
+const GONE = '{ if (uAq[0].x > 0.) discard; gl_FragColor = vec4(0.); return; }', gone = (f) => f.replace(/\bdiscard;/g, GONE);
+const cutTail = (f, at) => { const a = at ? f.indexOf(at) : -1; return a < 0 ? f : f.slice(0, a) + '}\n'; };
+const SOLID = /^(kit|soil|wood|stone|cave|decor|landsoil|landwall)/;      // big things: drawn after the cut-out ones
 function patch(mat, key, s) {
-  const vl = s.vl ?? 1; if (vl) mat.defines = { ...mat.defines, AQ_VL: vl };
+  const vl = s.vl ?? 1; if (vl) mat.defines = { ...mat.defines, AQ_VL: vl }; const fast = s.fast ?? (vl && vl < 3 ? 1 : 0); if (fast) mat.defines = { ...mat.defines, AQ_FAST: fast };
+  if (s.rough) mat.defines = { ...mat.defines, AQ_ROUGH: s.rough }; if (s.dry) mat.defines = { ...mat.defines, AQ_DRY: '' };      // above the water: no caustics
+  mat.userData.solid = SOLID.test(key);
   mat.customProgramCacheKey = () => key;
   mat.onBeforeCompile = (sh) => {
     if (s.uniforms) Object.assign(sh.uniforms, s.uniforms);
     const V = (a, b) => { sh.vertexShader = sh.vertexShader.replace(a, () => b); }, F = (a, b) => { sh.fragmentShader = sh.fragmentShader.replace(a, () => b); };
+    if (vl > 2) V('#include <common>', '#define AQ_CORNER ' + (s.vk || 'aqVertexFull(vAqW, normalize(vNormal), normalize(vViewPosition), vec3(1.), 0., gl_Position);').replace(/\s*\n\s*/g, ' ') + '\n#include <common>');      // what a corner knows: normal, colour, light let through
     if (s.vp) V('#include <common>', '#include <common>\n' + s.vp);
     if (s.vn) V('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n' + s.vn);
     if (s.vt) V('#include <defaultnormal_vertex>', '#include <defaultnormal_vertex>\n' + s.vt);
@@ -456,10 +655,13 @@ function patch(mat, key, s) {
     if (s.vw) V('#include <project_vertex>', 'vec4 mvPosition = vec4(transformed, 1.);\n#ifdef USE_INSTANCING\n mvPosition = instanceMatrix * mvPosition;\n#endif\n{ vec3 w = mvPosition.xyz;\n' + s.vw + '\n mvPosition.xyz = w; }\nmvPosition = modelViewMatrix * mvPosition; gl_Position = projectionMatrix * mvPosition;');
     if (s.keepNear) V('#include <fog_vertex>', '#include <fog_vertex>\n' + KEEP_NEAR);
     if (s.fp) F('#include <lights_physical_pars_fragment>', '#include <lights_physical_pars_fragment>\n' + s.fp);
-    if (s.fc) F('#include <color_fragment>', '#include <color_fragment>\n' + s.fc);
+    if (s.fc) F('#include <color_fragment>', '#include <color_fragment>\n' + gone(s.fc));
     if (s.fr) F('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + s.fr);
     if (s.fn) F('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + s.fn);
     if (s.fe) F('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + s.fe);
+    // these shaders are finished half-way (see alphahash_fragment and lights_physical_fragment). The rest is cut off: a driver counts everything it mentions as
+    // used, and then four times more numbers than needed travel with every corner of every small leaf
+    if (sh.fog) sh.fragmentShader = cutTail(sh.fragmentShader, vl > 2 ? '#include <roughnessmap_fragment>' : fast ? '#include <lights_fragment_begin>' : '');
   };
   return mat;
 }
@@ -470,24 +672,28 @@ const GROW_FC = /* glsl */`
   float m = smoothstep(1.05 - g * .75, 1.4 - g * .6, n + .25) * aqGrid(vAqW).r; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.075, .098, .018) * (.6 + n * .6), m * .85); } }
 #endif
 `;
+// the same for a corner of a small leaf
+const GROW_V = 'vec3 aqGrow(vec3 c, vec3 p){ float g = uAq[8].w * vLa.x * (1. - smoothstep(uAq[0].z - .05, uAq[0].z + .1, p.y)); if (g > .01) { float n = textureLod(tAqN, p.xz * .06 + p.y * .05, 1.).r + .35 * textureLod(tAqN, p.xy * .31, 1.).g, m = smoothstep(1.05 - g * .75, 1.4 - g * .6, n + .25) * vLa.y; c = mix(c, vec3(.075, .098, .018) * (.6 + n * .6), m * .85); } return c; }';
 // one material for everything made of plastic, metal, painted things: colour and roughness come from vertices
 function kitMaterial(extra = {}) {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, ...extra });
-  return patch(m, 'kit', { vl: 0,                          // long boxes and tubes: corners are too far apart
+  m.defines = { ...m.defines, AQ_METAL: '' }; m.defines.AQ_SHARP = ''; return patch(m, 'kit', { vl: 1, fast: 2,                          // long boxes and tubes are cut to pieces of 7 cm in Geo.build; the edge of the water is found for every point
     vp: 'attribute vec2 aRM; varying vec2 vRM;', vb: 'vRM = aRM;', fp: 'varying vec2 vRM;',
     fr: 'roughnessFactor = vRM.x;', fn: 'metalnessFactor = vRM.y;',
   });
 }
 // a ShaderMaterial that knows the shared numbers
-function aqShader({ vs, fs, uniforms = {}, ...opt }) {
-  return new THREE.ShaderMaterial({
+// vl: smooth light from the corners, for sheets that are cut into a grid
+function aqShader({ vs, fs, uniforms = {}, vl = 0, ...opt }) {
+  if (vl) { opt.defines = { ...opt.defines, AQ_VL: 1 }; const e = vs.lastIndexOf('}'); vs = VL_VERT + vs.slice(0, e) + ' aqVertexLight(vW); }'; }
+  fs = gone(fs); return new THREE.ShaderMaterial({
     uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, ...uniforms },
     vertexShader: AQ_DECL + '\nvarying vec3 vW; varying vec2 vUv;\n' + vs,
-    fragmentShader: AQ_DECL + '\nvarying vec3 vW; varying vec2 vUv;\n' + AQ_FUNCS + fs + '\n', ...opt,
+    fragmentShader: AQ_DECL + '\nvarying vec3 vW; varying vec2 vUv;\n' + (vl ? VL_FRAG : AQ_FUNCS) + fs + '\n', ...opt,
   });
 }
 const VS_PLAIN = 'void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }';
-const OUT = 'if (AQ_SCREEN) gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy);';
+const OUT = 'if (AQ_SCREEN) gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy); else if (AQ_LENS) gl_FragColor.rgb *= AQ_FINE;';
 
 // ============================================================ 3. soil, stones, wood, cave, dry leaves
 
@@ -499,15 +705,18 @@ const SOILS = {
 
 // top view of a pile of grains: every pixel belongs to the highest grain above it
 
+const unitKey = (x, y, z) => `${Math.round(x * 4000)},${Math.round(y * 4000)},${Math.round(z * 4000)}`;
 function weld(g) {                                        // joins equal vertices so that normals are smooth
   const P = g.attributes.position, map = new Map(), pos = [], idx = [];
-  for (let i = 0; i < P.count; i++) { const k = `${Math.round(P.getX(i) * 4000)},${Math.round(P.getY(i) * 4000)},${Math.round(P.getZ(i) * 4000)}`; let j = map.get(k); if (j === undefined) { j = pos.length / 3; map.set(k, j); pos.push(P.getX(i), P.getY(i), P.getZ(i)); } idx.push(j); }
-  g.dispose(); return { pos, idx };
+  for (let i = 0; i < P.count; i++) { const k = unitKey(P.getX(i), P.getY(i), P.getZ(i)); let j = map.get(k); if (j === undefined) { j = pos.length / 3; map.set(k, j); pos.push(P.getX(i), P.getY(i), P.getZ(i)); } idx.push(j); }
+  g.dispose(); return { pos, idx, map };
 }
 
 // one stone: local shape around 0, returns positions and cavity
 function stoneShape(kind, seed, detail, sx, sy, sz) {
-  const r = makeRng(seed), { pos, idx } = weld(new THREE.IcosahedronGeometry(1, detail)), cav = [], v = V3(), o = seed * 1.37;
+  const r = makeRng(seed), { pos, idx, map } = weld(new THREE.IcosahedronGeometry(1, detail)), cav = [], v = V3(), o = seed * 1.37;
+  // the same stone for a view from afar: every second point, a quarter of the triangles
+  const low = []; if (detail % 2) { const g = new THREE.IcosahedronGeometry(1, (detail - 1) / 2), P = g.attributes.position; for (let i = 0; i < P.count; i++) low.push(map.get(unitKey(P.getX(i), P.getY(i), P.getZ(i)))); g.dispose(); if (low.includes(undefined)) low.length = 0; }
   const pits = [], planes = [];
   if (kind === 'dragon') for (let i = 0; i < 46; i++) { const d = V3(r() - 0.5, r() - 0.5, r() - 0.5).normalize(); pits.push([d, 0.07 + Math.pow(r(), 2) * 0.2, 0.12 + r() * 0.24]); }
   else for (let i = 0; i < 13; i++) planes.push([V3(r() - 0.5, (r() - 0.5) * 0.9, r() - 0.5).normalize(), 0.66 + r() * 0.24]);
@@ -525,12 +734,12 @@ function stoneShape(kind, seed, detail, sx, sy, sz) {
     }
     pos[i] = v.x * R * sx; pos[i + 1] = v.y * R * sy; pos[i + 2] = v.z * R * sz; cav.push(clamp(c));
   }
-  return { pos, idx, cav };
+  return { pos, idx, cav, low };
 }
 
 function stoneMaterial(kind) {
   const dragon = kind === 'dragon';
-  return patch(new THREE.MeshStandardMaterial({ roughness: 0.92 }), 'stone' + kind, {
+  return patch(new THREE.MeshStandardMaterial({ roughness: 0.92 }), 'stone' + kind, { rough: 2,
     vp: 'attribute float aCav; varying float vCav; varying vec3 vLn;', vb: 'vCav = aCav; vLn = objectNormal;',
     fp: 'varying float vCav; varying vec3 vLn; vec3 stG; uniform sampler2D tStn, tStnN; vec3 stSl(vec3 t){ t = t * 2. - 1.; return vec3(-t.xy / max(t.z, .3), 0.); }', uniforms: txs({ tStn: kind + '_c', tStnN: kind + '_n' }),
     fc: /* glsl */`{
@@ -608,7 +817,7 @@ function buildWood(ctx) {
     const A = geo.attributes.aWood, PP0 = geo.attributes.position, q = V3(); for (const L of limbs) for (let i = L.v0; i < L.v1; i++) { q.fromBufferAttribute(PP0, i); let d = 9; for (const M of limbs) if (M !== L) for (const [c, R] of M.axis) d = Math.min(d, c.distanceTo(q) - R); if (d < 1.1) A.setZ(i, Math.max(A.getZ(i), 0.85 * (1 - smooth(-0.1, 1.1, d)))); }
   }
   const det = high ? woodNear(geo) : null, N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4() }, tWd: { value: det?.tex || null } };
-  const matOf = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.9 }), 'wood' + near, {
+  const matOf = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.9 }), 'wood' + near, { rough: 2,
     vp: near ? 'varying vec4 vWd;' + WOOD_V : 'attribute vec4 aWood; varying vec4 vWd;', vn: near ? 'woodPatch(position.xy); objectNormal = wdN;' : '', vb: near ? 'vWd = wdW; transformed = wdP;' : 'vWd = aWood;', fp: (near ? 'varying float vNm; varying float vBh; float fbA; vec3 wdF;' : '') + 'varying vec4 vWd; vec3 wdG; uniform sampler2D tBark, tBarkN;', uniforms: near ? { ...txs({ tBark: 'bark_c', tBarkN: 'bark_n', tBarkH: 'barkh_n' }), ...N1 } : txs({ tBark: 'bark_c', tBarkN: 'bark_n' }),
     fc: /* glsl */`{
       // the grain keeps its real size along the whole limb: as the branch thins, fewer tiles go around it (two neighbouring counts are cross-faded)
@@ -709,6 +918,8 @@ function buildDryLeaves(ctx) {
 }
 
 // soil body: top surface, plus the cut that is seen through the glass
+// the six sides of a pebble: where each one looks and how far it lies from the middle. The same for the whole pebble, so a close-up takes them from the corners
+const SIDES = 'flat varying vec4 vSa, vSb, vSc; flat varying vec3 vSz, vSy; vec3 side(int i, vec2 g){ float h = fract(sin(float(i) * 7.1 + g.y * 91.) * 437.5), f = float(i) * 1.0472 + g.x * 6.283 + .55 * h; return vec3(cos(f), sin(f), .60 + .30 * h); }\n';
 const DECO = { makeRng, vnoise3, fbm3, patch, GROW_FC };
 function buildSoil(ctx, kind) {
   const { hL, hW, soilAt, high, stones } = ctx, K = SOILS[kind], nx = high ? 72 : 50, nz = high ? 40 : 28, pos = [], uv = [], sec = [], idx = [], T = K.tile;
@@ -718,33 +929,36 @@ function buildSoil(ctx, kind) {
   const wall = (n, f) => { const o = pos.length / 3, m = 6; for (let j = 0; j <= m; j++) for (let i = 0; i <= n; i++) { const [x, z, u] = f(i / n), h = soilAt(x, z), y = h * (1 - j / m); pos.push(x, y, z); uv.push(u / T + 0.37, y / T + 0.21); sec.push(h - y, 1); } for (let j = 0; j < m; j++) for (let i = 0; i < n; i++) { const a = o + j * (n + 1) + i, b = a + n + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); } };
   wall(nx, (t) => [lerp(-hL, hL, t), hW - 0.02, lerp(-hL, hL, t)]); wall(nz, (t) => [hL - 0.02, lerp(hW, -hW, t), -lerp(hW, -hW, t)]); wall(nz, (t) => [-hL + 0.02, lerp(-hW, hW, t), lerp(-hW, hW, t)]);
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('aSec', new THREE.Float32BufferAttribute(sec, 2)); g.setIndex(idx); g.computeVertexNormals();
-  const mat = patch(new THREE.MeshStandardMaterial({ map: tx(kind + '_c'), normalMap: tx(kind + '_n'), normalScale: new THREE.Vector2(1.15, 1.15), roughness: K.rough }), 'soil', {
-    keepNear: true, vp: 'attribute vec2 aSec; varying vec2 vSec;', vb: 'vSec = aSec;', fp: 'varying vec2 vSec; uniform sampler2D tCln; float slW;', uniforms: CLEAN.u,
-    fc: /* glsl */`{ vec3 px = dFdx(vAqW), py = dFdy(vAqW), gn = abs(normalize(cross(px, py))); bool fz = gn.z > gn.x; slW = vSec.x < -.1 ? smoothstep(.82, .55, gn.y) : 0.; vec2 su = (fz ? vAqW.xy : vAqW.zy) * SOILT; vec3 sc = textureGrad(map, su, (fz ? px.xy : px.zy) * SOILT, (fz ? py.xy : py.zy) * SOILT).rgb; diffuseColor.rgb = mix(diffuseColor.rgb, sc, slW); }
-      if (vSec.x < -.5 && vAqW.y < .04 + .30 * texture2D(tAqN, vAqW.xz * .63).g * texture2D(tAqN, vAqW.xz * .21).r) discard; diffuseColor.rgb *= 1.12 * mix(vec3(1.), vec3(1.10, 1.0, .84), smoothstep(.12, .45, dot(diffuseColor.rgb, vec3(.33))));
+  // a thin layer has holes that show the bottom. Cut-outs are dear: the chip has to finish the colour of whatever lies behind them, so a thick layer gets paint without them
+  const paint = (holes) => patch(new THREE.MeshStandardMaterial({ map: tx(kind + '_c'), normalMap: tx(kind + '_n'), normalScale: new THREE.Vector2(1.15, 1.15), roughness: K.rough }), 'soil' + holes, {
+    rough: 2, keepNear: true, vp: 'attribute vec2 aSec; varying vec2 vSec;', vb: 'vSec = aSec;', fp: 'varying vec2 vSec; uniform sampler2D tCln; float slW;', uniforms: CLEAN.u,
+    fc: /* glsl */`{ vec3 px = dFdx(vAqW), py = dFdy(vAqW); slW = 0.; if (vSec.x < -.1) { vec3 gn = abs(normalize(cross(px, py))); slW = smoothstep(.82, .55, gn.y);      // steep slopes take the picture from the side; most of the ground is flat and skips it
+      if (slW > 0.) { bool fz = gn.z > gn.x; diffuseColor.rgb = mix(diffuseColor.rgb, textureGrad(map, (fz ? vAqW.xy : vAqW.zy) * SOILT, (fz ? px.xy : px.zy) * SOILT, (fz ? py.xy : py.zy) * SOILT).rgb, slW); }
+      ${holes ? 'if (vSec.x < -.5 && vAqW.y < .34 && vAqW.y < .04 + .30 * textureGrad(tAqN, vAqW.xz * .63, px.xz * .63, py.xz * .63).g * textureGrad(tAqN, vAqW.xz * .21, px.xz * .21, py.xz * .21).r) discard;' : ''} } }
+      diffuseColor.rgb *= 1.12 * mix(vec3(1.), vec3(1.10, 1.0, .84), smoothstep(.12, .45, dot(diffuseColor.rgb, vec3(.33))));
       { vec2 q = vAqW.xz; float n = texture2D(tAqN, q * .023).r, n2 = texture2D(tAqN, q * .11 + .5).r;
       diffuseColor.rgb *= (.78 + .44 * n) * vSec.y;
-      if (vSec.x < 0.) { float mu = uAq[13].z * (1. - texture2D(tCln, q / (2. * uAq[0].xy) + .5).r); float m = smoothstep(1.02 - mu * .8, 1.25 - mu * .55, n2 + n * .45 + .12 * texture2D(tAqN, q * .8).g); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.085, .052, .024) * (.7 + .6 * texture2D(tAqN, q * .6).g), m * .8 * smoothstep(.01, .10, mu)); }
+      if (vSec.x < 0.) { if (uAq[13].z > .01) { float mu = uAq[13].z * (1. - texture2D(tCln, q / (2. * uAq[0].xy) + .5).r); float m = smoothstep(1.02 - mu * .8, 1.25 - mu * .55, n2 + n * .45 + .12 * texture2D(tAqN, q * .8).g); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.085, .052, .024) * (.7 + .6 * texture2D(tAqN, q * .6).g), m * .8 * smoothstep(.01, .10, mu)); } }
       else { float dp = vSec.x + (n2 - .5) * .5; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.333))) * vec3(1.05, 1., .9), .15) * mix(1.12, .24, smoothstep(.0, 2.6, dp)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.05, .075, .02), smoothstep(.1, .9, uAq[8].w) * (1. - smoothstep(.3, 1.5, dp)) * .6); } }`.replaceAll('SOILT', (1 / T).toFixed(5)),
-    fn: 'normal = normalize(mix(normal, nonPerturbedNormal, slW));',
-  });
-  const mesh = new THREE.Mesh(g, mat); mesh.userData = { type: 'soil', contact() { const a = g.attributes.aSec, p = g.attributes.position; for (let i = 0; i < (nx + 1) * (nz + 1); i++) a.setY(i, contact(p.getX(i), p.getZ(i))); a.needsUpdate = true; } }; let turn = 0;
-  mesh.userData.reshape = (all) => { const p = g.attributes.position, a = g.attributes.aSec, top = (nx + 1) * (nz + 1); for (let i = 0; i < top; i++) { const h = soilAt(p.getX(i), p.getZ(i)); p.setY(i, h); a.setX(i, h < 0.07 ? -3 : -1); } let o = top; for (const n of [nx, nz, nz]) { for (let i = 0; i <= n; i++) { const h = soilAt(p.getX(o + i), p.getZ(o + i)); for (let j = 0; j <= 6; j++) { const q = o + j * (n + 1) + i, y = h * (1 - j / 6); p.setY(q, y); a.setX(q, h - y); } } o += 7 * (n + 1); } p.needsUpdate = a.needsUpdate = true; g.computeVertexNormals(); if (all || ++turn % 3 === 0) { const A = grains.instanceMatrix.array; for (let i = 0; i < N; i++) { const h = soilAt(A[i * 16 + 12], A[i * 16 + 14]); A[i * 16 + 13] = h < 0.12 ? -60 : h + lift[i]; } grains.instanceMatrix.needsUpdate = true; } };
+    fn: 'if (slW > 0.) normal = normalize(mix(normal, nonPerturbedNormal, slW));',
+  }), mats = [], thin = () => { const p = g.attributes.position.array; for (let i = (nx + 1) * (nz + 1) - 1; i >= 0; i--) if (p[i * 3 + 1] < 0.34) return 1; return 0; }, mat = () => mats[thin()] ||= paint(thin());
+  const mesh = new THREE.Mesh(g, mat()); mesh.userData = { type: 'soil', contact() { const a = g.attributes.aSec, p = g.attributes.position; for (let i = 0; i < (nx + 1) * (nz + 1); i++) a.setY(i, contact(p.getX(i), p.getZ(i))); a.needsUpdate = true; } }; let turn = 0;
+  mesh.userData.reshape = (all) => { const p = g.attributes.position, a = g.attributes.aSec, top = (nx + 1) * (nz + 1); for (let i = 0; i < top; i++) { const h = soilAt(p.getX(i), p.getZ(i)); p.setY(i, h); a.setX(i, h < 0.07 ? -3 : -1); } let o = top; for (const n of [nx, nz, nz]) { for (let i = 0; i <= n; i++) { const h = soilAt(p.getX(o + i), p.getZ(o + i)); for (let j = 0; j <= 6; j++) { const q = o + j * (n + 1) + i, y = h * (1 - j / 6); p.setY(q, y); a.setX(q, h - y); } } o += 7 * (n + 1); } p.needsUpdate = a.needsUpdate = true; mesh.material = mat(); g.computeVertexNormals(); if (all || ++turn % 3 === 0) { const A = grains.instanceMatrix.array; for (let i = 0; i < N; i++) { const h = soilAt(A[i * 16 + 12], A[i * 16 + 14]); A[i * 16 + 13] = h < 0.12 ? -60 : h + lift[i]; } grains.instanceMatrix.needsUpdate = true; } };
   // loose grains give the surface a real edge; more of them near the viewer. Each is two triangles with a shaded crystal or ball drawn on them
   const N = high ? 6900 : 2500, gg = new THREE.PlaneGeometry(2, 2), aG = instAttr(N, 2), round = K.round > 0.5;
-  const grains = new THREE.InstancedMesh(gg, patch(new THREE.MeshStandardMaterial({ roughness: K.rough, alphaToCoverage: high }), 'grain' + round + high, { vl: 2,
-    keepNear: true, vp: 'attribute vec2 aG; varying vec4 vG;', vb: 'vG = vec4(position.xy, aG);',
+  const grainMat = (near) => patch(new THREE.MeshStandardMaterial({ roughness: K.rough, alphaToCoverage: high }), 'grain' + near + round + high, { vl: 2, rough: 3,
+    keepNear: true, vp: 'attribute vec2 aG; varying vec4 vG;' + (near ? SIDES : ''), vb: 'vG = vec4(position.xy, aG);' + (near ? '{ vec4 d[3]; for (int i = 0; i < 6; i++) { vec3 s = side(i, aG); d[i >> 1] = (i & 1) == 0 ? vec4(s.xy / s.z, d[i >> 1].zw) : vec4(d[i >> 1].xy, s.xy / s.z); if (i < 3) vSz[i] = s.z; else vSy[i - 3] = s.z; } vSa = d[0]; vSb = d[1]; vSc = d[2]; }' : ''),
     vw: 'vec3 rt = vec3(uAq[5].x, uAq[6].x, uAq[7].x), up = vec3(uAq[5].y, uAq[6].y, uAq[7].y); w = instanceMatrix[3].xyz + (rt * position.x * instanceMatrix[0].x + up * position.y * instanceMatrix[1].y);',
-    fp: `varying vec4 vG; vec3 grN; uniform sampler2D tCln;\n#define CUT ${high ? '.04' : '.5'}`,
+    fp: (near ? SIDES : '') + `varying vec4 vG; vec3 grN; uniform sampler2D tCln;\n#define CUT ${high ? '.04' : '.5'}`,
     fc: round ? '{ float r = dot(vG.xy, vG.xy); diffuseColor.a = 1. - smoothstep(1. - 1.5 * fwidth(r), 1., r); if (diffuseColor.a < CUT) discard; grN = vec3(vG.xy, sqrt(1. - r)); diffuseColor.rgb *= mix(.45, 1.15, vG.y * .5 + .5); }'
       : `{ vec2 q = vG.xy, G = vec2(0.); float S = 0., rot = vG.z * 6.283;   // a worn pebble: six soft sides, no hard polygon
-        for (int i = 0; i < 6; i++) { float h = fract(sin(float(i) * 7.1 + vG.w * 91.) * 437.5), f = float(i) * 1.0472 + rot + .55 * h; vec2 d = vec2(cos(f), sin(f)); float e = dot(q, d) / (.60 + .30 * h); if (e > 0.) { float w = e * e * e * e * e; S += w; G += d * w / e; } }
+        ${near ? 'vec4 d[3] = vec4[3](vSa, vSb, vSc); for (int i = 0; i < 6; i++) { vec2 d_ = (i & 1) == 0 ? d[i >> 1].xy : d[i >> 1].zw; float e = dot(q, d_); if (e > 0.) { float w = e * e * e * e; S += w * e; G += d_ * (w * (i < 3 ? vSz[i] : vSy[i - 3])); } }' : 'for (int i = 0; i < 6; i++) { float h = fract(sin(float(i) * 7.1 + vG.w * 91.) * 437.5), f = float(i) * 1.0472 + rot + .55 * h; vec2 d = vec2(cos(f), sin(f)); float e = dot(q, d) / (.60 + .30 * h); if (e > 0.) { float w = e * e * e * e * e; S += w; G += d * w / e; } }'}
         float r = pow(S, .2), aa = min(1.5 * fwidth(r), .4); diffuseColor.a = 1. - smoothstep(1. - aa, 1., r); if (diffuseColor.a < CUT) discard; r = min(r, 1.);
         vec3 tilt = normalize(vec3(vG.zw * 1.1 - .55, 1.)); vec4 t1 = texture2D(tAqN, q * .055 + vG.zw * 3.), t2 = texture2D(tAqN, q * .19 + vG.wz * 5.); vec3 dome = vec3(normalize(G + 1e-5) * r * r, sqrt(max(1. - r * r * r, .02)));
         grN = normalize(mix(dome, tilt, .42 * (1. - smoothstep(.45, .8, r))) + vec3(t2.r - .5, t2.g - .5, 0.) * .45);
         float vein = smoothstep(.06, .0, abs(t1.r - .5)) * step(.6, vG.w); diffuseColor.rgb *= (.70 + .50 * t1.g + .18 * t2.b) * mix(.42, 1.14, vG.y * .5 + .5) * (1. - .35 * smoothstep(.75, 1., r)); diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.18, .92, .70), smoothstep(.52, .7, t1.b) * .7); diffuseColor.rgb += vein * .10; }`,
     fn: 'normal = grN;\n{ float mu = uAq[13].z * (1. - texture2D(tCln, vAqW.xz / (2. * uAq[0].xy) + .5).r); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.085, .054, .026), smoothstep(.15, 1., mu) * .72 * smoothstep(.25, .6, texture2D(tAqN, vAqW.xz * .11 + .5).r + .15)); }', uniforms: CLEAN.u,
-  }), N), r = makeRng(ctx.seed + 77), m = new THREE.Matrix4(), q = new THREE.Quaternion(), pal = K.pal.map(lin), col = new THREE.Color(), lift = new Float32Array(N);
+  }), grains = new THREE.InstancedMesh(gg, grainMat(''), N), r = makeRng(ctx.seed + 77), m = new THREE.Matrix4(), q = new THREE.Quaternion(), pal = K.pal.map(lin), col = new THREE.Color(), lift = new Float32Array(N);
   for (let i = 0; i < N; i++) {
     const z = hW * (1 - 1.96 * Math.pow(r(), i < N * 0.2 ? 9 : 1.35)) - 0.12, x = lerp(-hL + 0.12, hL - 0.12, r()), s = K.size * (0.62 + 0.62 * r());
     const h0 = soilAt(x, z); lift[i] = s * r.range(-0.25, 0.45); m.compose(V3(x, h0 < 0.12 ? -60 : h0 + lift[i], z), q, V3(s * r.range(0.85, 1.3), s * r.range(0.75, 1.05), s)); grains.setMatrixAt(i, m); aG.setXY(i, r(), r());
@@ -752,7 +966,7 @@ function buildSoil(ctx, kind) {
   }
   gg.setAttribute('aG', aG); grains.frustumCulled = false; grains.userData = { type: 'soil' }; grains.renderOrder = 120; mesh.renderOrder = 130;
   // a macro shot looks along the ground: a dense patch of single stones stands where the camera looks, always the same stones in the same place
-  const MN = high ? 1700 : 800, mg = new THREE.PlaneGeometry(2, 2), mA = instAttr(MN, 2), patchM = new THREE.InstancedMesh(mg, grains.material, MN), step = K.size * 1.02; mg.setAttribute('aG', mA); patchM.frustumCulled = false; patchM.count = 0; patchM.visible = false; patchM.userData = { type: 'soil' }; patchM.renderOrder = 110; patchM.raycast = () => {}; patchM.setColorAt(0, col); let mi = 1e9, mj = 0;
+  const MN = high ? 1700 : 800, mg = new THREE.PlaneGeometry(2, 2), mA = instAttr(MN, 2), patchM = new THREE.InstancedMesh(mg, grainMat(round ? '' : 'N'), MN), step = K.size * 1.02; mg.setAttribute('aG', mA); patchM.frustumCulled = false; patchM.count = 0; patchM.visible = false; patchM.userData = { type: 'soil' }; patchM.renderOrder = 110; patchM.raycast = () => {}; patchM.setColorAt(0, col); let mi = 1e9, mj = 0;
   const hash = (i, j, k) => { let h = Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(k, 1274126177) | 0; h = Math.imul(h ^ (h >>> 13), 1103515245); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
   mesh.userData.macro = (x, z, on) => {
     if (!on) { if (patchM.visible) { patchM.visible = false; mi = 1e9; } return; } const ci = Math.round(x / step), cj = Math.round(z / step); if (Math.abs(ci - mi) < 5 && Math.abs(cj - mj) < 5) return; mi = ci; mj = cj; let n = 0; const R = Math.floor(Math.sqrt(MN / Math.PI)) - 1;
@@ -813,6 +1027,7 @@ function mossFrond(seed) {
   return g;
 }
 
+const MOSS_C = (m) => `mix(vec3(.010, .021, .006), vec3(.022, .034, .008), ${m}.z), mix(vec3(.085, .150, .026), vec3(.215, .245, .052), ${m}.z * ${m}.z)`;      // old and young colour of a frond
 function buildMoss(ctx) {
   const { wood, stones, k, high, soilAt, hL, hW } = ctx, r = makeRng(ctx.seed + 5), N = high ? 2700 : 1400, list = [], up = V3(0, 1, 0), q = new THREE.Quaternion(), q2 = new THREE.Quaternion(), m = new THREE.Matrix4(), z = V3(0, 0, 1);
   let pool = [], centres = [];
@@ -841,16 +1056,17 @@ function buildMoss(ctx) {
   // growth at which a frond appears: tied tufts first (a third of all fronds by 0.3), a full cushion at 1, a mane at 1.35
   const when = (u) => (u < 0.36 ? 0.02 + u * 0.70 : u < 0.88 ? 0.27 + (u - 0.36) * 1.27 : 0.93 + (u - 0.88) * 3.4);
   all.sort((p, q) => p.v[0] - q.v[0]).forEach((o, j) => { o.v[0] = o.tip.g = when(j / all.length); inst.setMatrixAt(j, o.m); aI.setXYZW(j, ...o.v); }); geo.setAttribute('aI', aI);
-  const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, mat = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide, alphaToCoverage: high }), 'moss' + near + high, { vl: 2, uniforms: near ? N1 : {},
-    vp: (near ? NEAR_V + 'attribute vec3 aO; attribute vec3 aK; varying vec3 vK;' : '') + 'attribute float aT; attribute vec2 aU; attribute vec4 aI; varying vec4 vM; varying vec3 vMu;' + PLANT_V + PART_V, vn: near ? 'vNm = nearM((instanceMatrix * vec4(0., .5, 0., 1.)).xyz);' : '', vt: UPN(near ? 'mix(.42, .16, aK.z * vNm)' : '.42'),
-    vb: (near ? 'vK = aK; transformed += aO * vNm;' : '') + /* glsl */`float mg = uAq[12].x, ms = smoothstep(aI.x - .03, aI.x + .14, mg) * (.73 + .37 * min(mg, 1.5)) * step(aI.y, .12 + uAq[13].x * 1.4); ms *= min(aqPart(instanceMatrix[3].xyz), aqPart((instanceMatrix * vec4(0., .7, 0., 1.)).xyz)); transformed *= ms;
+  { const id = instAttr(N, 1), sites = all.map((o, j) => { id.setX(j, j); const e = o.m.elements, X = V3(e[0], e[1], e[2]), Y = V3(e[4], e[5], e[6]), Z = V3(e[8], e[9], e[10]), n = Y.clone().multiplyScalar(0.25 / Y.lengthSq()).addScaledVector(Z, 1 / Z.lengthSq()).normalize().lerp(up, 0.42).normalize(); return { p: V3(e[12], e[13], e[14]).addScaledVector(Y, 0.5).addScaledVector(Z, 0.105), n, a: X, b: Y, c: Z, g: o.v[0], v: [o.v[1], o.v[2]] }; }); geo.setAttribute('aId', id); setSites(sites); }
+  const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, mat = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide, alphaToCoverage: high }), 'moss' + near + high, { vl: 3, uniforms: near ? { ...SITES.u, ...N1 } : SITES.u,
+    vk: near ? 'aqVertexFull(vAqW, normalize(vNormal), normalize(vViewPosition), vec3(1.), .20 * vNm * vK.z, gl_Position);' : 'aqSiteFull(smoothstep(.05, 1., vM.x));',      // a leaflet has one slope, so its light comes from the corners even close up
+    vp: '#define AQ_SITE\n' + SITE_V + (near ? '#define AQ_SITE_NEAR\n' + NEAR_V + 'attribute vec3 aO; attribute vec3 aK; varying vec3 vK;' : '') + 'attribute float aT; attribute vec2 aU; attribute vec4 aI; varying vec4 vM; varying vec3 vMu;' + PLANT_V + PART_V, vn: near ? 'vNm = nearM((instanceMatrix * vec4(0., .5, 0., 1.)).xyz);' : '', vt: UPN(near ? 'mix(.42, .16, aK.z * vNm)' : '.42'),
+    vb: 'sQ = vec2(clamp(position.x * 2. + .5, 0., 1.), position.y);' + (near ? 'vK = aK; transformed += aO * vNm;' : '') + /* glsl */`float mg = uAq[12].x, ms = smoothstep(aI.x - .03, aI.x + .14, mg) * (.73 + .37 * min(mg, 1.5)) * step(aI.y, .12 + uAq[13].x * 1.4); ms *= min(aqPart(instanceMatrix[3].xyz), aqPart((instanceMatrix * vec4(0., .7, 0., 1.)).xyz)); transformed *= ms;
       vM = vec4(aT, aI.y, aI.z, 0.); vMu = vec3(aU, length(position.xy - vec2(0., .5)));`,
     vw: 'w += aqSway(w, uAq[1].y + aI.w * .25) * aT * .55;',
     fp: (near ? 'varying vec3 vK; varying float vNm;' : '') + 'varying vec4 vM; varying vec3 vMu;' + PLANT_F,
     // close up every strand is a row of overlapping leaflets, from afar just a thin strand
     fc: (near ? /* glsl */`if (vK.z > .5) {                        // a leaflet: a smooth pointed outline, hollow, thin enough to let the light through
-        float f = vK.x * vK.x - vK.y; diffuseColor.a = 1. - smoothstep(-1.1 * fwidth(f), 0., f); if (diffuseColor.a < ${high ? '.04' : '.5'}) discard; float x = abs(vMu.x), y = vMu.y; diffuseColor.rgb = vec3((.70 + .52 * y) * (1. - .16 * (1. - smoothstep(0., .18, x)) + .10 * x)); } else ` : '') + '{ float q = abs(vMu.x) / max(1. - vMu.y, .02), v = vMu.y * 8., far = smoothstep(.10, .40, fwidth(v)), f = fract(v - q * 1.05); float ed = mix(.20 + .80 * sqrt(max(1. - f, 0.)) * smoothstep(-.02, .12, f), .92, far); diffuseColor.a = 1. - smoothstep(ed - min(1.2 * fwidth(q), .3), ed + .001, q); if (diffuseColor.a < ' + (high ? '.04' : '.5') + ') discard; diffuseColor.rgb = vec3(mix(.62 + .55 * f * (1. - q * .3), 1., far)); } diffuseColor.rgb *= aqLeaf(mix(vec3(.010, .021, .006), vec3(.022, .034, .008), vM.z), mix(vec3(.085, .150, .026), vec3(.215, .245, .052), vM.z * vM.z), smoothstep(.05, 1., vM.x), vM.y);' + (near ? ' if (vK.z < .5) diffuseColor.rgb *= mix(vec3(1.), vec3(.92, .74, .60), vNm);' : '') + GROW_FC,
-    fn: 'normal = normalize(vNormal);', fe: near ? 'totalEmissiveRadiance += diffuseColor.rgb * uAq[10].rgb * uAq[1].x * aqLampAt(vAqW) * aqGrid(vAqW).r * .20 * vNm * vK.z;' : '',
+        float f = vK.x * vK.x - vK.y; diffuseColor.a = 1. - smoothstep(-1.1 * fwidth(f), 0., f); if (diffuseColor.a < ${high ? '.04' : '.5'}) discard; float x = abs(vMu.x), y = vMu.y; diffuseColor.rgb = vec3((.70 + .52 * y) * (1. - .16 * (1. - smoothstep(0., .18, x)) + .10 * x)); } else ` : '') + '{ float q = abs(vMu.x) / max(1. - vMu.y, .02), v = vMu.y * 8., far = smoothstep(.10, .40, fwidth(v)), f = fract(v - q * 1.05); float ed = mix(.20 + .80 * sqrt(max(1. - f, 0.)) * smoothstep(-.02, .12, f), .92, far); diffuseColor.a = 1. - smoothstep(ed - min(1.2 * fwidth(q), .3), ed + .001, q); if (diffuseColor.a < ' + (high ? '.04' : '.5') + ') discard; diffuseColor.rgb = vec3(mix(.62 + .55 * f * (1. - q * .3), 1., far)); } ' + (near ? `diffuseColor.rgb *= aqLeaf(${MOSS_C('vM')}, smoothstep(.05, 1., vM.x), vM.y); if (vK.z < .5) diffuseColor.rgb *= mix(vec3(1.), vec3(.92, .74, .60), vNm);` + GROW_FC : ''),
   });
   inst.material = mat(''); if (high) { const rn = makeRng(23); inst.userData.near = { geo: mossNear(geo, geo.userData.strands, () => rn()), mat: mat('N'), u: N1, lo: 55, hi: 110, cap: 420 }; }
   inst.frustumCulled = false; inst.renderOrder = 100; Object.assign(inst.userData, { type: 'plant', id: 'moss' });
@@ -861,9 +1077,7 @@ function buildMoss(ctx) {
 // one stem have in common (base, lean, phase), so neighbouring pieces always meet end to end.
 // The stalk is a ribbon that turns to the viewer and is shaded as a cylinder: round at any distance for two triangles a node.
 // aU.x < -2 marks the stalk: position.x is the place across (-1..1), position.y along, in node steps from the whorl.
-const STEM_VP = (step, thick, needles) => `${needles ? '#define NEEDLES\n' : ''}#define STP ${step.toFixed(3)}
-#define THICK ${thick.toFixed(4)}
-attribute vec4 aS0; attribute vec4 aS1; attribute vec4 aS2; attribute float aT; attribute vec2 aU; varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;` + PLANT_V + PART_V + /* glsl */`
+const STEM_FN = /* glsl */`
 vec3 stemRest(float s){                                   // axis of the resting stem; at the surface it lies down and creeps along it
   vec3 p = vec3(aS0.x, aS0.y + s, aS0.z); p.xz += aS2.xy * s * s * .011; float wl = uAq[0].z - .35, dl = aS0.y + 3.4 + 1.8 * fract(aS0.x * 7.31 + aS0.z * 3.7), dry = step(wl, dl), over = max(p.y - max(wl, dl), 0.); p.y -= over * (1.02 + .40 * dry * smoothstep(0., 5., over)); p.y = max(p.y, aS0.y + min(s, .25 + .4 * fract(aS1.w * 3.1)));   // without water a stem stands a few cm and hangs over
   p.xz += normalize(aS2.xy + vec2(.001, .002)) * over * .92 + vec2(sin(over * .6 + aS1.w), cos(over * .5 + aS1.w)) * over * .12; p.xz = clamp(p.xz, -uAq[0].xy + .7, uAq[0].xy - .7); return p;
@@ -875,45 +1089,156 @@ float stemOut(float sH){
   float front = smoothstep(-.25 * R, .35 * R, h) * smoothstep(-2.2 * R, -1.1 * R, aS0.y + sH - uAq[24].y - d.y * h); return smoothstep(.45, .92, 1. - front * (1. - smoothstep(.55 * R, 1.25 * R, x - .3)));
 }
 `;
+const STEM_VP = (needles) => (needles ? '#define NEEDLES\n' : '') + '#define AQ_NODE\nattribute float aT; attribute vec2 aU; varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;\n' + NODE_V;
+// A whorl of needles has 84 corners, and all of them need the same bent stem, the same push of a passing shrimp, the same water in front. So that is
+// found once: before the scene is drawn, a picture is painted in which every point is one node of one stem. Each corner then only looks it up.
+// 128 nodes in a row. The picture has four sheets, so one point gives sixteen numbers at once and the work of a node is not repeated for every four of
+// them; three blocks of rows, one under another, hold the rest. Whole-number format: it is allowed everywhere, keeps floats to the last bit and takes
+// pairs of half floats where those are enough.
+// Two such pictures take turns: a frame reads the one painted in the frame before. If corners had to wait for points of the same frame, the chip could
+// not work on both at once and would stand idle (that cost more than all the arithmetic saved). A stem that lags 1/60 s behind is not seen.
+const NODE_K = 3, HALVES = 'vec4 halves(uvec2 u){ return vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y)); }\n';
+const NODES = { data: null, rt: null, two: null, mat: null, scene: null, cam: null, u: { tNode: { value: null }, tStem: { value: null }, uNh: { value: 1 } }, lit: { directionalLights: { value: [0, 1].map(() => ({ direction: new THREE.Vector3(0, 1, 0), color: new THREE.Color(0, 0, 0) })) }, hemisphereLights: { value: [{ direction: new THREE.Vector3(0, 1, 0), skyColor: new THREE.Color(), groundColor: new THREE.Color() }] }, ambientLightColor: { value: new THREE.Color(0, 0, 0) }, envMapIntensity: { value: 1 }, envMapRotation: { value: new THREE.Matrix3() } } };
+const NODE_V = `attribute float aId; uniform highp usampler2DArray tNode; uniform highp sampler2D tStem; uniform int uNh; ivec2 nP; vec2 nQ = vec2(0.);
+uvec4 node(int g, int l){ return texelFetch(tNode, ivec3(nP.x, nP.y + uNh * g, l), 0); }\n${HALVES}`;
+// block 0: middle, size of the leaves, youth and stiffness if something pushes; lower and upper end of the piece of stalk, half width, youth; directions
+// there and heights above the node. Block 1: ends of the longer pieces that mirrors use; middle at rest, share of light from all sides that a sideways leaf
+// gets. Block 2, in halves: the whole light of an upright leaf (D, L, A, S, G of aqFull), light passed by water, inside, light scattered by water, openness,
+// lamp, open to the lamp, sun, shade, shade on four sides of the whorl
+const OUT4 = [0, 1, 2, 3].map((i) => `layout(location = ${i}) out highp uvec4 o${i};\n`).join('') + `uniform highp usampler2DArray tOld; uniform int uTurn;
+// light changes slowly: each time one half of the rows is worked out, the other half is copied from the sheets of the frame before. Places change every time
+bool rest(){ if (uTurn < 0 || ((int(gl_FragCoord.y) >> 2) & 1) == uTurn) return false; ivec2 q = ivec2(gl_FragCoord.xy); o0 = texelFetch(tOld, ivec3(q, 0), 0); o1 = texelFetch(tOld, ivec3(q, 1), 0); o2 = texelFetch(tOld, ivec3(q, 2), 0); o3 = texelFetch(tOld, ivec3(q, 3), 0); return true; }\n`;
+const TURN = { tOld: { value: null }, uTurn: { value: -1 } };
+function buildNodeMat(high) {
+  return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, ...TURN, uPu: PUSH.u.uPu, tStem: NODES.u.tStem, uNh: NODES.u.uNh, uW: { value: 0 }, uHalf: { value: high ? 1 : 4 }, ...NODES.lit, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } },
+    vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
+    fragmentShader: OUT4 + 'uniform int uNh; uniform float uW, uHalf; uniform highp sampler2D tStem;\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + 'vec4 aS0, aS1, aS2;\n' + PLANT_V + PART_V + PUSH_V(high) + STEM_FN + LIGHT_U + 'uniform float envMapIntensity; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;\n#define viewMatrix mat4(1.)\n' + FULL_FN + /* glsl */`
+float STP, THICK, sH, sN, keepS;
+vec3 end_(float s, float fx){ vec3 p = stemSway(stemRest(s), s); return p + aqPush(p, 1.) * fx; }
+uint h2(float a, float b){ return packHalf2x16(vec2(a, b)); }
+float young(float s){ return 1. - smoothstep(0., 3.2, sH - s); }
+uvec4 tip(float s, float y){ return uvec4(floatBitsToUint(end_(s, smoothstep(.3, 5., s))), h2(THICK * mix(1.12, .50, smoothstep(0., 1., young(s))) * mix(1.12, .92, clamp(s / 20., 0., 1.)) * keepS, y)); }
+vec3 way(float s){ return stemRest(s + .25) - stemRest(max(s - .25, 0.)); }
+void main(){
+  ivec2 q = ivec2(gl_FragCoord.xy); int g = q.y / uNh, id = (q.y - g * uNh) * 128 + q.x; ivec2 t = ivec2(q.x * 3, q.y - g * uNh); aS0 = texelFetch(tStem, t, 0); aS1 = texelFetch(tStem, t + ivec2(1, 0), 0); aS2 = texelFetch(tStem, t + ivec2(2, 0), 0);
+  bool W = float(id) < uW; STP = W ? NODE_STEPS.x : NODE_STEPS.y; THICK = W ? NODE_STEPS.z : NODE_STEPS.w; o0 = o1 = o2 = o3 = uvec4(0u);
+  float sg = uAq[12].y; sH = aS0.w * (.10 + .84 * sg); sN = aS1.x; float sTip = sH - sN, sOn = step(0., sTip) * step(aS2.w, .42 + .62 * sg) * step(.004, sg); if (sOn < .5) return; keepS = stemOut(sH);
+  float n = floor(sN / STP + .5), s0 = min((n - .57) * STP, sH), s1 = min((n + .57) * STP, sH);
+  if (g == 1) {
+    o0 = tip(min((n - uHalf - .07) * STP, sH), young(s0)); o1 = tip(min((n + uHalf + .07) * STP, sH), young(s1)); vec3 st = stemRest(sN); o2 = uvec4(floatBitsToUint(st), 0u);
+    if (uAq[11].w > -.5) {      // light from all sides on a leaf that stands on edge, against that on a flat one
+      vec3 w = vec3(.3, .6, .1); vec2 g = aqGrid(st); float in_ = aqInside(st); vec3 la = uAq[10].rgb * (uAq[1].x * aqLampAt(st) * mix(.35, 1., g.x)), a0 = la * mix(uAq[19].rgb, vec3(.305, .320, .305), .5) + uAq[9].rgb * .725, a1 = la * vec3(.305, .320, .305) + uAq[9].rgb, e = vec3(0.); float m = mix(.16, 1., g.y) * in_, q = envMapIntensity * mix(1., .12 * g.y, in_);
+      e = textureLod(tEnvI, vec3(1., 0., 0.), 0.).rgb + textureLod(tEnvI, vec3(-1., 0., 0.), 0.).rgb + textureLod(tEnvI, vec3(0., 0., 1.), 0.).rgb + textureLod(tEnvI, vec3(0., 0., -1.), 0.).rgb;
+      float d0 = dot((hemisphereLights[0].skyColor + hemisphereLights[0].groundColor) * .1592 + a0 * m * .26 + e * .25 * q, w), d1 = dot(hemisphereLights[0].skyColor * .3183 + a1 * m * .26 + textureLod(tEnvI, vec3(0., 1., 0.), 0.).rgb * q, w); o2.w = h2(dot(a0, w) / max(dot(a1, w), 1e-6), d0 / max(d1, 1e-6)); }
+    return;
+  }
+  vec3 st = stemSway(stemRest(sN), sN); float sC = 1. - smoothstep(0., 3.2, sTip), sLf = step(aS1.z, .18 + uAq[13].x * 1.25 + (1. - smoothstep(0., 6., sTip)) * .5), sL = aS2.z * mix(1., .42, sC) * (.82 + .3 * min(sg, 1.2)) * sLf * keepS;
+  if (g == 0) {
+    float near = 0.; for (int i = 0; i < PUN; i++) { vec4 u = uPu[i]; if (u.w <= 0.) break; vec3 d = st - u.xyz; if (d.y > 0.) d.y *= .42; if (length(d) < u.w * 2.3 + aS2.z * 1.65 + .4) { near = 1.; break; } }
+    o0 = uvec4(floatBitsToUint(st), h2(sL * aqPart(st), 0.) & 65535u | uint(sC * 511. + .5) << 16 | uint(near * smoothstep(.3, 5., sN) * 127. + .5) << 25); o1 = tip(s0, young(s0)); o2 = tip(s1, young(s1));
+    vec3 a = way(s0), b = way(s1); o3 = uvec4(h2(a.x, a.y), h2(a.z, s0 - sN), h2(b.x, b.y), h2(b.z, s1 - sN)); return;
+  }
+  if (uAq[11].w < -.5 || rest()) return;
+  float in_ = aqInside(st), la = aqLampAt(st), R = sL * .75; vec2 gr = aqGrid(st); vec3 N = vec3(0., 1., 0.), D, S, L, G, A, T, Z, sun = aqSunBeam(st); aqFull(st, N, normalize(uAq[8].xyz - st), .6, .04, in_, gr, la, W ? sun : vec3(0.), D, S, L, G, A);
+  if (!W) D -= directionalLights[1].color * mix(1., .12 * gr.y, in_) * max(directionalLights[1].direction.y, 0.) * .31830989;
+  aqWaterTS(st, T, Z); vec4 e = vec4(1.); if (W) e = vec4(aqShade(st + vec3(R, R * .15, 0.)), aqShade(st + vec3(-R, R * .15, 0.)), aqShade(st + vec3(0., R * .15, R)), aqShade(st + vec3(0., R * .15, -R)));
+  o0 = uvec4(h2(D.r, D.g), h2(D.b, L.r), h2(L.g, L.b), h2(A.r, A.g)); o1 = uvec4(h2(A.b, S.r), h2(S.g, S.b), h2(G.r, G.g), h2(G.b, 0.)); o2 = uvec4(h2(T.r, T.g), h2(T.b, in_), h2(Z.r, Z.g), h2(Z.b, gr.y));
+  o3 = uvec4(h2(la, gr.x), h2(uAq[14].w < .01 ? 0. : dot(sun, vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4), in_ > .5 ? aqShade(st) : 1.), h2(e.x, e.y), h2(e.z, e.w)); }`.replace(/NODE_STEPS/g, 'vec4(.46, .74, .060, .070)') });
+}
+// all nodes of the tank, three texels each
+function setNodes(list, nW, high) {
+  const rows = Math.max(1, Math.ceil(list.length / 128)), D = new Float32Array(128 * 3 * rows * 4); list.forEach((o, i) => { const q = (i >> 7) * 384 * 4 + (i & 127) * 12; D.set(o.a, q); D.set(o.b, q + 4); D.set(o.c, q + 8); });
+  NODES.data?.dispose(); const t = NODES.data = new THREE.DataTexture(D, 384, rows, THREE.RGBAFormat, THREE.FloatType); t.needsUpdate = true; NODES.u.tStem.value = t; NODES.u.uNh.value = rows; NODES.high = high;
+  if (!NODES.mat || NODES.matHigh !== high) { NODES.mat?.dispose(); NODES.mat = buildNodeMat(high); NODES.matHigh = high; NODES.scene = new THREE.Scene(); const m = new THREE.Mesh(fullTri(), NODES.mat); m.frustumCulled = false; NODES.scene.add(m); NODES.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1); }
+  NODES.mat.uniforms.uW.value = nW; NODES.rows = rows; NODES.cut = true;
+}
+// The same for things that stand still: every frond of moss is one place with one slope. Its colour, light and water are found together and multiplied
+// out for the old and the young end of the frond, so a corner of a strand blends two numbers instead of working through the whole light.
+// block 0, in halves: six colours (what does not depend on caustics and shade, what depends on both, what on shade only, each old and young), the shine of
+// the window and of the lamp, light passed by water, inside, light scattered by water, openness. Block 1: lamp, open to the lamp, sun, exposure; caustics
+// and shade at eight places of the frond
+const SITE_K = 2, SITES = { n: 0, rows: 0, data: null, mat: null, scene: null, u: { tNode: NODES.u.tNode, uSy: { value: 0 }, uSh: { value: 1 } } };
+const SITE_V = `attribute float aId; uniform highp usampler2DArray tNode; uniform int uSy, uSh; vec2 sQ = vec2(0.); uvec4 site(int g, int l){ int i = int(aId + .5); return texelFetch(tNode, ivec3(i & 127, uSy + (i >> 7) + uSh * g, l), 0); }\n${HALVES}`;
+function setSites(list) {                                   // list: { p, n, a, b, c, g, v } = middle, slope; across, along and forwards; growth at which it appears, (health, tint)
+  const rows = Math.max(1, Math.ceil(list.length / 128)), D = new Float32Array(640 * rows * 4); list.forEach((o, i) => { D.set([o.p.x, o.p.y, o.p.z, o.v[0], o.n.x, o.n.y, o.n.z, o.v[1], ...o.a, o.g, ...o.b, 0, ...o.c, 0], (i >> 7) * 2560 + (i & 127) * 20); });
+  SITES.data?.dispose(); const t = SITES.data = new THREE.DataTexture(D, 640, rows, THREE.RGBAFormat, THREE.FloatType); t.needsUpdate = true; SITES.n = list.length; SITES.rows = rows; NODES.cut = true;
+  if (!SITES.mat) {
+    SITES.mat = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, ...TURN, tSite: { value: null }, uSy: SITES.u.uSy, uSh: SITES.u.uSh, uVP: { value: new THREE.Matrix4() }, ...NODES.lit, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } },
+      vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
+      fragmentShader: OUT4 + 'uniform int uSy, uSh; uniform mat4 uVP; uniform highp sampler2D tSite;\n#undef texture2D\n#define texture2D(s, u) textureLod(s, u, 0.)\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n#define vLa vec4(aqInside(p), aqGrid(p), 1.)\n' + AQ_LIGHT + PLANT_F + LIGHT_U + 'uniform float envMapIntensity; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;\n#define viewMatrix mat4(1.)\n' + FULL_FN + GROW_V + /* glsl */`
+uint h2(float a, float b){ return packHalf2x16(vec2(a, b)); }
+void main(){
+  ivec2 q = ivec2(gl_FragCoord.xy); q.y -= uSy; int g = q.y / uSh; ivec2 t = ivec2(q.x * 5, q.y - g * uSh); vec4 s0 = texelFetch(tSite, t, 0), s1 = texelFetch(tSite, t + ivec2(1, 0), 0), s2 = texelFetch(tSite, t + ivec2(2, 0), 0); vec3 p = s0.xyz; o0 = o1 = o2 = o3 = uvec4(0u);
+  if (dot(s1.xyz, s1.xyz) < .5 || s2.w > uAq[12].x + .04 || rest()) return; vec2 gr = aqGrid(p); float la = aqLampAt(p); vec3 sun = aqSunBeam(p);
+  if (g == 1) {
+    vec4 c = uVP * vec4(p, 1.); o0.xy = uvec2(h2(la, gr.x), h2(uAq[14].w < .01 ? 0. : dot(sun, vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4), aqExpo((c.xy / max(c.w, 1e-3) * .5 + .5) * uAq[11].xy)));
+    mat3 M = mat3(s2.xyz, texelFetch(tSite, t + ivec2(3, 0), 0).xyz, texelFetch(tSite, t + ivec2(4, 0), 0).xyz); uint h[8];
+    for (int i = 0; i < 8; i++) { float y = .1 + .3 * float(i >> 1), x = (i & 1) == 0 ? -.25 : .25; vec3 a = p + M * vec3(x, y - .5, .42 * y * y - .105); h[i] = h2(dot(aqCaustic(a), vec3(.3333)), aqShade(a)); }
+    o1 = uvec4(h[0], h[1], h[2], h[3]); o2 = uvec4(h[4], h[5], h[6], h[7]); return;
+  }
+  vec3 D, S, L, G, A, T, Z; float in_ = aqInside(p); aqWaterTS(p, T, Z); aqFull(p, s1.xyz, normalize(uAq[8].xyz - p), .75, .04, in_, gr, la, sun, D, S, L, G, A); vec3 m = vec3(0., s0.w, s1.w), C0 = aqGrow(aqLeaf(${MOSS_C('m')}, 0., m.y), p), C1 = aqGrow(aqLeaf(${MOSS_C('m')}, 1., m.y), p);
+  vec3 P0 = C0 * D, P1 = C1 * D, Q0 = C0 * L, Q1 = C1 * L, R0 = C0 * A, R1 = C1 * A; o0 = uvec4(h2(P0.r, P0.g), h2(P0.b, P1.r), h2(P1.g, P1.b), h2(Q0.r, Q0.g)); o1 = uvec4(h2(Q0.b, Q1.r), h2(Q1.g, Q1.b), h2(R0.r, R0.g), h2(R0.b, R1.r)); o2 = uvec4(h2(R1.g, R1.b), h2(S.r, S.g), h2(S.b, G.r), h2(G.g, G.b));
+  o3 = uvec4(h2(T.r, T.g), h2(T.b, in_), h2(Z.r, Z.g), h2(Z.b, gr.y)); }` });
+    SITES.scene = new THREE.Scene(); const m = new THREE.Mesh(fullTri(), SITES.mat); m.frustumCulled = false; SITES.scene.add(m);
+  } SITES.mat.uniforms.tSite.value = t;
+}
+// a picture of four sheets that are painted at once: three.js has no such target, so it is made by hand and handed over
+function makeSheets(renderer, h) {
+  const gl = renderer.getContext(), P = renderer.properties, A = gl.TEXTURE_2D_ARRAY, t = gl.createTexture(), fb = gl.createFramebuffer(), rt = new THREE.WebGLRenderTarget(128, h, { count: 4, depthBuffer: false, generateMipmaps: false }), tex = new THREE.DataArrayTexture(null, 1, 1, 1);
+  renderer.state.bindTexture(A, t); gl.texStorage3D(A, 1, gl.RGBA32UI, 128, h, 4); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(A, k, v);
+  renderer.state.bindFramebuffer(gl.FRAMEBUFFER, fb); for (let i = 0; i < 4; i++) gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, t, 0, i); gl.drawBuffers([0, 1, 2, 3].map((i) => gl.COLOR_ATTACHMENT0 + i));
+  renderer.setRenderTargetFramebuffer(rt, fb); P.get(tex).__webglTexture = t; tex.version = 0;
+  return { h, rt, tex, alive: () => P === renderer.properties && P.get(tex).__webglTexture === t, dispose() { rt.dispose(); if (P.get(tex).__webglTexture === t) { P.remove(tex); gl.deleteTexture(t); gl.deleteFramebuffer(fb); } } };
+}
+// at the start of a frame. now: the picture has jumped and the old numbers are of no use
+function paintNodes(renderer, camera, now, stems, moss) {
+  const a = renderer.autoClear, Hn = NODES.data ? NODES.rows * NODE_K : 0, Hs = SITES.data ? SITES.rows * SITE_K : 0, H = Hn + Hs; if (!H) return;
+  if (!NODES.two || NODES.two[0].h !== H || !NODES.two[0].alive()) { for (const q of NODES.two || []) q.dispose(); NODES.two = [makeSheets(renderer, H), makeSheets(renderer, H)]; NODES.cut = true; }
+  const { two } = NODES, now_ = now || NODES.cut; two.reverse(); TURN.tOld.value = two[1].tex; TURN.uTurn.value = now_ ? -1 : TURN.uTurn.value === 1 ? 0 : 1; renderer.autoClear = false; const part = (y, h, scene) => { two[0].rt.viewport.set(0, y, 128, h); renderer.setRenderTarget(two[0].rt); renderer.render(scene, NODES.cam); };
+  if (Hn && stems) part(0, Hn, NODES.scene); if (Hs && moss) { SITES.u.uSy.value = Hn; SITES.u.uSh.value = SITES.rows; SITES.mat.uniforms.uVP.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); part(Hn, Hs, SITES.scene); }
+  renderer.autoClear = a; NODES.u.tNode.value = two[now_ ? 0 : 1].tex; NODES.cut = false;
+}
 const STEM_VB = /* glsl */`
-bool isStalk = aU.x < -2.; float sg = uAq[12].y, sH = aS0.w * (.10 + .84 * sg), sN = aS1.x, sTip = sH - sN, sOn = step(0., sTip) * step(aS2.w, .42 + .62 * sg) * step(.004, sg);
-float sS = isStalk ? min((floor(sN / STP + .5) + position.y) * STP, sH) : sN, sC = 1. - smoothstep(0., 3.2, sH - sS), keepS = stemOut(sH);
-vec3 st = stemSway(stemRest(sS), sS); float fixd = smoothstep(.3, 5., sS);
+#ifndef AQ_NLIT
+bool isStalk = aU.x < -2.;
 if (isStalk) {
-  st += aqPush(st, 1.) * fixd; vec3 T = stemRest(sS + .25) - stemRest(max(sS - .25, 0.)), side = normalize(cross(T, uAq[8].xyz - st) + vec3(1e-4, 0., 0.));
-  transformed = st + side * position.x * THICK * mix(1.12, .50, smoothstep(0., 1., sC)) * mix(1.12, .92, clamp(sS / 20., 0., 1.)) * sOn * keepS;
-  vS = vec4(aT, fract(aS2.w * 7.3), sC, clamp(sS / 20., 0., 1.)); vSu = vec2(-3., sS - sN); vSt = vec4(side, position.x);
-} else {
-  float hp = uAq[13].x, sLf = step(aS1.z, .18 + hp * 1.25 + (1. - smoothstep(0., 6., sTip)) * .5), sL = aS2.z * mix(1., .42, sC) * (.82 + .3 * min(sg, 1.2)) * sOn * sLf * keepS;
+  bool up = position.y > 0., lng = abs(position.y) > .8; uvec4 E = lng ? node(1, up ? 1 : 0) : node(0, up ? 2 : 1), F = node(0, 3); vec3 e = uintBitsToFloat(E.xyz); vec2 wc = unpackHalf2x16(E.w); vec4 f = halves(up ? F.zw : F.xy); if (lng) f.xyz = uintBitsToFloat(node(1, 1).xyz) - uintBitsToFloat(node(1, 0).xyz); f.xyz = normalize(cross(f.xyz, uAq[8].xyz - e.xyz) + vec3(1e-4, 0., 0.));
+  float c = wc.y; transformed = e + f.xyz * position.x * wc.x;
+  vS = vec4(aT, fract(nD.w * 7.3), c, clamp((nS.x + f.w) / 20., 0., 1.)); vSu = vec2(-3., f.w); vSt = vec4(f.xyz, position.x);
+} else
+#endif
+{
+  vec3 st = n0.xyz; float sL = n0.w, sC = n5.x;
 #ifdef NEARM
   vec3 q = position + aO * vNm;
 #else
   vec3 q = position;
 #endif
-  float cr = cos(aS1.y), sr = sin(aS1.y), rad = length(q.xz), n1 = fract(aS1.z * 17.3) - .5, n2 = fract(aS1.z * 91.7) - .5;
-  q.y += rad * sC * .9 + (q.x * n1 + q.z * n2) * .55 - rad * .30 * (1. - sC) * (.5 + aS1.z); q.xz *= 1. - .45 * sC; q.xz *= .82 + .36 * fract(aS1.z * 37.1);        // all linear in rad: forks stay on their needles
-  q = vec3(q.x * cr - q.z * sr, q.y, q.x * sr + q.z * cr) * sL * aqPart(st);
-  vSt = vec4(0.);
+  float rad = length(q.xz), n1 = fract(nS.z * 17.3) - .5, n2 = fract(nS.z * 91.7) - .5;
+  q.y += rad * sC * .9 + (q.x * n1 + q.z * n2) * .55 - rad * .30 * (1. - sC) * (.5 + nS.z); q.xz *= 1. - .45 * sC; q.xz *= .82 + .36 * fract(nS.z * 37.1);        // all linear in rad: forks stay on their needles
+  q = vec3(q.x * ncr - q.z * nsr, q.y, q.x * nsr + q.z * ncr) * sL;
+  vSt = vec4(0.); nQ = q.xz / max(sL * .75, 1e-4);
 #if defined(NEEDLES) && defined(NEARM)
-  { vec3 sd = normalize(cross(q, uAq[8].xyz - st) + vec3(1e-4, 0., 0.)); q += sd * aU.y * mix(aK.x, aK.y, vNm) * sL * aqPart(st); vSt = vec4(sd, aU.y); }
+  { vec3 sd = normalize(cross(q, uAq[8].xyz - st) + vec3(1e-4, 0., 0.)); q += sd * aU.y * mix(aK.x, aK.y, vNm) * sL; vSt = vec4(sd, aU.y); }
 #elif defined(NEEDLES)
-  if (aU.y != 0.) q += normalize(cross(q, uAq[8].xyz - st)) * aU.y * aU.x * sL * aqPart(st);
+  if (aU.y != 0.) q += normalize(cross(q, uAq[8].xyz - st)) * aU.y * aU.x * sL;
 #endif
-  transformed = st + q; transformed += aqPush(transformed, 1.) * fixd; transformed.xz = clamp(transformed.xz, -uAq[0].xy + .12, uAq[0].xy - .12);
-  vS = vec4(aT, fract(aS2.w * 7.3) * .75 + aS1.z * .25, sC, clamp(sN / 20., 0., 1.)); vSu = aU;
+  transformed = st + q; if (n5.y > 0.) transformed += aqPush(transformed, 1.) * n5.y; transformed.xz = clamp(transformed.xz, -uAq[0].xy + .12, uAq[0].xy - .12);
+  vS = vec4(aT, fract(nD.w * 7.3) * .75 + nS.z * .25, sC, clamp(nS.x / 20., 0., 1.)); vSu = aU;
 }
-vSk = aS2.w;
+vSk = nD.w;
 `;
-function stemGeometry(base, nodes) {
+function stemGeometry(base, nodes, ids) {
   const g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', base.p); g.setAttribute('normal', base.n); g.setAttribute('aT', base.t); g.setAttribute('aU', base.u); if (base.i) g.setIndex(base.i);
   const n = nodes.length, a = instAttr(n, 4), b = instAttr(n, 4), c = instAttr(n, 4); nodes.forEach((o, i) => { a.setXYZW(i, ...o.a); b.setXYZW(i, ...o.b); c.setXYZW(i, ...o.c); });
-  g.setAttribute('aS0', a); g.setAttribute('aS1', b); g.setAttribute('aS2', c); g.instanceCount = n; g.boundingSphere = new THREE.Sphere(V3(), 1e4); return g;
+  g.setAttribute('aS0', a); g.setAttribute('aS1', b); g.setAttribute('aS2', c); const d = instAttr(n, 1); ids.forEach((q, i) => d.setX(i, q)); g.setAttribute('aId', d); g.userData.only = ['aId']; g.addGroup(0, 12, 0); g.addGroup(12, base.i.length - 12, 1);      // the stalk has light of its own, leaves share that of their whorl
+  g.instanceCount = n; g.boundingSphere = new THREE.Sphere(V3(), 1e4); return g;
 }
 const triBuf = () => { const p = [], n = [], t = [], u = []; return { p, n, t, tri(a, b, c, ta, tb, tc, nn = [0, 1, 0], uv = [-1, 0, -1, 0, -1, 0]) { p.push(...a, ...b, ...c); t.push(ta, tb, tc); u.push(...uv); n.push(...nn, ...nn, ...nn); }, done() {      // equal corners are stored and worked out once
   const P = [], N = [], T = [], U = [], I = [], m = new Map(); for (let i = 0; i < t.length; i++) { const v = [p[i * 3], p[i * 3 + 1], p[i * 3 + 2], n[i * 3], n[i * 3 + 1], n[i * 3 + 2], t[i], u[i * 2], u[i * 2 + 1]], k = v.map((x) => Math.fround(x)).join(); let j = m.get(k); if (j === undefined) { m.set(k, j = T.length); P.push(v[0], v[1], v[2]); N.push(v[3], v[4], v[5]); T.push(v[6]); U.push(v[7], v[8]); } I.push(j); }
   return { p: new THREE.Float32BufferAttribute(P, 3), n: new THREE.Float32BufferAttribute(N, 3), t: new THREE.Float32BufferAttribute(T, 1), u: new THREE.Float32BufferAttribute(U, 2), i: I }; } }; };
 // one piece of stalk: half a step below the whorl to half a step above it, with a hair of overlap
-function stalk(B, half) { const h = half + 0.07, u = [-3, 0, -3, 0, -3, 0], n = [0, 0.4, 1]; B.tri([-1, -h, 0], [1, -h, 0], [1, h, 0], 0.12, 0.12, 0.12, n, u); B.tri([-1, -h, 0], [1, h, 0], [-1, h, 0], 0.12, 0.12, 0.12, n, u); }
+function stalk(B, half) { const h = half + 0.07, u = [-3, 0, -3, 0, -3, 0], n = [0, 0.4, 1]; for (const x of [-1, 0]) { B.tri([x, -h, 0], [x + 1, -h, 0], [x + 1, h, 0], 0.12, 0.12, 0.12, n, u); B.tri([x, -h, 0], [x + 1, h, 0], [x, h, 0], 0.12, 0.12, 0.12, n, u); } }      // three columns: round light from the middle to the edges
 
 function buildStems(ctx) {
   const { hL, hW, H, k, soilAt, high } = ctx, r = makeRng(ctx.seed + 9), ks = Math.min(1.15, k), lvl = H - 2;
@@ -946,30 +1271,32 @@ function buildStems(ctx) {
     }
   }
   // nodes are sorted by the growth at which they appear, so only the visible part of the list is drawn
-  const need = (o) => Math.max((o.b[0] / o.a[3] - 0.10) / 0.84, (o.c[3] - 0.42) / 0.62), meshes = [], grow = [];
+  const need = (o) => Math.max((o.b[0] / o.a[3] - 0.10) / 0.84, (o.c[3] - 0.42) / 0.62), meshes = [], grow = [], all = []; let nW = 0;
   const mk = (key, shape, step, thick, deep, tip, tip2, trans) => {
-    const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, matOf = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.6, side: THREE.DoubleSide, alphaToCoverage: high && key === 'F' }), 'stem' + key + near + high, { vl: key === 'W' ? 2 : 1,
-      vp: PUSH_V(high) + STEM_VP(step, thick, key === 'W') + (near ? '#define NEARM\n' + NEAR_V + 'attribute vec3 aO; attribute vec3 aK;' + (key === 'F' ? 'attribute vec3 aM;' : '') : ''), uniforms: near ? { ...PUSH.u, ...N1 } : PUSH.u, vt: UPN(key === 'W' ? '.6' : '.38'), vb: STEM_VB, fp: (near ? 'varying float vNm;' : '') + 'varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;' + (near && key === 'F' ? 'vec3 lfG;' : '') + PLANT_F,
-      vn: (near ? 'vNm = nearM(stemRest(aS1.x));' + (key === 'F' ? ' objectNormal = normalize(mix(objectNormal, aM, vNm));' : '') : '') + 'objectNormal = vec3(objectNormal.x * cos(aS1.y) - objectNormal.z * sin(aS1.y), objectNormal.y, objectNormal.x * sin(aS1.y) + objectNormal.z * cos(aS1.y));',
-      fc: `{ float sk = fract(vSk * 13.7); diffuseColor.rgb = aqLeaf(${deep}, mix(${tip}, ${tip2}, smoothstep(.35, 1., sk)), clamp(vS.x * .42 + vS.z * .62 + vS.w * .12 - .05, 0., 1.), vS.y); }
-      if (vSu.x < -2.) { float fw = fwidth(vSt.w), near = 1. - smoothstep(.12, .6, fw); float n = texture2D(tAqN, vec2(vSt.w * .05 + vSk * 9., vAqW.y * .10)).g, n2 = texture2D(tAqN, vec2(vSk * 5., vAqW.y * .035)).r, ring = exp(-pow(vSu.y / .045, 2.)); diffuseColor.rgb *= 1. + near * ((n - .5) * .55 + (n2 - .5) * .5 - ring * .30 + .18 * exp(-pow((vSu.y + .10) / .05, 2.))); }` + (key === 'W' && near ? `
+    const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, matOf = (near, leaf = '') => patch(new THREE.MeshStandardMaterial({ roughness: 0.6, side: THREE.DoubleSide, alphaToCoverage: high && key === 'F', ...(leaf ? { defines: { STANDARD: '', AQ_NLIT: '' } } : {}) }), 'stem' + key + near + leaf + high, { vl: near ? (key === 'W' ? 2 : 1) : key === 'W' ? 3 : 4,
+      vk: `{ vec3 C = aqGrow(aqLeaf(${deep}, mix(${tip}, ${tip2}, smoothstep(.35, 1., fract(vSk * 13.7))), clamp(vS.x * .42 + vS.z * .62 + vS.w * .12 - .05, 0., 1.), vS.y), vAqW), N = normalize(vNormal), V = normalize(vViewPosition); float E = ${trans};
+        if (vSu.x < -2.) { float x = clamp(vSt.w, -.98, .98); N = normalize(normalize((viewMatrix * vec4(vSt.xyz, 0.)).xyz) * x + V * sqrt(1. - x * x) + (viewMatrix * vec4(0., .55, 0., 0.)).xyz); E *= .45 + .75 * (1. - vSt.w * vSt.w); }${leaf ? ' aqNodeFull' : ' aqVertexFull'}(vAqW, N, V, C, E, gl_Position); }`,
+      vp: PUSH_V(high) + STEM_VP(key === 'W') + (near ? '' : PLANT_F) + (near ? '#define NEARM\n' + NEAR_V + 'attribute vec3 aO; attribute vec3 aK;' + (key === 'F' ? 'attribute vec3 aM;' : '') : ''), uniforms: near ? { ...PUSH.u, ...NODES.u, ...N1 } : { ...PUSH.u, ...NODES.u }, vt: UPN(key === 'W' ? '.6' : '.38'), vb: STEM_VB, fp: (near ? 'varying float vNm;' : '') + 'varying vec4 vS; varying float vSk; varying vec2 vSu; varying vec4 vSt;' + (near && key === 'F' ? 'vec3 lfG;' : '') + PLANT_F,
+      vn: 'nP = ivec2(int(aId + .5) & 127, int(aId + .5) >> 7); vec4 nS = texelFetch(tStem, ivec2(nP.x * 3 + 1, nP.y), 0), nD = texelFetch(tStem, ivec2(nP.x * 3 + 2, nP.y), 0), n0; uvec4 nB = node(0, 0); n0 = vec4(uintBitsToFloat(nB.xyz), unpackHalf2x16(nB.w).x); vec2 n5 = vec2(float(nB.w >> 16 & 511u) / 511., float(nB.w >> 25) / 127.); float ncr = cos(nS.y), nsr = sin(nS.y);\n' + (near ? 'vNm = nearM(uintBitsToFloat(node(1, 2).xyz));' + (key === 'F' ? ' objectNormal = normalize(mix(objectNormal, aM, vNm));' : '') : '') + 'objectNormal = vec3(objectNormal.x * ncr - objectNormal.z * nsr, objectNormal.y, objectNormal.x * nsr + objectNormal.z * ncr);',
+      fc: (near ? `{ float sk = fract(vSk * 13.7); diffuseColor.rgb = aqLeaf(${deep}, mix(${tip}, ${tip2}, smoothstep(.35, 1., sk)), clamp(vS.x * .42 + vS.z * .62 + vS.w * .12 - .05, 0., 1.), vS.y); }` : 'diffuseColor.rgb = vec3(1.);') + `
+      ${leaf ? 'if (false) {}' : `if (vSu.x < -2.) { float fw = fwidth(vSt.w), near = 1. - smoothstep(.12, .6, fw); float n = texture2D(tAqN, vec2(vSt.w * .05 + vSk * 9., vAqW.y * .10)).g, n2 = texture2D(tAqN, vec2(vSk * 5., vAqW.y * .035)).r, ring = exp(-pow(vSu.y / .045, 2.)); diffuseColor.rgb *= 1. + near * ((n - .5) * .55 + (n2 - .5) * .5 - ring * .30 + .18 * exp(-pow((vSu.y + .10) / .05, 2.))); }`}` + (key === 'W' && near ? `
       else { float x = clamp(vSu.y, -1., 1.); diffuseColor.rgb *= 1. + .10 - .34 * x * x + .22 * (texture2D(tAqN, vec2(clamp(vSu.x, 0., 1.) * .35 + vSk * 7., vS.y)).g - .5); }                                // a round needle` : key === 'W' ? `
       else { float near = 1. - smoothstep(.10, .5, fwidth(vSu.y)); diffuseColor.rgb *= 1. + near * (.20 - .44 * smoothstep(.15, 1., abs(vSu.y) / max(1. - vSu.x, .10))); }                                // a needle: lit ridge, darker flanks` : '') + (key === 'F' ? `if (vSu.x > -.5) { float ed = pow(max(sin(3.1416 * pow(vSu.x * .97 + .015, .78)), 0.), .72) * .88, fw = fwidth(vSu.y); diffuseColor.a = 1. - smoothstep(ed - min(1.2 * fw, .3), ed + .001, vSu.y); if (diffuseColor.a < ${high ? '.04' : '.5'}) discard;
         float near = 1. - smoothstep(.05, .2, fw), rib = 1. - smoothstep(.03, .10, vSu.y), vn = 1. - smoothstep(0., .35, abs(fract(vSu.x * 7. - vSu.y * .9) - .5) * 2.); diffuseColor.rgb *= 1. + near * (.32 * rib + .14 * vn - .16 * smoothstep(.55, 1., vSu.y / max(ed, .05)));${near ? ` float cl = texture2D(tAqN, vSu * vec2(.9, .5) + vS.y * 5.).g, q2 = vSu.x * 28. - vSu.y * 6., k2 = 1. - smoothstep(.12, .34, fwidth(q2)), t2 = fract(q2) - .5, t1 = fract(vSu.x * 7. - vSu.y * .9) - .5, v2 = (1. - smoothstep(0., .5, abs(t2) * 2.)) * k2;
           // relief of ribs, veins and cells: every slope by formula, so that no net of dots appears at the scale of a pixel
           float x1 = clamp(abs(t1) / .175, 0., 1.), x2 = clamp(abs(t2) * 4., 0., 1.), x3 = clamp((vSu.y - .03) / .07, 0., 1.), d1 = -6. * x1 * (1. - x1) / .175 * sign(t1) * .55, d2 = -24. * x2 * (1. - x2) * sign(t2) * .12 * k2, d3 = -6. * x3 * (1. - x3) / .07 * .9;
-          vec2 sl = (texture2D(tAqD, vSu * vec2(.9, .5) + vS.y * 5.).xy - .502) * float(textureSize(tAqD, 0).x) * .333 * .5 * vec2(.9, .5); lfG = aqUvSlope(vAqW, vSu, vec2(d1 * 7. + d2 * 28., d1 * -.9 - d2 * 6. + d3) + sl) * (.020 * vNm); lfG *= min(1., 1.2 / (length(lfG) + 1e-6)); diffuseColor.rgb *= 1. + vNm * ((cl - .5) * .34 + v2 * .05); if (!gl_FrontFacing) diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 1.06, 1.15) + .006, vNm);` : ''} }` : '') + GROW_FC, fn: 'if (vSu.x < -2.) { float x = clamp(vSt.w, -.98, .98); vec3 sd = (viewMatrix * vec4(vSt.xyz, 0.)).xyz; normal = normalize(normalize(sd) * x + normalize(vViewPosition) * sqrt(1. - x * x) + (viewMatrix * vec4(0., .55, 0., 0.)).xyz); } else ' + (near && key === 'W' ? '{ float x = clamp(vSt.w, -.96, .96); vec3 sd = normalize((viewMatrix * vec4(vSt.xyz, 0.)).xyz), cy = normalize(sd * x + normalize(vViewPosition) * sqrt(1. - x * x)); normal = normalize(mix(normalize(vNormal), cy, .62 * vNm)); }' : near ? '{ normal = aqTilt(normalize(vNormal), lfG, 1.); }' : 'normal = normalize(vNormal);'),
+          vec2 sl = (texture2D(tAqD, vSu * vec2(.9, .5) + vS.y * 5.).xy - .502) * float(textureSize(tAqD, 0).x) * .333 * .5 * vec2(.9, .5); lfG = aqUvSlope(vAqW, vSu, vec2(d1 * 7. + d2 * 28., d1 * -.9 - d2 * 6. + d3) + sl) * (.020 * vNm); lfG *= min(1., 1.2 / (length(lfG) + 1e-6)); diffuseColor.rgb *= 1. + vNm * ((cl - .5) * .34 + v2 * .05); if (!gl_FrontFacing) diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 1.06, 1.15) + .006, vNm);` : ''} }` : '') + (near ? GROW_FC : ''), fn: 'if (vSu.x < -2.) { float x = clamp(vSt.w, -.98, .98); vec3 sd = (viewMatrix * vec4(vSt.xyz, 0.)).xyz; normal = normalize(normalize(sd) * x + normalize(vViewPosition) * sqrt(1. - x * x) + (viewMatrix * vec4(0., .55, 0., 0.)).xyz); } else ' + (near && key === 'W' ? '{ float x = clamp(vSt.w, -.96, .96); vec3 sd = normalize((viewMatrix * vec4(vSt.xyz, 0.)).xyz), cy = normalize(sd * x + normalize(vViewPosition) * sqrt(1. - x * x)); normal = normalize(mix(normalize(vNormal), cy, .62 * vNm)); }' : near ? '{ normal = aqTilt(normalize(vNormal), lfG, 1.); }' : 'normal = normalize(vNormal);'),
       fe: `totalEmissiveRadiance += diffuseColor.rgb * uAq[10].rgb * uAq[1].x * aqLampAt(vAqW) * aqGrid(vAqW).r * (vSu.x < -2. ? ${trans} * (.45 + .75 * (1. - vSt.w * vSt.w)) : ${trans});`,
     });
-    const mat = matOf(''), det = high ? key === 'W' ? whorlNear(makeRng, ctx.seed + 9, 13, 0.5) : pairNear(3, 0.5) : null; let dg = null; if (det) { dg = new THREE.BufferGeometry(); for (const [k, v] of [['position', det.p], ['normal', det.n], ['aT', det.t], ['aU', det.u], ['aO', det.o], ['aK', det.k], ...(det.m ? [['aM', det.m]] : [])]) dg.setAttribute(k, v); dg.setIndex(det.idx); }
-    const list = nodes[key].map((o) => [need(o), o]).sort((p, q) => p[0] - q[0]);
+    const mat = matOf(''), leafMat = matOf('', 'L'), det = high ? key === 'W' ? whorlNear(makeRng, ctx.seed + 9, 13, 0.5) : pairNear(3, 0.5) : null; let dg = null; if (det) { dg = new THREE.BufferGeometry(); for (const [k, v] of [['position', det.p], ['normal', det.n], ['aT', det.t], ['aU', det.u], ['aO', det.o], ['aK', det.k], ...(det.m ? [['aM', det.m]] : [])]) dg.setAttribute(k, v); dg.setIndex(det.idx); }
+    const list = nodes[key].map((o) => [need(o), o]).sort((p, q) => p[0] - q[0]); for (const q of list) { q[1].id = all.length; all.push(q[1]); } if (key === 'W') nW = all.length;
     for (const third of [false, true]) {                    // the thinner copy is seen only by the mirrors
-      const l = third ? list.filter(([, o]) => (high ? o.i % 2 === 1 : o.i % 8 === 4)) : list, mesh = new THREE.Mesh(stemGeometry(shape(third ? (high ? 1 : 4) : 0.5), l.map((q) => q[1])), mat); mesh.frustumCulled = false; mesh.renderOrder = 101; mesh.userData = { type: 'plant', id: 'stems' }; if (dg && !third) mesh.userData.near = { geo: dg, mat: matOf('N'), u: N1, lo: 55, hi: 110, cap: 300 }; mesh.layers.set(third ? 1 : 0); meshes.push(mesh);
+      const l = third ? list.filter(([, o]) => (high ? o.i % 2 === 1 : o.i % 8 === 4)) : list, mesh = new THREE.Mesh(stemGeometry(shape(third ? (high ? 1 : 4) : 0.5), l.map((q) => q[1]), l.map((q) => q[1].id)), [mat, leafMat]); mesh.frustumCulled = false; mesh.renderOrder = 101; mesh.userData = { type: 'plant', id: 'stems' }; if (dg && !third) mesh.userData.near = { geo: dg, mat: matOf('N'), u: N1, lo: 55, hi: 110, cap: 300 }; mesh.layers.set(third ? 1 : 0); meshes.push(mesh);
       const gs = l.map((q) => q[0]); grow.push((g) => { let a = 0, b = gs.length; while (a < b) { const m = (a + b) >> 1; gs[m] < g + 0.002 ? (a = m + 1) : (b = m); } mesh.geometry.instanceCount = a; });
     }
   };
   mk('W', shapeW, 0.46, 0.060, 'vec3(.012, .034, .010)', 'vec3(.105, .205, .045)', 'vec3(.165, .225, .050)', '.16'); mk('F', shapeF, 0.74, 0.070, 'vec3(.026, .050, .011)', 'vec3(.190, .235, .050)', 'vec3(.330, .240, .095)', '.36');
-  return { meshes, pts, grow: (g) => grow.forEach((f) => f(g)) };
+  setNodes(all, nW, high); return { meshes, pts, grow: (g) => grow.forEach((f) => f(g)) };
 }
 
 function buildAnubias(ctx) {
@@ -1083,7 +1410,7 @@ class Mirror {
 // that is on the screen, so one texel is about one pixel, whatever the angle.
 class PaneMirror {
   constructor(w, h, samples, k = 1) {
-    this.rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthBuffer: true, generateMipmaps: false, samples }); this.rt.scissorTest = true; this.k = k;
+    this.rt = new THREE.WebGLRenderTarget(64, 128, { type: THREE.HalfFloatType, depthBuffer: true, resolveDepthBuffer: false, generateMipmaps: false, samples }); this.k = k; this.big = [w, h]; this.rest = 0;
     this.cam = new THREE.PerspectiveCamera(40, 1, 1, 600); this.cam.layers.set(1); this.mtx = new THREE.Matrix4(); this.lim = new THREE.Vector4(0, 0, 1, 1); this.vp = new THREE.Matrix4(); this.sx = 1;
     this.a = []; this.b = [];
   }
@@ -1099,14 +1426,18 @@ class PaneMirror {
     }
     return P;
   }
+  // is the pane in the frame, and is it only a strip there
+  seen(camera, sw, sh) { if (this.hL - this.sx * camera.position.x < 0.4) return false; const P = this.cut(camera); if (!P) return false; let x0 = 1e9, x1 = -1e9; for (const q of P) { const X = q[2] / q[4]; x0 = Math.min(x0, X); x1 = Math.max(x1, X); } const w = (x1 - x0) * sw / 2; this.thin = w < sw * 0.07; return w >= 1.5; }
+  // called just before the picture is painted: size, matrix and picture always belong together
   aim(camera, sw, sh) {                                   // false: not seen, nothing to draw
     const E = camera.position, d = this.hL - this.sx * E.x; if (d < 0.4) return false; const P = this.cut(camera); if (!P) return false;
     let z0 = 1e9, z1 = -1e9, y0 = 1e9, y1 = -1e9, x0 = 1e9, x1 = -1e9, v0 = 1e9, v1 = -1e9, den = 0;
     for (const q of P) { z0 = Math.min(z0, q[0]); z1 = Math.max(z1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); const X = q[2] / q[4], Y = q[3] / q[4]; x0 = Math.min(x0, X); x1 = Math.max(x1, X); v0 = Math.min(v0, Y); v1 = Math.max(v1, Y); den = Math.max(den, 1 / q[4]); }
-    const wpx = (x1 - x0) * sw / 2, hpx = Math.max((v1 - v0) * sh / 2, 1); if (wpx < 1.5) return false; this.thin = wpx < sw * 0.07;
+    const wpx = (x1 - x0) * sw / 2, hpx = Math.max((v1 - v0) * sh / 2, 1); if (wpx < 1.5) return false;
     const pz = (z1 - z0) * 0.02 + 0.05, py = (y1 - y0) * 0.02 + 0.05; z0 -= pz; z1 += pz; y0 -= py; y1 += py;
-    const W = this.rt.width, H = this.rt.height, step = (v, m) => Math.min(m, Math.max(48, Math.ceil(v * this.k / 16) * 16)), w = step(wpx * 1.5, W), h = step(hpx * 1.04, H);
-    this.rt.viewport.set(0, 0, w, h); this.rt.scissor.set(0, 0, w, h); this.w = w; this.h = h;
+    const step = (v, m) => Math.min(m, Math.max(48, Math.ceil(v * this.k / 16) * 16)), [mw, mh] = this.big, w = step(wpx * 1.5, mw), h = step(hpx * 1.04, mh);
+    { const a = Math.min(mw, Math.ceil(w / 64) * 64), b = Math.min(mh, Math.ceil(h / 128) * 128), { width: A, height: B } = this.rt; if (w > A || h > B) { this.rt.setSize(Math.max(a, A), Math.max(b, B)); this.rest = 0; } else if (a * b < A * B * 0.6) { if (++this.rest > 40) { this.rt.setSize(a, b); this.rest = 0; } } else this.rest = 0; }      // the picture is only as big as the piece of the pane that is seen: empty corners cost memory traffic too
+    const W = this.rt.width, H = this.rt.height; this.rt.viewport.set(0, 0, w, h); this.w = w; this.h = h;
     const c = this.cam, s = this.sx, near = Math.max(0.3, d * 0.985), q = near / d, r = [-s * (z0 - E.z), -s * (z1 - E.z)], l = Math.min(...r), R = Math.max(...r), b = y0 - E.y, t = y1 - E.y;
     c.position.set(s * 2 * this.hL - E.x, E.y, E.z); c.up.set(0, 1, 0); c.lookAt(c.position.x - s, E.y, E.z); c.near = near; c.updateMatrixWorld();
     c.projectionMatrix.makePerspective(l * q, R * q, t * q, b * q, near, c.far, c.coordinateSystem); c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
@@ -1124,7 +1455,7 @@ function buildGlass(ctx, shared) {
   const { hL, hW, H, L, W } = ctx, grp = new THREE.Group(), out = { grp };
   // --- inner faces of the back and side panes. They are opaque and show either the blurred room or a mirror image
   const paneFS = /* glsl */`
-    uniform sampler2D tMir, tRoom; uniform mat4 uMir; uniform vec4 uLim; uniform float uKind; uniform vec4 uBg; ${RIPPLE}
+    varying vec3 vF; uniform sampler2D tMir, tRoom; uniform mat4 uMir; uniform vec4 uLim; uniform float uKind; uniform vec4 uBg;
     void main(){
       vec3 p = vW, rv = normalize(p - uAq[8].xyz); float wet = aqWet(p), lamp = uAq[1].x; vec2 scr = gl_FragCoord.xy / uAq[11].xy;
       vec3 room = uAq[4].rgb * .5 + vec3(.004);
@@ -1132,8 +1463,8 @@ function buildGlass(ctx, shared) {
       else if (uKind < .5) { vec2 k = uAq[18].xy; room = (texture2D(tRoom, k + vec2(-.10, .04)).rgb + texture2D(tRoom, k + vec2(.10, .04)).rgb + texture2D(tRoom, k + vec2(-.05, -.05)).rgb + texture2D(tRoom, k + vec2(.05, .10)).rgb) * .25; }   // seen in a mirror: the same wall behind the film
       vec3 lampL = uAq[10].rgb * lamp * aqLampAt(p); vec3 col; float e; vec2 ac;
       if (uKind < .5) {                                    // back pane with a smoky film on the outside
-                col = room * vec3(.40, .41, .405) + aqFilm(p);
-        if (uBg.w > .01) { float gy = clamp(p.y / uAq[0].w, 0., 1.); vec3 film = uBg.rgb * mix(1., uBg.w > 1.5 ? 2.6 : 1.25, gy * gy) * (lampL * (.30 + .55 * gy) + uAq[9].rgb + uAq[17].rgb * .10) + aqFilm(p) * mix(.08, .5, smoothstep(.02, .2, uBg.r + uBg.g + uBg.b)); col = mix(col, film, .995); }
+                col = room * vec3(.40, .41, .405) + vF;
+        if (uBg.w > .01) { float gy = clamp(p.y / uAq[0].w, 0., 1.); vec3 film = uBg.rgb * mix(1., uBg.w > 1.5 ? 2.6 : 1.25, gy * gy) * (lampL * (.30 + .55 * gy) + uAq[9].rgb + uAq[17].rgb * .10) + vF * mix(.08, .5, smoothstep(.02, .2, uBg.r + uBg.g + uBg.b)); col = mix(col, film, .995); }
         e = min(uAq[0].x - abs(p.x), min(p.y, uAq[0].w - p.y)); ac = p.xy;
       } else {
         vec3 mir = uAq[11].w > .5 ? texture2D(tMir, clamp((uMir * vec4(p, 1.)).xy, uLim.xy, uLim.zw)).rgb : uAq[3].rgb * lampL * .3;
@@ -1146,8 +1477,10 @@ function buildGlass(ctx, shared) {
       gl_FragColor = vec4(aqWater(col, p), 1.); ${OUT}
     }`;
   const pane = (kind, mir, a, b, c, d) => {
-    const o = { p: [], uv: [], i: [] }; quad(a, b, c, d, o);
-    const m = new THREE.Mesh(quadGeo(o), aqShader({ vs: VS_PLAIN, fs: paneFS, uniforms: { tMir: { value: mir ? mir.rt.texture : null }, uMir: { value: mir ? mir.mtx : new THREE.Matrix4() }, uLim: { value: mir ? mir.lim : new THREE.Vector4(0, 0, 1, 1) }, tRoom: shared.tRoom, uKind: { value: kind }, uBg: BG } }));
+    const o = { p: [], uv: [], i: [] }, n = Math.ceil(Math.hypot(b[0] - a[0], b[2] - a[2]) / 2.5), m_ = Math.ceil(H / 2.5) + 8, at_ = (i, j) => a.map((q, k) => q + (b[k] - q) * i / n + (d[k] - q) * j / m_); for (let j = 0; j < m_; j++) for (let i = 0; i < n; i++) quad(at_(i, j), at_(i + 1, j), at_(i + 1, j + 1), at_(i, j + 1), o, [0, j, 0, j, 0, j + 1, 0, j + 1]);      // a grid: light and water are found at its corners
+    const m = new THREE.Mesh(quadGeo(o), aqShader({ vl: 1, fs: paneFS, vs: `varying vec3 vF; void main(){ vUv = uv; vec3 w = position;
+      { float A = ${(m_ - 11).toFixed(1)}, l = clamp(uAq[0].z, .01, uAq[0].w), b = max(l - 6., 0.), j = uv.y; w.y = j <= A ? b * j / A : j <= A + 8. ? mix(b, l, (j - A) / 8.) : mix(l, uAq[0].w, (j - A - 8.) / 3.); }      // rows stand close under the water line, where a ray's way through water changes fastest
+      vW = w; gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.); vF = aqFilm(w); }`, uniforms: { tMir: { value: mir ? mir.rt.texture : null }, uMir: { value: mir ? mir.mtx : new THREE.Matrix4() }, uLim: { value: mir ? mir.lim : new THREE.Vector4(0, 0, 1, 1) }, tRoom: shared.tRoom, uKind: { value: kind }, uBg: BG } }));
     m.userData = { type: 'glass' }; m.renderOrder = 800; grp.add(m); return m;
   };
   out.back = pane(0, null, [-hL, 0, -hW], [hL, 0, -hW], [hL, H, -hW], [-hL, H, -hW]); out.back.layers.enable(1);
@@ -1193,21 +1526,22 @@ function buildGlass(ctx, shared) {
   const F = { p: [], uv: [], i: [] }; quad([-hL, 0, hW + 0.02], [hL, 0, hW + 0.02], [hL, H, hW + 0.02], [-hL, H, hW + 0.02], F);
   out.front = new THREE.Mesh(quadGeo(F), aqShader({
     transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
-    uniforms: { tScr: { value: shared.scrTex } }, vs: VS_PLAIN,
-    fs: /* glsl */`uniform sampler2D tScr; void main(){
-      vec3 p = vW; float H = uAq[0].w, lv = uAq[0].z, wet = aqWet(p), dy = p.y - lv; vec3 L = uAq[10].rgb * uAq[1].x * aqLampAt(p);
-      float e = min(uAq[0].x - abs(p.x), min(p.y, H - p.y)), scr = texture2D(tScr, vUv).r;
-      float al = aqAlgae(p.xy + 17., e) * wet * (1. - scr) * smoothstep(.35, .9, p.y) * smoothstep(.36, .52, uAq[0].x - abs(p.x)); vec3 col = mix(vec3(.105, .120, .026), vec3(.060, .058, .020), texture2D(tAqN, p.xy * .035 + .7).r) * (L * .55 + uAq[9].rgb * 1.4 + uAq[17].rgb * .10); float a = clamp(al * .72, 0., .80); col *= a;
+    uniforms: { tScr: { value: shared.scrTex }, ...(ctx.land ? { uL: { value: new THREE.Vector4() } } : {}) }, vs: VS_PLAIN,
+    fs: /* glsl */`uniform sampler2D tScr; ${ctx.land ? DEW : ''}void main(){      // most of the pane is just clean glass: each part is worked out only where it shows
+      vec3 p = vW, col = vec3(0.); float H = uAq[0].w, lv = uAq[0].z, dy = p.y - lv, a = 0., n = texture2D(tAqN, p.xy * vec2(.018, .011) + .2).r; vec3 L = uAq[10].rgb * uAq[1].x * aqLampAt(p);
+      if (uAq[8].w > .004) { float e = min(uAq[0].x - abs(p.x), min(p.y, H - p.y)), scr = texture2D(tScr, vUv).r, al = aqAlgae(p.xy + 17., e) * aqWet(p) * (1. - scr) * smoothstep(.35, .9, p.y) * smoothstep(.36, .52, uAq[0].x - abs(p.x)); a = clamp(al * .72, 0., .80); col = mix(vec3(.105, .120, .026), vec3(.060, .058, .020), texture2D(tAqN, p.xy * .035 + .7).r) * (L * .55 + uAq[9].rgb * 1.4 + uAq[17].rgb * .10) * a; }
       // water line: bright meniscus with a dark line under it, dull when a protein film sits there
-      float m = exp(-pow((dy - .10) * 7., 2.)), md = exp(-pow((dy + .16) * 6., 2.)); float on = step(.05, lv);
-      col += (L * .17 + uAq[17].rgb * .07) * m * on * (.45 + 1.1 * texture2D(tAqN, vec2(p.x * .012, .3)).r); a = max(a, md * .45 * on); col += vec3(.30, .29, .24) * (L * .5 + uAq[17].rgb * .1) * uAq[19].w * exp(-pow((dy + .1) * 3.2, 2.)) * .5 * (.6 + .8 * texture2D(tAqN, p.xy * .13).g) * on;
+      vec2 px = dFdx(p.xy), py = dFdy(p.xy); if (lv >= .05 && abs(dy) < 1.) {
+        float m = exp(-pow((dy - .10) * 7., 2.)), md = exp(-pow((dy + .16) * 6., 2.));
+        col += (L * .17 + uAq[17].rgb * .07) * m * (.45 + 1.1 * textureGrad(tAqN, vec2(p.x * .012, .3), vec2(px.x * .012, 0.), vec2(py.x * .012, 0.)).r); a = max(a, md * .45); col += vec3(.30, .29, .24) * (L * .5 + uAq[17].rgb * .1) * uAq[19].w * exp(-pow((dy + .1) * 3.2, 2.)) * .5 * (.6 + .8 * textureGrad(tAqN, p.xy * .13, px * .13, py * .13).g); }
       // the room in the glass: a soft window, upper left, and dust that catches light
-      vec3 rv = normalize(p - uAq[8].xyz); vec2 w = vec2(p.x + rv.x * 26. + p.y * .12, p.y - rv.y * 20.); vec2 c0 = vec2(-uAq[0].x * .62, H * .62);
-      vec2 q = abs(w - c0) - vec2(5.2, 11.); float win = (1. - smoothstep(-1.6, 2.2, q.x)) * (1. - smoothstep(-2.5, 3., q.y)); win *= 1. - .55 * (1. - smoothstep(.2, 1., abs(w.x - c0.x + .3))); win *= 1. - .5 * (1. - smoothstep(.2, 1., abs(w.y - c0.y - 3.)));
-      col += uAq[17].rgb * win * .105 * (.8 + .4 * texture2D(tAqN, p.xy * .02).r);
-      col += uAq[17].rgb * .010 + uAq[14].rgb * uAq[14].w * .02;
-      float sm = smoothstep(.62, .85, texture2D(tAqN, p.xy * vec2(.018, .011) + .2).r); col += (uAq[17].rgb * .02 + L * .004) * sm;
-      gl_FragColor = vec4(col, a); if (AQ_SCREEN) { gl_FragColor.rgb = aqGrade(gl_FragColor.rgb, gl_FragCoord.xy) - aqGrade(vec3(0.), gl_FragCoord.xy); } }`,
+      vec3 rv = normalize(p - uAq[8].xyz); vec2 w = vec2(p.x + rv.x * 26. + p.y * .12, p.y - rv.y * 20.), c0 = vec2(-uAq[0].x * .62, H * .62), q = abs(w - c0) - vec2(5.2, 11.);
+      if (q.x < 2.2 && q.y < 3.) { float win = (1. - smoothstep(-1.6, 2.2, q.x)) * (1. - smoothstep(-2.5, 3., q.y)); win *= 1. - .55 * (1. - smoothstep(.2, 1., abs(w.x - c0.x + .3))); win *= 1. - .5 * (1. - smoothstep(.2, 1., abs(w.y - c0.y - 3.)));
+        col += uAq[17].rgb * win * .105 * (.8 + .4 * textureGrad(tAqN, p.xy * .02, px * .02, py * .02).r); }
+      col += uAq[17].rgb * .010 + uAq[14].rgb * uAq[14].w * .02; col += (uAq[17].rgb * .02 + L * .004) * smoothstep(.62, .85, n);
+      float ex = AQ_SCREEN ? aqExpo(gl_FragCoord.xy) : 1.; if (AQ_SCREEN) col = aqCurve(max(col, 0.) * ex);${ctx.land ? `
+      vec4 dw = aqDew(p.xy - rv.xy * (.10 / rv.z), px, py); if (dw.a > 0.) { col += (1. - a) * dw.a * (AQ_SCREEN ? aqCurve(dw.rgb * ex) : dw.rgb); a = 1. - (1. - a) * (1. - dw.a); }      // drops on the inside, under the shine of the pane` : ''}
+      gl_FragColor = vec4(col, a); }`,
   })); out.front.renderOrder = 20; out.front.userData = { type: 'glass' }; grp.add(out.front);
   return out;
 }
@@ -1236,10 +1570,10 @@ function buildLidLamp(ctx, shared) {
   const D = { p: [], uv: [], i: [] }, dx = bl / 2 - 0.6; quad([-dx, by - 0.44, -2.1], [dx, by - 0.44, -2.1], [dx, by - 0.44, 2.1], [-dx, by - 0.44, 2.1], D);
   const diff = new THREE.Mesh(quadGeo(D), aqShader({ vs: VS_PLAIN, side: THREE.DoubleSide, fs: `void main(){ vec2 g = vec2(vUv.x * ${Math.round(bl / 1.5)}., vUv.y * 3.); vec2 q = fract(g) - .5; float d = exp(-dot(q, q) * 14.); float w = mod(floor(g.x) + floor(g.y), 3.); vec3 c = mix(vec3(1.05, 1., .93), vec3(1., .97, .85), step(w, .5)); gl_FragColor = vec4(uAq[10].rgb * uAq[1].x * c * (3.5 + 9. * d) + uAq[17].rgb * .1 + .01, 1.); ${OUT} }` })); lamp.add(diff);
   // glow: light scattered by the air and the lens
-  const G = { p: [], uv: [], i: [] }, gw = L * 0.95, gh = H * 0.85; quad([-gw, by - gh, 3.2], [gw, by - gh, 3.2], [gw, by + gh, 3.2], [-gw, by + gh, 3.2], G);
-  const glow = new THREE.Mesh(quadGeo(G), aqShader({
+  const gw = L * 0.95, gh = H * 0.85;
+  const glow = new THREE.Mesh(new THREE.CircleGeometry(1, 24).scale(gw * 0.99, gh * 0.99, 1).translate(0, by, 3.2), aqShader({      // round: the corners of a sheet would be empty
     transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, vs: VS_PLAIN,
-    fs: `void main(){ vec2 q = vUv * 2. - 1.; float x = max(abs(q.x) - .42, 0.) * 1.7, y = q.y * 1.0; float r = length(vec2(x, y)); float g = exp(-r * 4.2) * .20 + exp(-r * 15.) * .38; g *= (1. - smoothstep(.45, .98, length(q))) * mix(1., .6, smoothstep(-.03, .10, q.y));
+    fs: `void main(){ vec2 q = (vUv * 2. - 1.) * .99; float x = max(abs(q.x) - .42, 0.) * 1.7, y = q.y * 1.0; float r = length(vec2(x, y)); float g = exp(-r * 4.2) * .20 + exp(-r * 15.) * .38; g *= (1. - smoothstep(.45, .98, length(q))) * mix(1., .6, smoothstep(-.03, .10, q.y));
       vec3 c = uAq[10].rgb * uAq[1].x * g; gl_FragColor = vec4(c * .55, 1.); }`,
   })); glow.renderOrder = 30; lamp.add(glow);
   return { grp, lid, lamp, y: by };
@@ -1291,11 +1625,13 @@ function buildWater(ctx, shared) {
   const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pp, 3)); pg.setAttribute('aP', new THREE.BufferAttribute(pa, 4));
   out.particles = new THREE.Points(pg, aqShader({
     transparent: true, depthWrite: false, uniforms: { tDot: { value: shared.dot }, uPx: shared.uPx },
-    vs: `attribute vec4 aP; varying float vA; uniform float uPx; void main(){ float t = uAq[1].y, dust = uAq[3].w * 26. + uAq[13].z * .05; float on = step(aP.x, .13 + dust);
+    // a speck is one place, so its light is found once and not for each of its points
+    vs: '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + `attribute vec4 aP; varying float vA; varying vec3 vC; uniform float uPx; void main(){ float t = uAq[1].y, dust = uAq[3].w * 26. + uAq[13].z * .05; float on = step(aP.x, .13 + dust);
       vec3 q = position; q.x = fract(q.x + t * (aP.y - .5) * .012 + sin(t * .3 + aP.z * 6.) * .012); q.y = fract(q.y - t * (.0025 + aP.w * .008) + sin(t * .21 + aP.w * 6.) * .01); q.z = fract(q.z + t * (aP.z - .5) * .01);
       vec3 w = vec3((q.x * 2. - 1.) * (uAq[0].x - .3), q.y * (uAq[0].z - .3) + .15, (q.z * 2. - 1.) * (uAq[0].y - .3)); vec2 d = w.xz - uAq[16].xy; float r2 = dot(d, d); w.xz += d / (r2 + 6.) * 5. * uAq[16].z;
-      vW = w; vUv = vec2(0.); vec4 m = viewMatrix * vec4(w, 1.); float s = (.045 + .10 * aP.y * aP.y) * (1. + dust * .4); gl_PointSize = max(s * uPx / -m.z, 1.1) * on; vA = on * min(1., s * uPx / -m.z / 1.1) * (.35 + .5 * aP.w) * smoothstep(0., .05, q.y) * step(.5, uAq[0].z); gl_Position = projectionMatrix * m; if (on < .5) gl_Position = vec4(0., 0., 9., 1.); }`,
-    fs: `uniform sampler2D tDot; varying float vA; void main(){ float a = texture2D(tDot, gl_PointCoord).a * vA; vec3 L = uAq[10].rgb * uAq[1].x * aqLampAt(vW) * aqGrid(vW).r * 1.25 + uAq[9].rgb * .8 + uAq[4].rgb + aqSunBeam(vW) * 1.5; vec3 c = mix(vec3(.62, .70, .62), vec3(.42, .34, .24), clamp(uAq[3].w * 12., 0., 1.)) * L; gl_FragColor = vec4(aqWaterK(c, vW, 1.), a); ${OUT} }`,
+      vW = w; vUv = vec2(0.); vec4 m = viewMatrix * vec4(w, 1.); float s = (.045 + .10 * aP.y * aP.y) * (1. + dust * .4); gl_PointSize = max(s * uPx / -m.z, 1.1) * on; vA = on * min(1., s * uPx / -m.z / 1.1) * (.35 + .5 * aP.w) * smoothstep(0., .05, q.y) * step(.5, uAq[0].z); gl_Position = projectionMatrix * m; vC = vec3(0.); if (on < .5) { gl_Position = vec4(0., 0., 9., 1.); return; }
+      vec3 L = uAq[10].rgb * uAq[1].x * aqLampAt(vW) * aqGrid(vW).r * 1.25 + uAq[9].rgb * .8 + uAq[4].rgb + aqSunBeam(vW) * 1.5; vC = aqWaterK(mix(vec3(.62, .70, .62), vec3(.42, .34, .24), clamp(uAq[3].w * 12., 0., 1.)) * L, vW, 1.); }`,
+    fs: `uniform sampler2D tDot; varying float vA; varying vec3 vC; void main(){ gl_FragColor = vec4(vC, texture2D(tDot, gl_PointCoord).a * vA); ${OUT} }`,
   })); out.particles.frustumCulled = false; out.particles.renderOrder = 5; grp.add(out.particles);
 
   // --- bubbles: a column over the filter, foam where it breaks, pearls on leaves when plants are happy
@@ -1487,7 +1823,7 @@ function buildDebris(ctx) {
   for (let i = 0; i < P.count; i++) { const h = 0.5 + 0.9 * hash3(Math.round(P.getX(i) * 40), Math.round(P.getY(i) * 40), Math.round(P.getZ(i) * 40)); P.setXYZ(i, P.getX(i) * h, P.getY(i) * h, P.getZ(i) * h); }
   const inst = new THREE.InstancedMesh(g, null, N), aI = instAttr(N, 2), m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
   for (let i = 0; i < N; i++) { let x, z, t = 0; do { x = r.range(-0.97, 0.97) * hL; z = r.range(-0.97, 0.99) * hW; } while (fbm3(x * 0.16, z * 0.16, 4, 3) < 0.02 && t++ < 6); const s = r.range(0.07, 0.24); m.compose(V3(x, groundAt(x, z) + s * 0.12, z), q.setFromEuler(e.set(r.gauss() * 0.4, r() * 6, r.gauss() * 0.4)), V3(s * r.range(0.8, 1.9), s * 0.38, s)); inst.setMatrixAt(i, m); aI.setXY(i, r(), r()); }
-  g.setAttribute('aI', aI); inst.material = patch(new THREE.MeshStandardMaterial({ roughness: 1 }), 'mulm', { vl: 2, uniforms: CLEAN.u, vp: 'attribute vec2 aI; varying float vR; uniform sampler2D tCln; ' + PLANT_V, vb: 'transformed *= smoothstep(aI.x * .9 + .03, aI.x * .9 + .13, uAq[13].z * (1. - texture2D(tCln, instanceMatrix[3].xz / (2. * uAq[0].xy) + .5).r)); vR = aI.y;', vw: 'w += aqSway(w, uAq[1].y) * .05;', fp: 'varying float vR;', vt: UPN('.6'), fc: 'diffuseColor.rgb = mix(vec3(.075, .048, .024), vec3(.165, .115, .062), vR);' });
+  g.setAttribute('aI', aI); inst.material = patch(new THREE.MeshStandardMaterial({ roughness: 1 }), 'mulm', { vl: 3, uniforms: CLEAN.u, vp: 'attribute vec2 aI; varying float vR; uniform sampler2D tCln; ' + PLANT_V, vb: 'transformed *= smoothstep(aI.x * .9 + .03, aI.x * .9 + .13, uAq[13].z * (1. - texture2D(tCln, instanceMatrix[3].xz / (2. * uAq[0].xy) + .5).r)); vR = aI.y;', vw: 'w += aqSway(w, uAq[1].y) * .05;', fp: 'varying float vR;', vt: UPN('.6'), fc: 'diffuseColor.rgb = mix(vec3(.075, .048, .024), vec3(.165, .115, .062), vR);' });
   inst.frustumCulled = false;
   // ramshorn clutches: clear jelly with pale dots on the glass; nerite eggs: white grains on wood
   const eg = new THREE.IcosahedronGeometry(1, 0), E = high ? 90 : 50, eggs = (eg.setAttribute('normal', eg.attributes.position.clone()), new THREE.InstancedMesh(eg, null, E)), eI = instAttr(E, 2); let n = 0;
@@ -1648,25 +1984,45 @@ vec3 walnutN(vec3 p, vec3 n){ vec2 q = abs(n.y) > .6 ? p.xz + vec2(3., 71.) : ab
 const roomShader = (fs, opt = {}) => aqShader({ vs: 'varying vec3 vN; void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }', fs: 'varying vec3 vN;\n' + ROOM_GL + fs, ...opt, uniforms: { uRoom, uChest, ...txs({ tWal: 'walnut_c', tWalN: 'walnut_n', tPla: 'plaster_c', tPlaN: 'plaster_n' }), ...(opt.uniforms || {}) } });
 
 function chestMaterial(fade) {                              // fade: the sharp copy melts into the blurred room towards the wall
-  return roomShader(/* glsl */`void main(){
-    vec3 p = vW, n0 = normalize(vN), n = n0, rd = normalize(p - uAq[8].xyz); vec3 c = walnut(p, n0); n = walnutN(p, n0); float f = texture2D(tAqN, p.xz * vec2(.02, .5) + p.y * .4).g;
+  const lit = fade ? /* glsl */`uniform sampler2D tTl; vec4 tlA, tlB;
+    void tLight(vec3 p, vec3 n){ vec2 u = vec2((p.x - uChest.x) / (uChest.y - uChest.x), n.y > .5 ? (p.z - uChest.w) / (uChest.z - uChest.w) : (p.y - uRoom.y) / (${(-GT - 0.6).toFixed(3)} - uRoom.y)); u = clamp(u, vec2(.0079, .0157), vec2(.9921, .9843)) * vec2(.5, .5); if (n.y <= .5) u.y += .5; tlA = textureLod(tTl, u, 0.); tlB = textureLod(tTl, u + vec2(.5, 0.), 0.); }
+    vec3 tDirect(vec3 n){ if (abs(n.x) > .6) return roomDirect(vW, n); return uRoom.z > .5 ? uAq[14].rgb * (uAq[14].w * tlB.x * max(dot(n, uAq[15].xyz), 0.)) : uAq[17].rgb * (tlB.x * max(dot(n, vec3(-.82444, .30916, .47405)), 0.)); }
+    vec3 tSpill(vec3 n){ if (abs(n.x) > .6) return lampSpill(vW, n); return uAq[10].rgb * uAq[1].x * (max(dot(n, tlA.xyz), 0.) * vec3(1., .98, .92) + vec3(.10, .15, .14) * tlA.w); }
+    ` : 'void tLight(vec3 p, vec3 n){} vec3 tDirect(vec3 n){ return roomDirect(vW, n); } vec3 tSpill(vec3 n){ return lampSpill(vW, n); }\n';
+  return roomShader(lit + /* glsl */`void main(){
+    vec3 p = vW, n0 = normalize(vN), n = n0, rd = normalize(p - uAq[8].xyz); vec3 c = walnut(p, n0); n = walnutN(p, n0); tLight(p, n0); float f = texture2D(tAqN, p.xz * vec2(.02, .5) + p.y * .4).g;
     if (n.z > .6) { // two drawers: shadow gaps
       float y = p.y + 1.1, mid = (uChest.x + uChest.y) * .5; float g = min(min(abs(y + 3.4), abs(y + 27.)), min(min(abs(p.x - mid), abs(p.x - uChest.x - 2.6)), abs(uChest.y - 2.6 - p.x))); float in_ = step(-49., y) * step(y, -3.3); g = min(g, abs(y + 49.)); c *= mix(1., .10, (1. - smoothstep(.10, .26, g)) * step(-49.2, y) * step(y, -3.2) * step(uChest.x + 2.3, p.x) * step(p.x, uChest.y - 2.3)); }
     vec3 q = abs(p - vec3(0., 0., 0.)) - vec3(uAq[0].x + .9, 0., uAq[0].y + .9); float d = length(max(vec2(q.x, q.z), 0.)); float ao = n.y > .5 ? mix(.12, 1., smoothstep(-.1, 2.6, d) * .6 + .4 * smoothstep(0., 9., d)) : 1.; ao *= n.z > .6 ? mix(.5, 1., smoothstep(-.6, -4., p.y + 1.1)) : 1.;
-    vec3 L = roomAmb(p, n) * ao + roomDirect(p, n) * (n.y > .5 ? mix(.35, 1., smoothstep(0., 3., d)) : 1.); L += lampSpill(p, n) * ao * (n.y > .5 ? .55 : .5) * (n.z > .5 ? .7 : 1.);
+    vec3 L = roomAmb(p, n) * ao + tDirect(n) * (n.y > .5 ? mix(.35, 1., smoothstep(0., 3., d)) : 1.); L += tSpill(n) * ao * (n.y > .5 ? .55 : .5) * (n.z > .5 ? .7 : 1.);
     if (n.y > .5 && p.z > uAq[0].y) { float dz = p.z - uAq[0].y; L += uAq[10].rgb * uAq[1].x * vec3(.16, .20, .175) * exp(-dz * .13) * (1. - smoothstep(uAq[0].x * .8, uAq[0].x * 1.35, abs(p.x))) * smoothstep(0., 2., dz) * step(.05, uAq[0].z); }
     vec3 col = c * L; float fr = .035 + .5 * pow(1. - abs(dot(rd, n)), 5.); vec3 R = reflect(rd, n);                     // satin finish mirrors the glowing tank
     if (n.y > .5) { float t = (uAq[0].y + .5 - p.z) / min(R.z, -.02); vec3 h = p + R * t; float rough = .5 + .10 * h.y; float m = (1. - smoothstep(uAq[0].x - 1. - rough, uAq[0].x + rough, abs(h.x))) * (1. - smoothstep(uAq[0].z * .75, uAq[0].z + rough * 2., h.y)) * step(0., t);
       col += uAq[10].rgb * uAq[1].x * mix(vec3(.10, .11, .085), vec3(.12, .20, .16), smoothstep(2., 14., h.y)) * m * fr * 2.2 * (.7 + .5 * f); col += uAq[17].rgb * fr * .55 * (.7 + .5 * f); }
     else col += uAq[17].rgb * fr * .3;
-    float a = 1.; ${fade ? 'if (n.y > .5) a = smoothstep(uChest.w + .5, -uAq[0].y - .2, p.z);' : ''} gl_FragColor = vec4(col, a); ${OUT} }`, fade ? { transparent: true } : {});
+    float a = 1.; ${fade ? 'if (n.y > .5) a = smoothstep(uChest.w + .5, -uAq[0].y - .2, p.z);' : ''} gl_FragColor = vec4(col, a); ${OUT} }`, fade ? { transparent: true, uniforms: { tTl: { value: null } } } : {});
+}
+// The sharp table fills a third of the frame, and the wide soft light on it never changes its shape, only its strength. So where it falls is worked out
+// once for each tank and place and kept as a small picture: left half the pull of the lamps and the glow of the tank, right half the window;
+// lower half the top of the table, upper half its front
+function tableLight(ctx) {
+  const N = 64, D = new Uint16Array(N * 2 * N * 4), half = THREE.DataUtils.toHalfFloat, [x0, x1, zf, zb] = uChest.value.toArray(), [zw, fy, win] = uRoom.value.toArray(), yt = -GT - 0.6, { hL, hW, H } = ctx, sm = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+  const mask = (hx, hy, r, s) => { const bar = (x, m, k) => 1 - sm(s * 0.3, s * k[0] + k[1], Math.abs(x - m)); return sm(r[0] - s, r[0] + s, hx) * sm(r[1] - s, r[1] + s, hy) * (1 - sm(r[2] - s, r[2] + s, hx)) * (1 - sm(r[3] - s, r[3] + s, hy)) * (1 - 0.9 * bar(hx, lerp(r[0], r[2], 0.5), [1.1, 2])) * (1 - 0.75 * bar(hy, lerp(r[1], r[3], 0.7), [1, 1.6])); };
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const top = j < N / 2, v = ((top ? j : j - N / 2) + 0.5) / (N / 2), x = lerp(x0, x1, (i + 0.5) / N), y = top ? yt : lerp(fy, yt, v), z = top ? lerp(zb, zf, v) : zf, d = [0, 0, 0], ly = H + 3.6;
+    for (let k = -1; k < 2; k++) { const a = k * hL * 0.75 - x, b = ly - y, c = -z, r2 = a * a + b * b + c * c, w = 62 * (0.22 + 0.78 * sm(-14, 10, b)) / Math.sqrt(r2) / (r2 + 60); d[0] += a * w; d[1] += b * w; d[2] += c * w; }
+    const q = [Math.max(Math.abs(x) - hL - 0.5, 0), Math.max(Math.abs(y - H / 2) - H / 2, 0), Math.max(Math.abs(z) - hW - 0.5, 0)], glow = Math.exp(-Math.hypot(...q) * 0.085); let m;
+    if (win > 0.5) { const s = [AQ[60], AQ[61], AQ[62]], t = (zw - 9 - z) / Math.min(s[2], -0.05); m = mask(x + s[0] * t, y + s[1] * t, [-62, 8, 12, 96], 1 + t * 0.02) * 1.5 * (z >= zw + 0.5 ? 1 : 0); } else { const t = (x + 118) / 0.8; m = mask(z + 0.47405 * t, y + 0.30916 * t, [-8, 12, 82, 112], 1.6 + t * 0.03) * 2.1; }
+    const o = (j * N * 2 + i) * 4, u = o + N * 4; D[o] = half(d[0]); D[o + 1] = half(d[1]); D[o + 2] = half(d[2]); D[o + 3] = half(glow); D[u] = half(m); D[u + 3] = half(1);
+  }
+  const t = new THREE.DataTexture(D, N * 2, N, THREE.RGBAFormat, THREE.HalfFloatType); t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true; return t;
 }
 
 function chestGeometry(x0, x1, z0, z1, fy) {
   const G = new Geo(), w = x1 - x0, d = z1 - z0, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, y1 = -GT - 0.6, h = Math.min(52, y1 - fy - 14);
   G.add(rbox(w, 2.2, d, 0.35, 3), 0xffffff, 0.5, 0, at(cx, y1 - 1.1, cz)); G.add(rbox(w - 1.6, h - 2, d - 1.6, 0.3, 2), 0xffffff, 0.5, 0, at(cx, y1 - 1.1 - h / 2, cz));
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) G.add(cyl(2.1, 1.2, y1 - h - fy, 14), 0xffffff, 0.5, 0, at(cx + sx * (w / 2 - 6), (y1 - h + fy) / 2, cz + sz * (d / 2 - 5)));
-  return G.build();
+  return G.build(0);
 }
 
 // a plain phone leaning on the front glass while the size is being chosen: everyone knows how big it is
@@ -1713,7 +2069,7 @@ function buildRoom(roomScene, shared) {
     const G = new Geo(), white = 0xd9d6cf; G.add(rbox(500, 7, 1.6, 0.4), white, 0.55, 0, at(0, fy + 3.5, zw + 0.8));
     const kn = name === 'printer' ? 0.5 : 0.5; for (const s of [-1, 1]) for (const y of [-13, -36]) if (y - 4 > fy + 10) G.add(new THREE.SphereGeometry(1.0, 16, 10), 0xa9824c, 0.32, 0.9, at(lerp(x0, x1, 0.5 + s * 0.25), y, zf + 0.7));
     if (name === 'chest') { shelfParts(G, zw, Math.max(30, ctx.hL + 12)); wallParts(G, zw, Math.min(-37, -ctx.hL - 15)); cornerParts(G, zw, fy, x1 + 27); lampAt(x1 + 56, zw + 17, fy, zw); } if (ctx.land && name !== 'printer') careParts(G, ctx, zw); if (name === 'window') windowParts(G, zw); if (name === 'radiator') radiatorParts(G, x1 + 3, zw, fy); if (name === 'printer') printerParts(G, ctx.hL + 27, zw + 21, -1.1);
-    place.add(new THREE.Mesh(G.build(), trim));
+    place.add(new THREE.Mesh(G.build(0), trim));
     if (name === 'window') { outMat = outsideMaterial(shared); const o = new THREE.Mesh(new THREE.PlaneGeometry(80, 95), outMat); o.position.set(-25, 51.5, zw - 10.5); place.add(o); }
     return { x0, x1, zf, zw, fy };
   };
@@ -1803,6 +2159,7 @@ function printerParts(G, cx, cz, y) {                       // open-frame deskto
 // Directions of a golden-angle spiral, ready numbers instead of a sine and a cosine for every look-up. Loops over it go outwards and stop where the
 // remaining rings can add nothing: the result is the same to the last bit, and sharp places cost a few look-ups instead of fifty.
 const SPIRAL = `const vec2 SPI[56] = vec2[56](${Array.from({ length: 56 }, (_, i) => `vec2(${Math.cos(i * 2.39996).toFixed(6)}, ${Math.sin(i * 2.39996).toFixed(6)})`).join(', ')});\n`;
+const DISC = `const vec3 DSC[56] = vec3[56](${Array.from({ length: 56 }, (_, i) => `vec3(${Math.cos(i * 2.39996).toFixed(6)}, ${Math.sin(i * 2.39996).toFixed(6)}, ${Math.sqrt(i / 55).toFixed(6)})`).join(', ')});\n`;      // the same spiral with its radii
 const COC = /* glsl */`uniform sampler2D tC, tD; uniform vec4 uR, uN;
   float dist(vec2 u){ float z = texture2D(tD, u).r; return uN.x * uN.y / (uN.y - z * (uN.y - uN.x)); }
   float cocAt(float d){ return clamp(max(abs(d - uR.z) - uN.z, 0.) / d * uR.w * 4.2, uN.w, uR.w); }
@@ -1822,32 +2179,69 @@ class DepthBlur {
 }
 const halfTarget = (depth, samples = 0) => new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, generateMipmaps: false, samples, depthBuffer: depth, depthTexture: depth ? new THREE.DepthTexture(4, 4, THREE.UnsignedIntType) : null });
 
+// the sharp picture of the lens: 4 + 2 bytes a sample where the device can do it (11-bit floats and a short depth), half of the usual. rich: the bank has a dozen clear sheets one over another (glass, haze, water), and each takes its bit, so the lift is larger there
+function lensTarget(renderer, samples, rich) {
+  const gl = renderer.getContext(), can = gl.getExtension('EXT_color_buffer_float') && (!samples || [...(gl.getInternalformatParameter(gl.RENDERBUFFER, gl.R11F_G11F_B10F, gl.SAMPLES) || [])].some((n) => n >= samples)), t = halfTarget(true, samples);
+  let cuts = false; if (can) {
+    // does the chip cut the rest off or round it? Cutting takes half a step from every point, and again with each clear layer (glass, haze) laid over it. The grain that hides the steps (AQ_FINE) is lifted by as much
+    try { const q = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, format: THREE.RGBFormat, internalFormat: 'R11F_G11F_B10F', depthBuffer: false, generateMipmaps: false }), sc = new THREE.Scene(), m = new THREE.Mesh(fullTri(), new THREE.ShaderMaterial({ depthTest: false, uniforms: { v: { value: 1 + 0.75 / 64 } }, vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: 'uniform float v; void main(){ gl_FragColor = vec4(v); }' })), px = new Float32Array(4); m.frustumCulled = false; sc.add(m);
+      renderer.setRenderTarget(q); renderer.render(sc, new THREE.Camera()); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, px); renderer.setRenderTarget(null); cuts = !(px[0] > 1.01); q.dispose(); m.geometry.dispose(); m.material.dispose(); } catch { cuts = true; }
+  } if (can) { t.texture.format = THREE.RGBFormat; t.texture.internalFormat = 'R11F_G11F_B10F'; t.half = !cuts ? 0.625 : rich ? 0.3 : 0.4; } else t.half = 0.625; t.depthTexture.type = THREE.UnsignedShortType; return t;
+}
+
 // the room is drawn small, blurred and used as a backdrop
 class RoomLayer {
   constructor(shared, blur) {
     this.blur = blur; this.a = halfTarget(true); this.b = halfTarget(false); shared.tRoom.value = this.b.texture;
-    this.back = new THREE.Mesh(blur.tri, aqShader({ depthWrite: false, vs: 'void main(){ vUv = uv; vW = vec3(0.); gl_Position = vec4(position.xy, 1., 1.); }', uniforms: { tRoom: shared.tRoom }, fs: `uniform sampler2D tRoom; void main(){ gl_FragColor = vec4(texture2D(tRoom, vUv).rgb, 1.); ${OUT} }` })); this.back.frustumCulled = false; this.back.renderOrder = 900;   // lies on the far plane and is drawn after all solid things: only free pixels are filled
+    // on the screen it covers most of the frame, so exposure and film curve are put on the small picture once and not on every point again
+    this.g = halfTarget(false); this.key = ''; const vs = 'void main(){ vUv = uv; vW = vec3(0.); gl_Position = vec4(position.xy, 1., 1.); }';
+    this.back = new THREE.Mesh(blur.tri, aqShader({ depthWrite: false, vs, uniforms: { tRoom: shared.tRoom, tG: { value: this.g.texture } }, fs: `uniform sampler2D tRoom, tG; void main(){ gl_FragColor = vec4(AQ_SCREEN ? aqGrain(texture2D(tG, vUv).rgb, gl_FragCoord.xy) : texture2D(tRoom, vUv).rgb * (AQ_LENS ? AQ_FINE : vec3(1.)), 1.); }` }));
+    this.gs = new THREE.Scene(); { const m = new THREE.Mesh(blur.tri, aqShader({ depthTest: false, depthWrite: false, vs, uniforms: { tRoom: shared.tRoom }, fs: 'uniform sampler2D tRoom; void main(){ gl_FragColor = vec4(aqCurve(max(texture2D(tRoom, vUv).rgb, 0.) * aqExpo(vUv * uAq[11].xy)), 1.); }' })); m.frustumCulled = false; this.gs.add(m); } this.back.frustumCulled = false; this.back.renderOrder = 900;   // lies on the far plane and is drawn after all solid things: only free pixels are filled
   }
-  size(w, h) { this.a.setSize(w, h); this.b.setSize(w, h); }
-  run(renderer, scene, cam, focus) { renderer.setRenderTarget(this.a); renderer.render(scene, cam); this.blur.run(renderer, this.a, this.b, cam, focus, this.a.height * 0.016, 0, 1.6); }
-  dispose() { this.a.depthTexture.dispose(); this.a.dispose(); this.b.dispose(); this.back.material.dispose(); }
+  size(w, h) { this.a.setSize(w, h); this.b.setSize(w, h); this.g.setSize(w, h); this.key = ''; }
+  grade(renderer) { const k = [AQ[44], AQ[45], AQ[46], AQ[72], AQ[73], AQ[74]].map((v) => v.toFixed(4)).join(); if (k === this.key) return; this.key = k; renderer.setRenderTarget(this.g); renderer.render(this.gs, this.blur.cam); renderer.setRenderTarget(null); }
+  run(renderer, scene, cam, focus) { renderer.setRenderTarget(this.a); renderer.render(scene, cam); this.blur.run(renderer, this.a, this.b, cam, focus, this.a.height * 0.016, 0, 1.6); this.key = ''; }
+  dispose() { this.a.depthTexture.dispose(); this.a.dispose(); this.b.dispose(); this.g.dispose(); this.gs.children[0].material.dispose(); this.back.material.dispose(); }
+}
+
+// Direct views: drawn with smoothing beside the canvas and folded straight into it. The canvas itself keeps one sample a pixel and no depth, so the lens,
+// which is smooth already, does not pay for smoothing a second time. (invalidateFramebuffer looks like a gift here and is the opposite: it costs
+// a quarter of the frame on Apple chips.)
+class Screen {
+  constructor(samples) { this.n = samples; this.rt = new THREE.WebGLRenderTarget(4, 4, { samples, depthBuffer: true, resolveDepthBuffer: false, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }); this.ok = null; this.sc = null; }
+  draw(renderer, scene, camera, w, h) {
+    const { rt } = this, gl = renderer.getContext(), st = renderer.state; if (rt.width !== w || rt.height !== h) rt.setSize(w, h); renderer.setRenderTarget(rt);
+    if (this.ok !== false) {
+      if (this.ok === null) while (gl.getError());
+      rt.samples = 0; try { renderer.render(scene, camera); } finally { rt.samples = this.n; }      // three.js would fold it into a texture first
+      st.bindFramebuffer(gl.READ_FRAMEBUFFER, renderer.properties.get(rt).__webglMultisampledFramebuffer); st.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST); st.bindFramebuffer(gl.READ_FRAMEBUFFER, null); renderer.setRenderTarget(null);
+      if (this.ok === null) this.ok = !gl.getError(); if (this.ok) return; renderer.setRenderTarget(rt);
+    }
+    // a browser that does not fold into the canvas: by way of a texture
+    renderer.render(scene, camera); renderer.setRenderTarget(null); if (!this.sc) { this.sc = new THREE.Scene(); const m = new THREE.Mesh(fullTri(), new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: { t: { value: rt.texture } }, vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: 'uniform sampler2D t; void main(){ gl_FragColor = texelFetch(t, ivec2(gl_FragCoord.xy), 0); }' })); m.frustumCulled = false; this.sc.add(m); } renderer.render(this.sc, camera);
+  }
+  dispose() { this.rt.dispose(); if (this.sc) disposeTree(this.sc); }
 }
 
 // macro lens: the tank is drawn once into an HDR target, then a sharp and a blurred copy are mixed by depth in one full-screen pass.
 // The blurred copy is made at under half size: shrink (sparks are averaged away and clamped, alpha = blur radius), then gather a disc.
 class MacroLens {
-  constructor(blur, samples) {
-    this.blur = blur; this.hdr = halfTarget(true, samples); this.pre = halfTarget(false); this.low = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, generateMipmaps: false, depthBuffer: false, count: 3 }); [, this.nearT, this.backT] = this.low.textures;      // a pass costs a phone about a millisecond however small it is, so three pictures are made in one
+  constructor(renderer, blur, samples, rich) {
+    this.rich = rich; this.blur = blur; this.hdr = lensTarget(renderer, samples, rich); this.half = this.hdr.half || 0; this.pre = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, generateMipmaps: false, depthBuffer: false, count: 2 }); this.pre.textures[1].minFilter = this.pre.textures[1].magFilter = THREE.NearestFilter; this.low = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, generateMipmaps: false, depthBuffer: false, count: 3 }); [, this.nearT, this.backT] = this.low.textures;      // a pass costs a phone about a millisecond however small it is, so three pictures are made in one
     const uR = { value: new THREE.Vector4() }, uN = { value: new THREE.Vector4() }, vertexShader = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }', pass = (uniforms, fragmentShader) => new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms, vertexShader, fragmentShader: 'varying vec2 vUv;\n' + fragmentShader });
     this.u = { tC: { value: this.hdr.texture }, tD: { value: this.hdr.depthTexture }, uR, uN }; this.uP = { value: new THREE.Vector2() };
-    this.shrink = pass({ ...this.u, uP: this.uP }, `${COC} uniform vec2 uP; void main(){ vec3 s = vec3(0.); float w = 0., cs = 0.; for (int i = 0; i < 16; i++) { vec2 u = vUv + (vec2(float(i % 4), float(i / 4)) - 1.5) * .25 * uP; vec3 q = min(texture2D(tC, u).rgb, 2.6); float c = coc(u), k = (.06 + c) / (1. + 1.2 * dot(q, vec3(.2126, .7152, .0722))); s += q * k; cs += c * k; w += k; } gl_FragColor = vec4(s / w, cs / w); }`);
+    this.shrink = pass({ ...this.u, uP: this.uP }, `layout(location = 0) out highp vec4 oC; layout(location = 1) out highp vec4 oD; ${COC} uniform vec2 uP; void main(){ float d = dist(vUv), e = cocAt(d) * .95, n = step(d, uR.z - uN.z); oD = vec4(n * smoothstep(.2, 1.3, e), e, n, 1.); vec3 s = vec3(0.); float w = 0., cs = 0.; for (int i = 0; i < 16; i++) { vec2 u = vUv + (vec2(float(i % 4), float(i / 4)) - 1.5) * .25 * uP; vec3 q = min(texture2D(tC, u).rgb, 2.6); float c = coc(u), k = (.06 + c) / (1. + 1.2 * dot(q, vec3(.2126, .7152, .0722))); s += q * k; cs += c * k; w += k; } oC = vec4(s / w, cs / w); }`); this.shrink.glslVersion = THREE.GLSL3;      // beside the small picture goes a small map: is the place in front of the focus, and how wide it spreads. Fifty look-ups in it are far cheaper than in the full one
     // low: everything blurred. Things in front of the focus spill over what is sharp behind them. near: their own blur and how much of the disc they
     // cover; back: what is seen around them, for the inside of the edge
-    this.gather = pass({ ...this.u, tP: { value: this.pre.texture } }, `layout(location = 0) out highp vec4 oLow; layout(location = 1) out highp vec4 oNear; layout(location = 2) out highp vec4 oBack; uniform sampler2D tP; ${SPIRAL}${COC} void main(){
-      { vec4 o = texture2D(tP, vUv); vec3 s = o.rgb; float w = 1.; for (int i = 1; i < 56; i++) { float r = sqrt((float(i) - .5) / 55.) * uR.w; if (r - 1.5 >= o.a + 2.) break; vec4 q = texture2D(tP, vUv + SPI[i] * r * uR.xy); float k = smoothstep(r - 1.5, r + 1.5, min(q.a, o.a + 2.)); s += q.rgb * k; w += k; } oLow = vec4(s / w, 1.); }
-      vec3 s = vec3(0.), s2 = vec3(0.); float w = 0., cw = 0., w2 = 0.; for (int i = 0; i < 49; i++) { float r = sqrt(float(i) / 48.) * uR.w * .95; vec2 u = vUv + SPI[i] * r * uR.xy; float d = dist(u), c = cocAt(d) * .95, n = step(d, uR.z - uN.z); vec4 q = texture2D(tP, u);
-      float k2 = (1. - n) * (1. - .7 * r / max(uR.w, .01)) + 1e-4 * n; s2 += q.rgb * k2; w2 += k2; float k = n * smoothstep(.2, 1.3, c) * smoothstep(r - 1.2, r + 1.2, c); s += q.rgb * k; w += k; cw += c * k; }
-      oBack = vec4(s2 / w2, 1.); float c = cw / max(w, 1e-4), n = max(1., 49. * pow(min(c / max(uR.w * .95, .01), 1.), 2.)); oNear = vec4(s / max(w, 1e-4), clamp(w / n, 0., 1.)); }`); this.gather.glslVersion = THREE.GLSL3;
+    this.gather = pass({ ...this.u, tP: { value: this.pre.texture }, tPd: { value: this.pre.textures[1] } }, `layout(location = 0) out highp vec4 oLow; layout(location = 1) out highp vec4 oNear; layout(location = 2) out highp vec4 oBack; uniform sampler2D tP; uniform highp sampler2D tPd; ${DISC}uniform vec4 uR, uN; void main(){
+      // one spiral serves both: what lies behind the focus or spreads over it (b), and what stands in front with a soft edge (s, s2)
+      vec4 o = texture2D(tP, vUv); vec3 b = o.rgb, s = vec3(0.), s2 = b * (1. - textureLod(tPd, vUv, 0.).b + 1e-4); float v = 1., w = 0., cw = 0., w2 = 1. - textureLod(tPd, vUv, 0.).b + 1e-4, lim = o.a + 2.;
+      { vec3 h = textureLod(tPd, vUv, 0.).rgb; float k = h.x * smoothstep(-1.2, 1.2, h.y); s = b * k; w = k; cw = h.y * k; }
+      int N = uR.w < 3.5 ? 22 : 56; float z = sqrt(55. / float(N - 1));      // a disc of a few points is full with fewer look-ups
+      for (int i = 1; i < N; i++) { vec3 e = DSC[i]; e.z *= z; float r = e.z * uR.w; vec2 u = vUv + e.xy * r * uR.xy; vec3 h = textureLod(tPd, u, 0.).rgb; vec4 q = textureLod(tP, u, 0.);
+        float k = smoothstep(r - 1.5, r + 1.5, min(q.a, lim)); b += q.rgb * k; v += k; k = (1. - h.z) * (1. - .7 * e.z) + 1e-4 * h.z; s2 += q.rgb * k; w2 += k; k = h.x * smoothstep(r - 1.2, r + 1.2, h.y); s += q.rgb * k; w += k; cw += h.y * k; }
+      oLow = vec4(b / v, 1.);
+      oBack = vec4(s2 / w2, 1.); float c = cw / max(w, 1e-4), n = max(1., float(N) * pow(min(c / max(uR.w, .01), 1.), 2.)); oNear = vec4(s / max(w, 1e-4), clamp(w / n, 0., 1.)); }`); this.gather.glslVersion = THREE.GLSL3;
     this.mat = aqShader({ depthTest: false, depthWrite: false, uniforms: { ...this.u, tB: { value: this.low.texture }, tNr: { value: this.nearT }, tBk: { value: this.backT } }, vs: 'void main(){ vUv = uv; vW = vec3(0.); gl_Position = vec4(position.xy, 0., 1.); }',
       fs: `uniform sampler2D tB, tNr, tBk; ${COC} void main(){ float d = dist(vUv), c = cocAt(d), nr = step(d, uR.z - uN.z), t = smoothstep(.22, 1.4, c); vec3 s = min(texture2D(tC, vUv).rgb, 12.), b = vec3(0.);
         vec4 f = textureLod(tNr, vUv, 0.); vec3 fs = f.rgb * f.a * 2.; float wa = f.a * 2.; for (int i = 0; i < 8; i++) { float a = float(i) * .7854 + .4; vec4 q = textureLod(tNr, vUv + vec2(cos(a), sin(a)) * (1.2 + 1.1 * float(i & 1)) * uR.xy, 0.); fs += q.rgb * q.a; wa += q.a; }
@@ -2190,7 +2584,7 @@ function buildEffects(api) {                                // api: ctx(), group
   const WET = new Set(['pour', 'siphon', 'scrape', 'release', 'net', 'feed', 'drip', 'splash']);
   return { makeStream: stream, makeMagnet: (c) => { const G = new Geo(); G.add(rbox(3.6, 5.2, 1.5, 0.6, 3), 0x17191c, 0.45, 0, at(0, 0, c.hW + GT + 0.85)); G.add(rbox(2.4, 3.4, 0.5, 0.24, 2), 0x35383d, 0.35, 0, at(0, 0, c.hW + GT + 1.7)); G.add(rbox(3.2, 4.8, 1.0, 0.4, 3), 0x101214, 0.8, 0, at(0, 0, c.hW - 0.6)); return new THREE.Mesh(G.build(), shared.kit); }, run: (name, p) => { if (!Object.hasOwn(fx, name)) return Promise.resolve(); if (!WET.has(name)) return Promise.resolve(fx[name](p || {})); const free = api.work(); return Promise.resolve(fx[name](p || {})).finally(free); }, tick, busy: () => jobs.length > 0, clear() { for (const j of jobs.splice(0)) { j.end && j.end(); j.res(); } for (const k in props) { disposeTree(props[k]); group.remove(props[k]); delete props[k]; } } };
 }
-function disposeTree(o) { o.traverse((m) => { if (m.geometry) m.geometry.dispose(); const mt = m.material; if (mt && !mt.userData.shared) mt.dispose(); if (m.isInstancedMesh) m.dispose(); }); }
+function disposeTree(o) { o.traverse((m) => { if (m.geometry) m.geometry.dispose(); for (const mt of [].concat(m.material || [])) if (!mt.userData.shared) mt.dispose(); if (m.isInstancedMesh) m.dispose(); }); }
 
 // ============================================================ 10. scene
 
@@ -2206,9 +2600,12 @@ const DEFAULT_STATE = { land: null,
 export function createScene(canvas, opts = {}) {
   const high = opts.quality !== 'low', calm = !!opts.reducedMotion, seed = opts.seed || 7;
   patchChunks();
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', alpha: false });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, depth: false, powerPreference: 'high-performance', alpha: false });
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;  // aqGrade writes display values itself
   renderer.toneMapping = THREE.NoToneMapping; renderer.info.autoReset = false; renderer.sortObjects = true;
+  // Plants and gravel have cut-out points, and such a thing makes the chip finish the colour of whatever lies under it. So they go first, and wood, stones and
+  // equipment after them: what is hidden is then thrown away before it costs anything (under the gravel lies a mat of the size of the tank)
+  const late = (q) => q.renderOrder || (q.material.userData.solid ? 140 : 0); renderer.setOpaqueSort((a, b) => a.groupOrder - b.groupOrder || late(a) - late(b) || a.material.id - b.material.id || a.z - b.z || a.id - b.id);
   const scene = new THREE.Scene(), roomScene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(34, 1, 2, 900);
   scene.fog = new THREE.Fog(0x000000, 1, 2);               // only switches on the shared water code
   roomScene.background = new THREE.Color(0x050406);
@@ -2229,7 +2626,7 @@ export function createScene(canvas, opts = {}) {
   const keep = (m) => { m.userData.shared = true; return m; }, scrData = new Uint8Array(96 * 80), scrTex = dataTex(96, 80, scrData, { repeat: false, mips: false, fmt: THREE.RedFormat }); scrTex.unpackAlignment = 1;
   const shared = { kit: keep(kitMaterial()), rubber: keep(kitMaterial({ side: THREE.DoubleSide })), kitRoom: keep(kitMaterial()), clear: keep(clearMaterial()), hose: keep(clearMaterial('vec3(.70,.86,.84)', 0.16)), dot: makeDotTex(), tRoom: { value: null }, uPx: { value: 1000 }, scrData, scrTex, mirL: new PaneMirror(high ? 512 : 256, high ? 1024 : 512, high ? 4 : 0, high ? 1 : 0.6), mirR: new PaneMirror(high ? 512 : 256, high ? 1024 : 512, high ? 4 : 0, high ? 1 : 0.6), mirT: new Mirror(high ? 512 : 224) };
   shared.drop = keep(aqShader({ transparent: true, vs: 'varying vec3 vN; void main(){ vUv = uv; vec4 q = vec4(position, 1.); vec3 n = normal;\n#ifdef USE_INSTANCING\n q = instanceMatrix * q;\n#endif\n vec4 w = modelMatrix * q; vW = w.xyz; vN = n; gl_Position = projectionMatrix * viewMatrix * w; }', fs: `varying vec3 vN; void main(){ vec3 N = normalize(vN), V = normalize(uAq[8].xyz - vW); float c = max(dot(N, V), 0.); vec3 L = uAq[10].rgb * uAq[1].x * .8 + uAq[17].rgb * .9; vec3 col = L * (vec3(.7, .86, .86) * (.10 + .9 * pow(1. - c, 2.)) + pow(max(dot(N, normalize(vec3(-.3, .8, .5))), 0.), 40.) * 1.6 + smoothstep(.3, 1., -N.y) * .35); gl_FragColor = vec4(col, .35 + .6 * pow(1. - c, 1.5) + .3 * smoothstep(.9, 1., c)); ${OUT} }` }));
-  const dblur = new DepthBlur(), blur = new RoomLayer(shared, dblur); scene.add(blur.back); let lens = null, probe = null, pr = 0, lensMode = high ? 4 : 0, lensOk = false;   // lensMode: MSAA samples of the macro lens, −1 = lens off
+  const dblur = new DepthBlur(), blur = new RoomLayer(shared, dblur); scene.add(blur.back); const direct = new Screen(4); let lens = null, probe = null, pr = 0, lensMode = high ? 4 : 0, lensOk = false;   // lensMode: MSAA samples of the macro lens, −1 = lens off
   const phone = buildPhone(scene); const room = buildRoom(roomScene, shared), chestM = chestMaterial(true); let knobs = null, chest = null, roomInfo = null;
   const bucket = buildBucket(shared); scene.add(bucket.grp);
   const tankG = new THREE.Group(), fxG = new THREE.Group(), creatureG = new THREE.Group(); scene.add(tankG, fxG, creatureG);
@@ -2258,7 +2655,8 @@ export function createScene(canvas, opts = {}) {
       const st = buildStones(ctx, S.hard.stone), lo = buildStones(ctx, S.hard.stone, true).mesh; T.stones = add(st.mesh, false); lo.layers.set(1); lo.raycast = () => {}; tankG.add(lo); T.stonesLow = lo; ctx.stones = st.stones; solids.static.push(...st.shapes.map(stoneSolid)); grid = new Float32Array(gx * gz).fill(-99);
       const P = st.mesh.geometry.attributes.position, N = st.mesh.geometry.attributes.normal; for (let i = 0; i < P.count; i++) { const gi = clamp(Math.round((P.getX(i) / hL * 0.5 + 0.5) * (gx - 1)), 0, gx - 1), gj = clamp(Math.round((P.getZ(i) / hW * 0.5 + 0.5) * (gz - 1)), 0, gz - 1), q = gj * gx + gi; grid[q] = Math.max(grid[q], P.getY(i)); if (i % 3 === 0 && P.getY(i) > soilAt(P.getX(i), P.getZ(i))) ctx.stonePts.push({ p: V3().fromBufferAttribute(P, i), n: V3().fromBufferAttribute(N, i) }); }
     }
-    if (S.land) { const l = T.land = buildLand(ctx, { patch, at, makeRng, vnoise3, fbm3, aqShader, OUT, VS_PLAIN, stoneShape, stoneMaterial, RIPPLE, GROW_FC, shared, high, uPx: shared.uPx, txs, UPN, PART_V, soilParts: () => (T.soil ? [T.soil, ...(T.soilX || [])] : []) }, { pl: S.land.pl }); tankG.add(l.grp); ctx.stones = [...l.stones, ...l.dry]; solids.static.push(...l.shapes.map(stoneSolid), ...l.dryShapes.map(stoneSolid)); grid = new Float32Array(gx * gz).fill(-99);
+    if (S.land) { const l = T.land = buildLand(ctx, { patch, at, makeRng, vnoise3, fbm3, aqShader, OUT, VS_PLAIN, lampVS: '#define AQ_NOISE 0.\n' + AQ_LIGHT + 'varying vec3 vL; void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; vL = (uAq[10].rgb * uAq[1].x * aqLampAt(vW) * .75 + uAq[9].rgb * .8 + uAq[17].rgb * .12) * vec3(.9, .97, 1.); }',      // haze over the bank: its light changes slowly and comes from the corners
+      stoneShape, stoneMaterial, RIPPLE, GROW_FC, shared, high, uPx: shared.uPx, txs, UPN, PART_V, soilParts: () => (T.soil ? [T.soil, ...(T.soilX || [])] : []) }, { pl: S.land.pl }); T.glass.front.material.uniforms.uL = l.U.uL; tankG.add(l.grp); ctx.stones = [...l.stones, ...l.dry]; solids.static.push(...l.shapes.map(stoneSolid), ...l.dryShapes.map(stoneSolid)); grid = new Float32Array(gx * gz).fill(-99);
       const P = l.geo.attributes.position, N = l.geo.attributes.normal; for (let i = 0; i < P.count; i++) { const gi = clamp(Math.round((P.getX(i) / hL * 0.5 + 0.5) * (gx - 1)), 0, gx - 1), gj = clamp(Math.round((P.getZ(i) / hW * 0.5 + 0.5) * (gz - 1)), 0, gz - 1), q = gj * gx + gi; if (P.getY(i) < 40) grid[q] = Math.max(grid[q], P.getY(i)); if (i % 3 === 0 && P.getY(i) > ctx.land.h(P.getX(i), P.getZ(i))) ctx.stonePts.push({ p: V3().fromBufferAttribute(P, i), n: V3().fromBufferAttribute(N, i) }); } }
     const deco = S.hard.items && S.hard.items.length ? buildDecor(ctx, S.hard.items, DECO) : null; ctx.decor = deco;   // things chosen by the player: see decor.js
     if (deco) { T.decor = add(deco.grp); for (const s of deco.solids) s.own = 1; solids.static.push(...deco.solids); const step = Math.max(1, Math.floor(deco.pts.length / 900)); for (let i = 0; i < deco.pts.length; i += step) ctx.stonePts.push(deco.pts[i]); }
@@ -2369,7 +2767,7 @@ export function createScene(canvas, opts = {}) {
     const key = [S.land ? 'land' + S.land.side : '', t.L, t.H, t.W, t.soil, t.soilDepth, S.hard.wood, S.hard.stone, S.hard.cave, S.hard.slope, S.hard.bush, S.hard.hv, JSON.stringify([S.hard.woodT, S.hard.stoneT, S.hard.caveT])].join(), gk = JSON.stringify([S.hard.beds, S.hard.ties]), ik = JSON.stringify(S.hard.items || []); if (arr.on && ctx && key + arr.key0 === buildKey) { if (ik !== (arr.keyA || arr.key0)) { arr.keyA = ik; rebuildDecor(); } } else if (key + ik !== buildKey) { buildKey = key + ik; arr.key0 = ik; arr.keyA = ''; build(); greenKey = gk; if (view) { const o = { ...orb }, h = { ...hand }; goView(view, true); Object.assign(orb, o); Object.assign(hand, h); } }
     if (gk !== greenKey) { greenKey = gk; rebuildGreen(); }
     BG.value.fromArray(BGS[S.hard.bg] || BGS.none); LEAF.uEat.value = S.hard.leafEat || 0;
-    const pk = [S.place, S.time.winter, ctx.id].join(); if (pk !== placeKey) { placeKey = pk; roomInfo = room.setPlace(S.place, ctx); uRoom.value.w = S.time.winter ? 1 : 0; if (chest) { chest.geometry.dispose(); scene.remove(chest); } chest = new THREE.Mesh(chestGeometry(roomInfo.x0, roomInfo.x1, roomInfo.zw + 1, roomInfo.zf, roomInfo.fy), chestM); chest.renderOrder = -950; scene.add(chest); { if (knobs) { scene.remove(knobs); knobs.geometry.dispose(); } const G = new Geo(), I = roomInfo; for (const u of [-1, 1]) for (const y of [-14, -37]) if (y - 6 > I.fy + 10) { const x = lerp(I.x0, I.x1, 0.5 + u * 0.25); for (const q of [-1, 1]) G.add(cyl(0.42, 0.5, 2.2, 12), 0xb08a4e, 0.34, 0.95, at(x + q * 5.2, y, I.zf - 0.1, PI / 2)); G.add(cyl(0.48, 0.48, 14.5, 16), 0xb08a4e, 0.30, 0.95, at(x, y, I.zf + 1.0, 0, 0, PI / 2)); } knobs = new THREE.Mesh(G.build(), shared.kit); knobs.renderOrder = -940; scene.add(knobs); } bucket.grp.position.set(S.place === 'printer' ? 8 : 10, roomInfo.fy, roomInfo.zf + 30); roomDirty = true; if (view === 'bucket') goView(view, true); }
+    const pk = [S.place, S.time.winter, ctx.id].join(); if (pk !== placeKey) { placeKey = pk; roomInfo = room.setPlace(S.place, ctx); uRoom.value.w = S.time.winter ? 1 : 0; if (chest) { chest.geometry.dispose(); scene.remove(chest); } chest = new THREE.Mesh(chestGeometry(roomInfo.x0, roomInfo.x1, roomInfo.zw + 1, roomInfo.zf, roomInfo.fy), chestM); chestM.uniforms.tTl.value?.dispose(); chestM.uniforms.tTl.value = tableLight(ctx); chest.renderOrder = -950; scene.add(chest); { if (knobs) { scene.remove(knobs); knobs.geometry.dispose(); } const G = new Geo(), I = roomInfo; for (const u of [-1, 1]) for (const y of [-14, -37]) if (y - 6 > I.fy + 10) { const x = lerp(I.x0, I.x1, 0.5 + u * 0.25); for (const q of [-1, 1]) G.add(cyl(0.42, 0.5, 2.2, 12), 0xb08a4e, 0.34, 0.95, at(x + q * 5.2, y, I.zf - 0.1, PI / 2)); G.add(cyl(0.48, 0.48, 14.5, 16), 0xb08a4e, 0.30, 0.95, at(x, y, I.zf + 1.0, 0, 0, PI / 2)); } knobs = new THREE.Mesh(G.build(), shared.kit); knobs.renderOrder = -940; scene.add(knobs); } bucket.grp.position.set(S.place === 'printer' ? 8 : 10, roomInfo.fy, roomInfo.zf + 30); roomDirty = true; if (view === 'bucket') goView(view, true); }
     const lv = clamp(t.water) * (t.H - 2); if (W.pouring) W.levelTo = lv; else if (!W.levelHold || Math.abs(lv - W.lastLv) > 0.01) { W.levelTarget = lv; W.levelHold = false; } W.lastLv = lv; if (W.first) W.level = lv;
     gearSolids(); softPlants(); const g = S.gear, f = g.filter; T.filter.sponge.grp.visible = f === 'sponge'; T.filter.internal.grp.visible = f === 'internal' && !S.land; T.heater.grp.visible = g.heater && !S.land; if (T.land) { T.land.set(S.land, g.filterOn, g.fall ?? 1); if (instant || W.first) T.land.tick(0, true); } T.thermo.mesh.visible = g.thermometer; T.thermo.u.value = S.water.temp; lidCat(); if (instant) { W.catLeft = -1; W.lidO = lidWanted() && cat !== 'lid' ? 1 : 0; lidMove(0); } T.bag.set(S.bag, cat, S.place); siphon.mulmChanged(S.growth.mulm); if (instant && !S.siphon.on) siphon.hide(); vial.set(S.vial, instant || !W.vialSeen); W.vialSeen = true; T.top.lamp.visible = g.lamp; if (g.feeder && !T.feeder) { T.feeder = buildFeeder(ctx, shared); (t.lid ? T.top.lid : tankG).add(T.feeder.grp); } if (T.feeder) { T.feeder.grp.visible = !!g.feeder; if (g.feeder) T.feeder.set(g.feeder); } vineSet(instant); foamMaterial.u.uClog.value = g.clog;
     const bub = f === 'sponge' ? T.filter.sponge.bub : T.filter.internal.bub; ctx.bub = { x: bub[0], z: bub[1], y: bub[2] };
@@ -2581,12 +2979,12 @@ export function createScene(canvas, opts = {}) {
 
   // ============ one frame
   function world(dt) {
-    life?.tick(dt); if (T.land) { T.land.lod(macro > 0.25 || zm.z > 2.2); T.land.tick(dt); if (S.gear.filterOn && (W.fallT = (W.fallT || 0) - dt) < 0) { W.fallT = 0.5; const q = T.land.fall[3]; ripple(q.x + (Math.random() - 0.5) * 1.5, q.z + (Math.random() - 0.5), 0.55); } } T.feeder?.tick(dt); vineTick(dt); if (T.bag.grp.visible) T.bag.tick(time, W.level, dt, camera); siphon.tick(dt, (S.siphon.on && cat !== 'lid') || W.autoSiphon, W.level, W.mulm, solids); solids.live = T.bag.inTank ? [T.bag.solid] : []; if (siphon.active) solids.live.push(siphon.solid); { const b = T.bag.solid, on = T.bag.inTank ? 1 : 0; aqSet(25, b.x, b.z, b.R * on, b.y0 - b.R); }
+    life?.tick(dt); if (T.land) { T.land.lod(macro > 0.25 || zm.z > 2.2, macro > 0.05 || zm.z > 1.3); T.land.tick(dt); if (S.gear.filterOn && (W.fallT = (W.fallT || 0) - dt) < 0) { W.fallT = 0.5; const q = T.land.fall[3]; ripple(q.x + (Math.random() - 0.5) * 1.5, q.z + (Math.random() - 0.5), 0.55); } } T.feeder?.tick(dt); vineTick(dt); if (T.bag.grp.visible) T.bag.tick(time, W.level, dt, camera); siphon.tick(dt, (S.siphon.on && cat !== 'lid') || W.autoSiphon, W.level, W.mulm, solids); solids.live = T.bag.inTank ? [T.bag.solid] : []; if (siphon.active) solids.live.push(siphon.solid); { const b = T.bag.solid, on = T.bag.inTank ? 1 : 0; aqSet(25, b.x, b.z, b.R * on, b.y0 - b.R); }
     if (lidCat()) { catWas = cat; tellCat(); } lidMove(dt); creatures.tick(dt, time); finds(dt); gatherPushers(high ? 24 : 8, siphon);
   }
   const step = (dt) => { time += dt; tray.tick(dt); bench.tick(dt); fx.tick(dt); settle(dt); world(dt); };   // moves the world without drawing (tests)
   shared.mirL.cam.layers.enable(PANE); shared.mirR.cam.layers.enable(PANE + 1); shared.mirT.cam.layers.enable(TOP);
-  const size = new THREE.Vector2(), clearC = new THREE.Color(), near = createNear(); let mirI = 0, mirFresh = 0, mirT = 0, mirEvery = high ? 1 : 2, mirMs = 16, mirCalm = 0;
+  let catG = null; const nodeEye = new THREE.Vector4(), lookAt0 = new THREE.Vector3(), size = new THREE.Vector2(), clearC = new THREE.Color(), near = createNear(); let mirI = 0, mirFresh = 0, mirT = 0, mirEvery = high ? 1 : 2, mirMs = 16, mirCalm = 0;
   const critters = createCritters(makeRng, { patch, aqShader: (o) => aqShader({ ...o, vs: PLANT_V + o.vs }), OUT, high }); scene.add(critters.grp); let digT = 1;
   function beardAt() { // where black brush algae sit: old anubias leaves, the pipe of the filter, tops of the wood
     const r = makeRng(seed + 311), out = [], add = (p, n, s, g, k) => { if (p.y < W.level - 0.6) out.push({ p: p.clone(), n: n.clone().add(V3((r() - 0.5) * 0.8, (r() - 0.5) * 0.6, (r() - 0.5) * 0.8)).normalize(), s: s * (0.7 + 0.6 * r()), a: r() * TAU, g, k }); };
@@ -2609,14 +3007,26 @@ export function createScene(canvas, opts = {}) {
   const freeRect = () => ({ x: AQ[72], y: AQ[73], w: Math.max(0.2, (viewW - frameNow.left - frameNow.right) / viewW), h: Math.max(0.2, (viewH - frameNow.top - frameNow.bottom) / viewH) });
   function drawVial() { if (!vial.mesh.visible) return; renderer.autoClear = false; renderer.render(vial.scene, dblur.cam); renderer.autoClear = true; }
   TXL.fresh = () => { roomDirty = true; };
-  let shKey = null; const shOff = [];
+  let shKey = null, shStill = NaN, shBase = null, shOld = 0;
   const shCol = new THREE.Color();
+  function turnShade() { SHADE.fresh = false; const rt = SHADE.next; SHADE.next = SHADE.rt; SHADE.rt = rt; renderer.properties.get(SHADE.tex).__webglTexture = renderer.properties.get(rt.texture).__webglTexture; }
+  const shCopy = (() => { const scene = new THREE.Scene(), material = new THREE.ShaderMaterial({ depthFunc: THREE.AlwaysDepth, toneMapped: false, uniforms: { t: { value: null } }, vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: 'uniform sampler2D t; void main(){ vec4 h = texelFetch(t, ivec2(gl_FragCoord.xy), 0); gl_FragColor = h; gl_FragDepth = h.a > 0. ? 1. - h.r : 1.; }' }), m = new THREE.Mesh(fullTri(), material); m.frustumCulled = false; m.layers.enableAll(); scene.add(m); return { scene, material }; })();
   function castShade() {                                    // the lamp's view of the tank: one small depth picture
     const c = SHADE.cam, H = ctx.H + 2, sx = 0.16, sz = 0.30, X = ctx.hL + 1 + H * sx / 2, Z = ctx.hW + 1 + H * sz / 2; aqSet(26, sx, sz, W.lamp > 0.02 ? 0.86 : 0, H);
     c.projectionMatrix.set(1 / X, sx / X, 0, -H * sx / 2 / X, 0, -sz / Z, -1 / Z, H * sz / 2 / Z, 0, -2 / H, 0, 1, 0, 0, 0, 1); c.projectionMatrixInverse.copy(c.projectionMatrix).invert(); c.matrixWorld.identity(); c.matrixWorldInverse.identity();
-    const keep8 = [AQ[32], AQ[33], AQ[34]]; bind(c, 512, 512, -1); aqSet(8, 0, ctx.H + 40, 26); const q = AQ[96 + 3]; AQ[99] = 0; tankG.traverse((o) => { if (o.isMesh) { const on = casts(o); if (on) o.layers.enable(3); else o.layers.disable(3); } }); const mossN = T.moss.mesh.count; T.moss.mesh.count = Math.min(mossN, 700);
-    const ca = renderer.getClearAlpha(); renderer.getClearColor(shCol); renderer.setClearColor(0x000000, 0); const rt = SHADE.next; SHADE.next = SHADE.rt; SHADE.rt = rt; renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, c); renderer.setRenderTarget(null); renderer.properties.get(SHADE.tex).__webglTexture = renderer.properties.get(rt.texture).__webglTexture; renderer.setClearColor(shCol, ca); T.moss.mesh.count = mossN; AQ[99] = q; AQ[32] = keep8[0]; AQ[33] = keep8[1]; AQ[34] = keep8[2]; void shOff;
+    const keep8 = [AQ[32], AQ[33], AQ[34]]; bind(c, 512, 512, -1); aqSet(8, 0, ctx.H + 40, 26); const q = AQ[96 + 3]; AQ[99] = 0; const mossN = T.moss.mesh.count; T.moss.mesh.count = Math.min(mossN, 700);
+    // stones, wood and equipment stand still: they are drawn into a picture of their own, and only again after a change. Plants sway: they are added on a
+    // copy of it
+    let sum = H * 7 + ctx.id * 3.1; for (let i = 48; i < 56; i++) sum += Math.round(AQ[i] * 150) * (i - 40);      // growth and health move slowly
+    const still = [], sway = []; tankG.traverse((o) => { if (!o.isMesh) return; o.layers.disable(3); if (!casts(o)) return; if (SWAYS.has(idOf(o))) { sway.push(o); return; } still.push(o); let v = 1; for (let u = o; u && u !== tankG; u = u.parent) v &= u.visible ? 1 : 0; const e = o.matrixWorld.elements; sum += v * (o.id * 0.37 + o.geometry.id * 1.7 + (o.count || 1) * 0.011 + e[12] * 3.3 + e[13] * 5.1 + e[14] * 7.7 + e[0] * 11.3 + e[2] * 13.1 + e[5] * 17.9 + Math.min(o.geometry.drawRange.count, 1e7) * 1e-4); });
+    const ca = renderer.getClearAlpha(), ac = renderer.autoClear, P = renderer.properties, base = SHADE.base, rt = SHADE.next; renderer.getClearColor(shCol); renderer.setClearColor(0x000000, 0);
+    if (Math.abs(sum - shStill) > 1e-3 || shBase !== shadeKey || ++shOld > 60 || !P.get(base).__webglFramebuffer) { shStill = sum; shBase = shadeKey; shOld = 0; for (const o of still) o.layers.enable(3); renderer.setRenderTarget(base); renderer.clear(); renderer.render(scene, c); for (const o of still) o.layers.disable(3); }
+    // the copy brings its depth along, worked out from the height: a depth buffer that is copied by the chip itself comes out empty on Apple chips
+    shCopy.material.uniforms.t.value = base.texture; renderer.setRenderTarget(rt); renderer.autoClear = false; renderer.render(shCopy.scene, c); renderer.autoClear = ac;
+    if (sway.length) { for (const o of sway) o.layers.enable(3); renderer.autoClear = false; renderer.render(scene, c); renderer.autoClear = ac; for (const o of sway) o.layers.disable(3); }
+    renderer.setRenderTarget(null); SHADE.fresh = true; if (!P.get(SHADE.tex).__webglTexture) turnShade(); renderer.setClearColor(shCol, ca); T.moss.mesh.count = mossN; AQ[99] = q; AQ[32] = keep8[0]; AQ[33] = keep8[1]; AQ[34] = keep8[2];
   }
+  const SWAYS = new Set(['moss', 'stems', 'floats', 'anubias', 'vine']), idOf = (o) => { let u = o; while (u && u !== tankG) { if (u.userData.id) return u.userData.id; u = u.parent; } return ''; };
   const CASTS = new Set(['wood', 'stone', 'cave', 'decor', 'plant', 'leaf', 'filter', 'heater']);
   const casts = (o) => { let u = o, t = null; while (u && u !== tankG) { t ||= u.userData.type; u = u.parent; } return CASTS.has(t) && !(o.material.transparent && !o.material.depthWrite); };
   const camKey = () => `${camera.fov.toFixed(3)},${camera.zoom.toFixed(3)},${camera.view.offsetX.toFixed(1)},${camera.view.offsetY.toFixed(1)}`;
@@ -2625,7 +3035,14 @@ export function createScene(canvas, opts = {}) {
   // every pass of a frame shows the same world: places of things are worked out once, not again for each mirror, shade and main picture
   function draw(dt) { const dist = placeCamera(dt); try { passes(dt, dist); } finally { scene.matrixWorldAutoUpdate = true; } }
   function passes(dt, dist) {
-    if (T.soil?.userData.macro && foc.q) T.soil.userData.macro(foc.q.x, foc.q.z, macro > 0.3 && foc.ln < 9); W.lampZ = damp(W.lampZ, view === 'surface' ? -ctx.hW * 0.66 : 0, dt > 0.09 ? 40 : 7, dt); T.top.lamp.position.z = W.lampZ; T.top.lamp.rotation.z = shakeA > 0.01 ? Math.sin(time * 9) * 0.012 * shakeA : 0; life?.show(); renderer.getDrawingBufferSize(size); shared.uPx.value = size.y / Math.tan(camera.fov * PI / 360) / 2 * camera.zoom; scene.updateMatrixWorld(); scene.matrixWorldAutoUpdate = false; { let q = AQ[102] > 0 ? 8 : 0; const a = PUSH.now; for (let i = 3; i < a.length && a[i] > 0; i += 4) if (a[i] > q) q = a[i]; near.run(T, ctx, camera, W.level, q, creatureG.children.find((o) => o.name === 'cat'), shared.uPx.value, macro > 0.3 ? dist : zm.z > 2 ? zm.focus : 0, macro > 0.3 ? (foc.ok ? foc.len * 0.42 : 5) + 3 : 11); } renderer.info.reset();
+    if (T.soil?.userData.macro && foc.q) T.soil.userData.macro(foc.q.x, foc.q.z, macro > 0.3 && foc.ln < 9); W.lampZ = damp(W.lampZ, view === 'surface' ? -ctx.hW * 0.66 : 0, dt > 0.09 ? 40 : 7, dt); T.top.lamp.position.z = W.lampZ; T.top.lamp.rotation.z = shakeA > 0.01 ? Math.sin(time * 9) * 0.012 * shakeA : 0; life?.show(); renderer.getDrawingBufferSize(size); shared.uPx.value = size.y / Math.tan(camera.fov * PI / 360) / 2 * camera.zoom; scene.updateMatrixWorld(); scene.matrixWorldAutoUpdate = false; { let q = AQ[102] > 0 ? 8 : 0; const a = PUSH.now; for (let i = 3; i < a.length && a[i] > 0; i += 4) if (a[i] > q) q = a[i]; if (!T.solid) { T.solid = []; tankG.traverse((o) => { if (o.isMesh && !o.isInstancedMesh && (o.material === shared.kit || o.material === shared.rubber) && o.geometry.index?.count > 2400) T.solid.push(o); }); } near.run(T, ctx, camera, W.level, q, (catG?.parent?.parent ? catG : (catG = creatureG.getObjectByName('cat'))), shared.uPx.value, macro > 0.3 ? dist : zm.z > 2 ? zm.focus : 0, macro > 0.3 ? (foc.ok ? foc.len * 0.42 : 5) + 3 : 11); } renderer.info.reset();
+    // corners read the shade and the stems of the frame before, see NODES
+    if (SHADE.fresh) turnShade();
+    const eye = camera.position, jump = (eye.x - nodeEye.x) ** 2 + (eye.y - nodeEye.y) ** 2 + (eye.z - nodeEye.z) ** 2 > 4 || dt > 0.09;
+    const stemsOn = T.stems && S.plants.stems > 0.005, mossOn = T.moss && S.plants.moss > 0.005;
+    if ((stemsOn || mossOn) && tankG.visible) { bind(camera, size.x, size.y, 1);
+      { const { directionalLights: { value: D }, hemisphereLights: { value: [Q] }, envMapIntensity: q } = NODES.lit; [lampL, sunL].forEach((l, i) => { D[i].direction.setFromMatrixPosition(l.matrixWorld).sub(lookAt0.setFromMatrixPosition(l.target.matrixWorld)).normalize(); D[i].color.copy(l.color).multiplyScalar(l.visible ? l.intensity : 0); }); Q.direction.setFromMatrixPosition(hemi.matrixWorld).normalize(); Q.skyColor.copy(hemi.color).multiplyScalar(hemi.intensity); Q.groundColor.copy(hemi.groundColor).multiplyScalar(hemi.intensity); q.value = scene.environmentIntensity; }
+      const has = (stemsOn ? 1 : 0) + (mossOn ? 2 : 0); paintNodes(renderer, camera, jump || nodeEye.w !== has, stemsOn, mossOn); nodeEye.w = has; } else nodeEye.w = 0; nodeEye.x = eye.x; nodeEye.y = eye.y; nodeEye.z = eye.z;
     // room backdrop, only when needed
     const moved = keepPos.distanceToSquared(camera.position) > 0.0009 || Math.abs(keepQ.dot(camera.quaternion)) < 0.9999999 || keepF !== camKey();
     let drewRoom = false; if (roomDirty || (moved && (macro < 0.5 || frame % 6 === 0))) { drewRoom = true; bind(camera, blur.a.width, blur.a.height, 0); blur.run(renderer, roomScene, camera, dist); keepPos.copy(camera.position); keepQ.copy(camera.quaternion); keepF = camKey(); roomDirty = false; }
@@ -2633,20 +3050,21 @@ export function createScene(canvas, opts = {}) {
     // side panes: every frame, two of them take turns; slower when the device is short of time or the tank is dark. The surface from below: a few times a second
     if (dt > 0) { mirMs += (Math.min(dt, 0.05) * 1000 - mirMs) * 0.03; if (mirMs > 23 && mirEvery < 4) { mirEvery++; mirMs = 17; mirCalm = 0; } else if (mirMs < 17.6 && mirEvery > (high ? 1 : 2) && ++mirCalm > 300) { mirEvery--; mirCalm = 0; } }
     if (view !== 'bucket' && view !== 'tray') {
-      const first = mirFresh < 1, moving = lastPos.distanceToSquared(camera.position) > 0.0004, dark = W.lamp < 0.05 && AQ[71] < 0.3, every = Math.max(mirEvery, dark && !moving ? 6 : 1); lastPos.copy(camera.position); mirI++; mirT--;
-      const list = []; if (first || mirI % every === 0) { const l = [shared.mirL, shared.mirR].filter((m) => m.aim(camera, size.x, size.y)), t = mirI / every | 0, slow = !moving && l.every((m) => m.thin); if (first) list.push(...l); else if (l.length && !(slow && t % 2)) list.push(l[(slow ? t >> 1 : t) % l.length]); }      // panes seen as narrow strips by a camera at rest: half as often
+      const first = mirFresh < 1 || jump, moving = lastPos.distanceToSquared(camera.position) > 0.0004, dark = W.lamp < 0.05 && AQ[71] < 0.3, every = Math.max(mirEvery, dark && !moving ? 6 : 1); lastPos.copy(camera.position); mirI++; mirT--;
+      const list = []; if (first || mirI % every === 0) { const l = [shared.mirL, shared.mirR].filter((m) => m.seen(camera, size.x, size.y)), t = mirI / every | 0, slow = !moving && l.every((m) => m.thin); if (first) list.push(...l); else if (l.length && !(slow && t % 2)) list.push(l[(slow ? t >> 1 : t) % l.length]); }      // panes seen as narrow strips by a camera at rest: half as often
       if (first || (mirT <= 0 && topSeen())) { mirT = moving ? 2 * every : 5 * every; shared.mirT.set(0, Math.max(0.5, W.level), 0, 0, -1, 0, ctx.L, ctx.W); if (shared.mirT.aim(camera.position)) list.push(shared.mirT); }
       if (list.length) {
         const mossN = T.moss.mesh.count, anN = T.anubias.mesh.count; mirFresh++; clearC.setRGB(AQ[12] * 0.03, AQ[13] * 0.04, AQ[14] * 0.045); T.top.grp.visible = blur.back.visible = false; T.moss.mesh.count = Math.ceil(mossN * (high ? 0.6 : 0.3));
-        for (const m of list) { creatureG.visible = m !== shared.mirT; near.mirror(m === shared.mirL ? 0 : m === shared.mirR ? 1 : 2, m.cam); bind(m.cam, m.w && m.lim ? m.w : m.rt.width, m.h && m.lim ? m.h : m.rt.height, 0); renderer.setRenderTarget(m.rt); renderer.setClearColor(clearC, 1); renderer.clear(); renderer.render(scene, m.cam); }
+        for (const m of list) { if (m !== shared.mirT && !m.aim(camera, size.x, size.y)) continue; creatureG.visible = m !== shared.mirT; near.mirror(m === shared.mirL ? 0 : m === shared.mirR ? 1 : 2, m.cam); bind(m.cam, m.w && m.lim ? m.w : m.rt.width, m.h && m.lim ? m.h : m.rt.height, 0); renderer.setRenderTarget(m.rt); renderer.setClearColor(clearC, 1); renderer.clear(); renderer.render(scene, m.cam); }
         renderer.setRenderTarget(null); T.top.grp.visible = creatureG.visible = blur.back.visible = true; T.moss.mesh.count = mossN; T.anubias.mesh.count = anN;
       }
     }
     if (view !== 'bucket' && view !== 'stir' && view !== 'tray' && (shadeKey !== shKey || (frame % 8 === 0 && W.lamp > 0.05))) { shKey = shadeKey; castShade(); }
-    const zb = smooth(1.4, 6, zm.z) * 0.30 * (1 - macro), lensOn = (macro > 0.02 || zb > 0.02 || soft > 0.02) && lensMode >= 0; bind(camera, size.x, size.y, lensOn ? 2 : 1); T.water.surface.renderOrder = camera.position.y < W.level ? 2 : 10; T.water.surface.visible = W.level > 0.3; T.water.shafts.visible = T.water.particles.visible = W.level > 1;
-    vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (!lensOn) { renderer.render(scene, camera); drawVial(); return; }
-    if (!lens) lens = new MacroLens(dblur, lensMode); lens.size(size.x, size.y); if (probe) { probe.onBeforeRender(renderer, scene, camera); creatureG.updateMatrixWorld(); }   // creatures read the lens from this call
-    renderer.setRenderTarget(lens.hdr); renderer.render(scene, camera); if (soft > 0.02 && soft > macro) lens.finish(renderer, camera, 20, soft * 0.85, 0); else if (zb > 0.02 && macro < 0.5) lens.finish(renderer, camera, zm.focus, zb, lerp(9, 3, zb * 3.3)); else lens.finish(renderer, camera, dist, macro * (foc.ok ? 1 : 0.4), foc.ok ? foc.len * 0.42 : 5); aqSet(11, size.x, size.y, exposure, 1); renderer.render(lens.scene, dblur.cam); vial.u.tBg.value = lens.low.texture; drawVial();
+    const zb = smooth(1.4, 6, zm.z) * 0.30 * (1 - macro), lensOn = (macro > 0.02 || zb > 0.02 || soft > 0.02) && lensMode >= 0; bind(camera, size.x, size.y, lensOn ? 2 + (lens?.half || 0) : 1); T.water.surface.renderOrder = camera.position.y < W.level ? 2 : 10; T.water.surface.visible = W.level > 0.3; T.water.shafts.visible = T.water.particles.visible = W.level > 1;
+    vial.u.tBg.value = lensOn && lens ? lens.low.texture : shared.tRoom.value; vial.tick(dt, W.vialShow || (view === 'test' && S.vial.on), freeRect(), viewW, viewH); if (!lensOn) { if (blur.back.visible) blur.grade(renderer); direct.draw(renderer, scene, camera, size.x, size.y); drawVial(); return; }
+    { const rich = globalThis.AQ_RICH ?? !!T.land; if (lens && lens.rich !== rich) { lens.dispose(); lens = null; } if (!lens) lens = new MacroLens(renderer, dblur, lensMode, rich); } lens.size(size.x, size.y); if (probe) { probe.onBeforeRender(renderer, scene, camera); creatureG.updateMatrixWorld(); }   // creatures read the lens from this call
+    const blurBy = soft > 0.02 && soft > macro ? [20, soft * 0.85, 0] : zb > 0.02 && macro < 0.5 ? [zm.focus, zb, lerp(9, 3, zb * 3.3)] : [dist, macro * (foc.ok ? 1 : 0.4), foc.ok ? foc.len * 0.42 : 5];
+    renderer.setRenderTarget(lens.hdr); renderer.render(scene, camera); lens.finish(renderer, camera, ...blurBy); aqSet(11, size.x, size.y, exposure, 1); renderer.render(lens.scene, dblur.cam); vial.u.tBg.value = lens.low.texture; drawVial();
     if (!lensOk) {   // some phones cannot resolve this target and give a black frame: try without MSAA, then without the lens
       const gl = renderer.getContext(), px = new Uint8Array(4); let sum = 0; for (const [a, b] of [[0.5, 0.5], [0.3, 0.6], [0.7, 0.6], [0.4, 0.3], [0.6, 0.35]]) { gl.readPixels(Math.floor(size.x * a), Math.floor(size.y * b), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); sum += px[0] + px[1] + px[2]; }
       if (sum > 0) lensOk = true; else { lens.dispose(); lens = null; lensMode = lensMode > 0 ? 0 : -1; }
@@ -2709,13 +3127,13 @@ export function createScene(canvas, opts = {}) {
     if (!same) { const k = Math.min(1, 700 / Math.max(w, h)) * (high ? 1 : 0.7); blur.size(Math.max(2, Math.round(w * k)), Math.max(2, Math.round(h * k))); roomDirty = true; if (view) setCam1(viewSpec(view)); }
     if (view && ctx && frame > 0) draw(0);
   }
-  function dispose() { near.dispose(); life?.dispose(); tray.dispose(); bench.dispose(); fx.clear(); if (creatures) creatures.dispose(); for (const s of [scene, roomScene]) { disposeTree(s); s.clear(); } bucket.dispose(); blur.dispose(); if (lens) lens.dispose(); dblur.dispose(); vial.dispose(); CLEAN.tex.dispose(); env.dispose(); envC.dispose(); for (const k of ['mirL', 'mirR', 'mirT', 'dot', 'scrTex']) shared[k].dispose(); for (const k of ['kit', 'rubber', 'kitRoom', 'clear', 'hose', 'drop']) shared[k].dispose(); LG.tex.dispose(); texNoise.dispose(); texSlope.dispose(); texCaustic.dispose(); renderer.dispose(); }
+  function dispose() { near.dispose(); life?.dispose(); tray.dispose(); bench.dispose(); fx.clear(); if (creatures) creatures.dispose(); for (const s of [scene, roomScene]) { disposeTree(s); s.clear(); } bucket.dispose(); blur.dispose(); if (lens) lens.dispose(); direct.dispose(); dblur.dispose(); vial.dispose(); CLEAN.tex.dispose(); env.dispose(); envC.dispose(); for (const k of ['mirL', 'mirR', 'mirT', 'dot', 'scrTex']) shared[k].dispose(); for (const k of ['kit', 'rubber', 'kitRoom', 'clear', 'hose', 'drop']) shared[k].dispose(); LG.tex.dispose(); texNoise.dispose(); texSlope.dispose(); texCaustic.dispose(); renderer.dispose(); }
 
   return {
     tray, cine, sights, gaze, lens: () => ({ view, ok: foc.ok, id: foc.id, type: foc.type, hidden: foc.cutK > 0.6, len: foc.len }), get land() { return T?.land || null; }, landHit: (cx, cy) => { aimRay(cx, cy); return T?.land?.hit(ray) || null; },
     mindOf: (id, type) => (type === 'crab' ? life?.mindOf(id) : creatures.mindOf?.(id, type)), get life() { return life; },
     startle: (p, r) => creatures?.startle?.(p, r),
-    three: { scene, camera, renderer }, debug: { near, SHADE, look(p, w, pitch = 0.2, yaw = -0.4) { foc.id = 'look' + w + p.x; foc.type = 'spot'; foc.spot = { p, w, pitch, yaw }; foc.staged = null; foc.ok = false; goView('close', true); }, shared, AQ, W, step, soft: softF, PUSH, creatures: () => creatures, frame: () => ({ view, ...frameNow, fov: camera.fov, pitch: camN.pitch, foc, zm }), march, S: () => S }, update, setView(name, instant) { if (!ctx) update({}); if (name !== 'close') release(); goView(name, instant); }, focus, arrange, bench: benchApi, zoomBy, panBy, zoom: () => (view === 'close' ? foc.z : zm.to.z), stir: (a) => { W.stir = clamp(W.stir + a, 0, 3); }, zoomReset: () => zoomReset(false), setFrame, effect: (n, p) => { if (!ctx) update({}); return fx.run(n, p); },
+    three: { scene, camera, renderer }, debug: { near, SHADE, NODES, look(p, w, pitch = 0.2, yaw = -0.4) { foc.id = 'look' + w + p.x; foc.type = 'spot'; foc.spot = { p, w, pitch, yaw }; foc.staged = null; foc.ok = false; goView('close', true); }, shared, AQ, W, step, soft: softF, PUSH, creatures: () => creatures, frame: () => ({ view, ...frameNow, fov: camera.fov, pitch: camN.pitch, foc, zm }), march, S: () => S }, update, setView(name, instant) { if (!ctx) update({}); if (name !== 'close') release(); goView(name, instant); }, focus, arrange, bench: benchApi, zoomBy, panBy, zoom: () => (view === 'close' ? foc.z : zm.to.z), stir: (a) => { W.stir = clamp(W.stir + a, 0, 3); }, zoomReset: () => zoomReset(false), setFrame, effect: (n, p) => { if (!ctx) update({}); return fx.run(n, p); },
     groundAt: (x, z) => (ctx ? ctx.groundAt(x, z) : 0), perches, sdf: solids.fn, soft: softF.fn, pushers: PUSH.in, pick, siphonAt, orbit(dx, dy) { orb.tx = clamp(orb.tx - dx * 0.0045, -0.436, 0.436); orb.ty = clamp(orb.ty + dy * 0.003, -0.12, 0.35); }, handOrbit, handZoom, handy, tick, resize, dispose,
   };
 }

@@ -181,6 +181,33 @@ class Builder {
 // Lighting used by every creature: wrapped diffuse, light leaking through thin tissue, a soft wet film.
 // The film also reflects a simple procedural surrounding (lamp strip above, window on the left, dark plants),
 // scaled by the light that really reaches the point, so there is no env map to load.
+const SURROUND = /* glsl */`vec3 surroundings(vec3 r, float rough) {
+  vec2 p = r.xz / max(r.y, 0.08);
+  float s = 0.18 + rough * 0.9;
+  float lamp = r.y > 0.0 ? (1.0 - smoothstep(1.5 - s, 1.5 + s, abs(p.x))) * (1.0 - smoothstep(0.34 - s * 0.5, 0.34 + s, abs(p.y))) : 0.0;
+  float window = smoothstep(0.55, 0.95, -r.x) * smoothstep(-0.3, 0.3, r.y) * (1.0 - smoothstep(0.5, 0.9, r.y));
+  float up = smoothstep(-0.4, 0.9, r.y);
+  return vec3(1.0, 0.97, 0.9) * lamp * 1.5 / (1.0 + rough * 2.5) + vec3(0.85, 0.92, 1.0) * window * 0.12 + mix(vec3(0.02, 0.03, 0.02), vec3(0.10, 0.13, 0.11), up);
+}
+`;
+// The same light for bodies of a few dozen points, found at the corners: their triangles are no larger than a few points. What depends on the tissue is kept
+// apart: light that passes through (vBt), shine of the wet film (vBs), reflections in it (vBe)
+const BODY_VERT = SURROUND + /* glsl */`varying vec3 vBt, vBs, vBe;
+void aqBody(vec3 p, vec3 N, vec3 V, vec4 clip) {
+  vVd = vVe = vBt = vBs = vBe = vec3(0.0); if (uAq[11].w < -.5) return; if (!(dot(N, N) > 0.5)) N = V;
+  float in_ = vLa.x, sh = in_ > 0.5 ? vLb.w : 1.0, nv = clamp(dot(N, V), 0.0, 1.0), ro = 0.32, al = ro * ro, F0 = 0.04 * mix(1.0, uAq[1].w, in_ * (1.0 - smoothstep(uAq[0].z - 0.05, uAq[0].z + 0.1, p.y))), w = 0.35, w2 = 1.0 / (1.35 * 1.35);
+  vec3 Nw = (vec4(N, 0.0) * viewMatrix).xyz, l0 = directionalLights[0].direction, l1 = directionalLights[1].direction;
+  vec3 L0 = directionalLights[0].color * uAq[10].rgb * (uAq[1].x * mix(0.10 * exp(-0.045 * length(p.xz * vec2(0.7, 1.0))), vLa.w * mix(vLa.y, 1.0, uAq[26].z * 0.45), in_)), L1 = directionalLights[1].color * mix(1.0, 0.12 * vLa.z, in_) + aqSunBeam(p) * (in_ * 3.0);
+  if (in_ > 0.5) L0 *= vLb.rgb * (sh * 1.75); float n0 = dot(N, l0), n1 = dot(N, l1), s0 = clamp(n0, 0.0, 1.0), s1 = clamp(n1, 0.0, 1.0);
+  vec3 dif = L0 * clamp((n0 + w) * w2, 0.0, 1.0) + L1 * clamp((n1 + w) * w2, 0.0, 1.0); vBs = L0 * (s0 * aqGgx(l0, V, N, al, s0, nv, F0)) + L1 * (s1 * aqGgx(l1, V, N, al, s1, nv, F0));
+  vBt = (L0 * (pow(clamp(-dot(V, normalize(l0 + N * 0.35)), 0.0, 1.0), 2.5) + clamp(0.25 - 0.75 * n0, 0.0, 1.0) * 0.5) + L1 * (pow(clamp(-dot(V, normalize(l1 + N * 0.35)), 0.0, 1.0), 2.5) + clamp(0.25 - 0.75 * n1, 0.0, 1.0) * 0.5)) * 0.31830989;
+  vec3 irr = ambientLightColor * (1.0 - in_) + mix(hemisphereLights[0].groundColor, hemisphereLights[0].skyColor, dot(N, hemisphereLights[0].direction) * 0.5 + 0.5) + aqAmbient(Nw, p) * (in_ * 3.14159 * mix(0.26, mix(1.12, 0.66, min(uAq[26].z * 1.2, 1.0)), sh));
+  vec3 ibl = textureLod(tEnvI, envMapRotation * Nw, 0.0).rgb * (envMapIntensity * mix(1.0, 0.12 * vLa.z, in_)), R = (vec4(reflect(-V, N), 0.0) * viewMatrix).xyz, Re = envMapRotation * mix(R, Nw, al), ra = textureLod(tEnvC, Re, 4.0 - ((0.4 - ro) / 0.095 + 2.0)).rgb * (envMapIntensity * mix(1.0, mix(0.25, 1.0, vLa.z), in_));
+  vec4 q = ro * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04); float a4 = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * a4 + q.zw; float Em = 1.0 - ab.x - ab.y, ss = F0 * ab.x + ab.y, Fa = F0 + (1.0 - F0) * 0.047619, ms = ss * Fa / (1.0 - Em * Fa) * Em, fr = 1.0 - nv, f2 = fr * fr;
+  float x = 1.0; if (AQ_SCREEN) x = aqExpo((clip.xy / max(clip.w, 1e-3) * 0.5 + 0.5) * uAq[11].xy); vec3 T = vLt.rgb * x;
+  vVd = ((dif + irr) * 0.31830989 + ibl * (1.0 - ss - ms)) * T; vVe = (ra * ss + ibl * ms) * T + vLs * x; vBt *= T; vBs *= T; vBe = surroundings(R, 0.36) * (L0 + L1 + irr) * ((0.03 + 0.55 * f2 * f2 * fr) * 0.55) * T;
+}`;
+
 const LIGHT_PARS = /* glsl */`
 vec3 gLight = vec3(0.0);
 float gThin = 0.0;             // 0 solid .. 1 thin tissue
@@ -199,33 +226,45 @@ void RE_Direct_Creature(const in IncidentLight directLight, const in vec3 geomet
 }
 #undef RE_Direct
 #define RE_Direct RE_Direct_Creature
-vec3 surroundings(vec3 r, float rough) {
-  vec2 p = r.xz / max(r.y, 0.08);
-  float s = 0.18 + rough * 0.9;
-  float lamp = r.y > 0.0 ? (1.0 - smoothstep(1.5 - s, 1.5 + s, abs(p.x))) * (1.0 - smoothstep(0.34 - s * 0.5, 0.34 + s, abs(p.y))) : 0.0;
-  float window = smoothstep(0.55, 0.95, -r.x) * smoothstep(-0.3, 0.3, r.y) * (1.0 - smoothstep(0.5, 0.9, r.y));
-  float up = smoothstep(-0.4, 0.9, r.y);
-  return vec3(1.0, 0.97, 0.9) * lamp * 1.5 / (1.0 + rough * 2.5) + vec3(0.85, 0.92, 1.0) * window * 0.12 + mix(vec3(0.02, 0.03, 0.02), vec3(0.10, 0.13, 0.11), up);
+${SURROUND}#if defined(AQ_OWN) && defined(USE_FOG) && AQ_VL < 3
+// The whole light of a body at once: what RE_Direct_Creature, the light from all sides, the reflections of the room and the wet film add up to, by the
+// same formulas as in three.js, but without metal, coloured shine and everything else a shrimp has not. About half of the work of the long way.
+// ro: roughness, widened where the slope changes within a dot; film: roughness of the film itself; occ: how open the place is
+vec3 ownLight(vec3 p, vec3 N, vec3 V, vec3 col, float ro, float film, float occ) {
+  float in_ = aqInside(p), sh = in_ > 0.5 ? aqShade(p) : 1.0, nv = saturate(dot(N, V)), al = ro * ro, F0 = 0.04 * mix(1.0, uAq[1].w, in_ * aqWet(p)), w = 0.12 + 0.45 * gThin, w2 = 1.0 / ((1.0 + w) * (1.0 + w));
+  vec2 g = aqGrid(p); vec3 Nw = (vec4(N, 0.0) * viewMatrix).xyz, l0 = directionalLights[0].direction, l1 = directionalLights[1].direction;
+  vec3 L0 = directionalLights[0].color * uAq[10].rgb * (uAq[1].x * mix(0.10 * exp(-0.045 * length(p.xz * vec2(0.7, 1.0))), aqLampAt(p) * mix(g.x, 1.0, uAq[26].z * 0.45), in_)), L1 = directionalLights[1].color * mix(1.0, 0.12 * g.y, in_) + aqSunBeam(p) * (in_ * 3.0);
+  if (in_ > 0.5) L0 *= aqCaustic(p) * (sh * 1.75); gLight = L0 + L1; float n0 = dot(N, l0), n1 = dot(N, l1), s0 = saturate(n0), s1 = saturate(n1);
+  vec3 dif = L0 * saturate((n0 + w) * w2) + L1 * saturate((n1 + w) * w2), shine = L0 * (s0 * aqGgx(l0, V, N, al, s0, nv, F0)) + L1 * (s1 * aqGgx(l1, V, N, al, s1, nv, F0));
+  vec3 thru = L0 * (pow(saturate(-dot(V, normalize(l0 + N * 0.35))), 2.5) + saturate(0.25 - 0.75 * n0) * 0.5) + L1 * (pow(saturate(-dot(V, normalize(l1 + N * 0.35))), 2.5) + saturate(0.25 - 0.75 * n1) * 0.5);
+  vec3 irr = ambientLightColor * (1.0 - in_) + mix(hemisphereLights[0].groundColor, hemisphereLights[0].skyColor, dot(N, hemisphereLights[0].direction) * 0.5 + 0.5) + aqAmbient(Nw, p) * (in_ * 3.14159 * mix(0.26, mix(1.12, 0.66, min(uAq[26].z * 1.2, 1.0)), sh));
+  vec3 ibl = textureLod(tEnvI, envMapRotation * Nw, 0.0).rgb * (envMapIntensity * mix(1.0, 0.12 * g.y, in_)), R = (vec4(reflect(-V, N), 0.0) * viewMatrix).xyz;
+  float mp = ro >= 0.8 ? 3.0 - ro * 5.0 : ro >= 0.4 ? 5.0 - ro * 7.5 : ro >= 0.305 ? (0.4 - ro) / 0.095 + 2.0 : (0.305 - ro) / 0.095 + 3.0; vec3 Re = envMapRotation * mix(R, Nw, al);
+  vec3 ra = (ro >= 1.0 ? textureLod(tEnvI, Re, 0.0).rgb : textureLod(tEnvC, Re, 4.0 - mp).rgb) * (envMapIntensity * mix(1.0, mix(0.25, 1.0, g.y), in_));
+  vec4 q = ro * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04); float a4 = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * a4 + q.zw;
+  float Em = 1.0 - ab.x - ab.y, ss = F0 * ab.x + ab.y, Fa = F0 + (1.0 - F0) * 0.047619, ms = ss * Fa / (1.0 - Em * Fa) * Em, fr = 1.0 - nv, f2 = fr * fr;
+  return col * ((dif + irr) * 0.31830989 + ibl * (1.0 - ss - ms)) + gThinColor * thru * (gThin * 0.31830989) + shine * gFilm + ra * ss + ibl * ms + surroundings(R, film) * (gLight + irr) * ((0.03 + 0.55 * f2 * f2 * fr) * gFilm * occ * 0.55);
 }
+#endif
 `;
 
 // MeshStandardMaterial with injected vertex/fragment code.
 //   vertPars / vert   must define `vec3 cPos` and `vec3 cNor` in instance space
 //   fragPars / frag   edit diffuseColor, may set cRough, gThin, gThinColor, gFilm, cBump, cEmit
 function creatureMaterial({ name, uniforms, vertPars = '', vert, fragPars = '', frag, defines = {}, transparent = false, bump = true, side = THREE.FrontSide }) {
-  defines = { AQ_VL: defines.LOD > 1 ? 2 : 1, ...defines };      // light by vertices, see scene.js: bodies are made of small triangles
+  defines = { AQ_VL: defines.LOD > 1 ? 2 : 1, AQ_OWN: 1, ...defines };      // light by vertices, see scene.js: bodies are made of small triangles
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0, transparent, side });
   m.name = name;
   m.defines = { ...m.defines, ...defines };
   if (side === THREE.DoubleSide) m.forceSinglePass = true;
   m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, uniforms);
+    Object.assign(sh.uniforms, uniforms); if (defines.AQ_BODY) sh.vertexShader = sh.vertexShader.replace('#include <fog_pars_vertex>', '#include <fog_pars_vertex>\n' + BODY_VERT);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\n' + vertPars)
       .replace('#include <beginnormal_vertex>', vert + '\nvec3 objectNormal = cNor;')
       .replace('#include <begin_vertex>', 'vec3 transformed = cPos;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + fragPars)
+      .replace('#include <common>', '#include <common>\n#define AQ_GONE { if (uAq[0].x > 0.) discard; gl_FragColor = vec4(0.); return; }\n' + fragPars)
       .replace('#include <lights_physical_pars_fragment>', '#include <lights_physical_pars_fragment>\n' + LIGHT_PARS)
       .replace('#include <color_fragment>', 'float cRough = 0.4; float cBump = 0.0; vec3 cEmit = vec3(0.0); float cSpecOcc = 1.0; float cGrey = 0.0;\n' + frag)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = cRough;')
@@ -237,6 +276,17 @@ function creatureMaterial({ name, uniforms, vertPars = '', vert, fragPars = '', 
         vec3 g = sign(det) * (dFdx(cBump) * r1 + dFdy(cBump) * r2);
         normal = normalize(abs(det) * normal - g);
       }` : '')
+      .replace('#include <lights_physical_fragment>', /* glsl */`
+#if defined(AQ_OWN) && defined(USE_FOG)
+      { vec3 d = max(abs(dFdx(nonPerturbedNormal)), abs(dFdy(nonPerturbedNormal))); vec3 c = ownLight(vAqW, normal, normalize(vViewPosition), diffuseColor.rgb, min(max(roughnessFactor, 0.0525) + max(max(d.x, d.y), d.z), 1.0), cRough, cSpecOcc);
+        if (cGrey > 0.0) { const vec3 lw = vec3(0.3, 0.6, 0.1); c = mix(c, diffuseColor.rgb / max(dot(diffuseColor.rgb, lw), 1e-4) * dot(c, lw), cGrey); }   // no rainbow from the caustics
+        c = aqWater(c + cEmit, vAqW); if (!(c.r + c.g + c.b < 1e4)) c = diffuseColor.rgb * 0.3; c = min(max(c, 0.0), vec3(8.0)); float al = diffuseColor.a;
+#ifdef OPAQUE
+        al = 1.0;
+#endif
+        gl_FragColor = vec4(AQ_SCREEN ? aqGrade(c, gl_FragCoord.xy) : AQ_LENS ? c * AQ_FINE : c, clamp(al, 0.0, 1.0)); return; }
+#endif
+      #include <lights_physical_fragment>`)
       .replace('#include <opaque_fragment>', /* glsl */`{
         vec3 wn = inverseTransformDirection(normal, viewMatrix);
         vec3 wv = inverseTransformDirection(geometryViewDir, viewMatrix);
@@ -247,6 +297,8 @@ function creatureMaterial({ name, uniforms, vertPars = '', vert, fragPars = '', 
         outgoingLight += cEmit;
       }
       #include <opaque_fragment>`);
+    // the shader is finished half-way, see patch() in scene.js: what follows would only make the driver carry numbers that nobody reads
+    if (sh.fog) { const f = sh.fragmentShader, a = f.indexOf(defines.AQ_VL > 2 ? 'float roughnessFactor = cRough;' : '#include <lights_fragment_begin>'); if (a > 0) sh.fragmentShader = f.slice(0, a) + '}\n'; }
   };
   m.customProgramCacheKey = () => name + JSON.stringify(defines);
   return m;
@@ -299,14 +351,15 @@ function buildTinyShrimp() {
   return b.build();
 }
 
-function buildShrimpGeometry(lod) {
+// lite: the fine model with half of the triangles, for a shrimp of 170 to 380 points: there the full one has more triangles than points
+function buildShrimpGeometry(lod, lite = false) {
   if (lod === 3) return buildTinyShrimp();
   const b = new Builder();
-  const pick = (a, c, d) => (lod === 0 ? a : lod === 1 ? c : d);
+  const pick = (a, c, d, l = a) => (lod === 0 ? (lite ? l : a) : lod === 1 ? c : d);
 
   /* flesh: a smooth inner body, seen through the shell and in the gaps between plates */
   {
-    const rows = pick(26, 9, 0), cols = pick(16, 8, 0);
+    const rows = pick(26, 9, 0, 15), cols = pick(16, 8, 0, 10);
     const segOf = (x) => { // fractional segment so the core bends softly
       let s = 0;
       for (let j = 1; j <= 7; j++) s += smooth(JOINT_X[j] + 0.02, JOINT_X[j] - 0.02, x);
@@ -329,7 +382,7 @@ function buildShrimpGeometry(lod) {
     const hx = [0.066, 0.002, -0.082, -0.160, -0.226], hy = [0.118, 0.112, 0.112, 0.120, 0.132], len = [0.056, 0.066, 0.066, 0.058, 0.044];
     for (let s = 0; s < 5; s++) for (const side of [-1, 1]) for (let ramus = 0; ramus < pick(2, 1, 0); ramus++) {
       const L = len[s] * (ramus ? 0.86 : 1), W = pick(0.0125, 0.016, 0) * (ramus ? 0.85 : 1), tilt = ramus ? 0.25 : 0.75;
-      const rows = pick(6, 3, 0), cols = pick(3, 2, 0);
+      const rows = pick(6, 3, 0, 5), cols = pick(3, 2, 0);
       b.grid(rows, cols, (r, c) => {
         const t = r / (rows - 1), q = c / (cols - 1) * 2 - 1;
         const w = W * (t < 0.22 ? lerp(0.32, 0.42, t / 0.22) : Math.sqrt(Math.max(0.02, 1 - Math.pow((t - 0.58) / 0.45, 2))));
@@ -364,7 +417,7 @@ function buildShrimpGeometry(lod) {
   const CLAW = [[0, 0.0066], [0.10, 0.0074], [0.28, 0.0068], [0.42, 0.0052], [0.45, 0.0043], [0.52, 0.0052], [0.64, 0.0076], [0.70, 0.0074], [0.72, 0.0046], [0.77, 0.0068], [0.83, 0.0080], [0.875, 0.0074]];
   const FING = [[0.865, 0.0036], [0.90, 0.0040], [0.94, 0.0038], [0.975, 0.0032], [1.0, 0.0014]];
   const JAW = [[0, 0.0055], [0.15, 0.0064], [0.36, 0.0052], [0.42, 0.0046], [0.55, 0.0048], [0.70, 0.0040], [0.85, 0.0032], [1.0, 0.0008]];
-  const tube = pick(7, 0, 0);
+  const tube = pick(7, 0, 0, 5), tip = lite ? 4 : 6;
   for (const side of [-1, 1]) {
     for (let k = 3; k <= 5; k++) limb(k, side, lod === 0 ? WALK : lod === 1 ? few(WALK, 2) : [[0, 0.0085], [0.47, 0.0062], [0.92, 0.0036], [1, 0.001]], tube);
     if (lod < 2) {
@@ -373,8 +426,8 @@ function buildShrimpGeometry(lod) {
         const fat = k === 1 ? 1 : 0.82;
         if (lod === 0) {
           limb(k, side, thin(CLAW, fat), tube, 0, 0, 1.15);
-          limb(k, side, thin(FING, fat), 6, 0.0043 * fat, 0, 0.75);  // the two fingers of the scoop
-          limb(k, side, thin(FING, fat), 6, -0.0043 * fat, 0, 0.75);
+          limb(k, side, thin(FING, fat), tip, 0.0043 * fat, 0, 0.75);  // the two fingers of the scoop
+          limb(k, side, thin(FING, fat), tip, -0.0043 * fat, 0, 0.75);
           for (let h = 0; h < 14; h++) { // brush of hairs on the finger tips
             const f = h % 2 ? 1 : -1, sp = (h / 13 - 0.5), t0 = 0.955 + 0.03 * ((h * 7) % 5) / 5, a = b.count;
             const x0 = f * 0.0043 * fat + sp * 0.006, y0 = ((h * 5) % 7 / 7 - 0.5) * 0.006;
@@ -396,11 +449,11 @@ function buildShrimpGeometry(lod) {
         return [lerp(x0, x1, t), lerp(y0, y1, t) + rad * Math.cos(an), side * (lerp(z0, z1, t) + rad * Math.sin(an)), t, c / cols * 2 - 1, 8, 0, tint, 0.7];
       }, { flip: side > 0 });
     };
-    peg(0.335, 0.188, 0.014, 0.432, 0.190, 0.018, 0.0092, 0.0050, pick(17, 3, 0), pick(9, 4, 0), 0.0);   // antennule base
-    peg(0.335, 0.160, 0.027, 0.398, 0.158, 0.037, 0.0112, 0.0060, pick(13, 3, 0), pick(9, 4, 0), 0.0);    // antenna base
-    b.ellipsoid(0.312, 0.140, 0, 0.042, 0.028, 0.028, pick(10, 5, 0), pick(12, 6, 0), [8, 0, 0.3, 0.9]);   // mouth
+    peg(0.335, 0.188, 0.014, 0.432, 0.190, 0.018, 0.0092, 0.0050, pick(17, 3, 0, 11), pick(9, 4, 0, 6), 0.0);   // antennule base
+    peg(0.335, 0.160, 0.027, 0.398, 0.158, 0.037, 0.0112, 0.0060, pick(13, 3, 0, 9), pick(9, 4, 0, 6), 0.0);    // antenna base
+    b.ellipsoid(0.312, 0.140, 0, 0.042, 0.028, 0.028, pick(10, 5, 0, 7), pick(12, 6, 0, 9), [8, 0, 0.3, 0.9]);   // mouth
     for (const side of [-1, 1]) { // antennal scale: a thin rounded blade beside each antenna
-      const rows = pick(12, 4, 0), cols = pick(5, 2, 0);
+      const rows = pick(12, 4, 0, 8), cols = pick(5, 2, 0, 3);
       b.grid(rows, cols, (r, c) => {
         const t = r / (rows - 1), q = c / (cols - 1) * 2 - 1;
         const w = 0.0195 * Math.pow(Math.sin(Math.PI * clamp(0.13 + 0.80 * t, 0, 1)), 0.60);
@@ -411,7 +464,7 @@ function buildShrimpGeometry(lod) {
 
   /* carapace */
   {
-    const rows = pick(24, 8, 6), cols = pick(27, 11, 9);
+    const rows = pick(24, 8, 6, 17), cols = pick(27, 11, 9, 21);
     b.grid(rows, cols, (r, c) => {
       const last = r === 0; // row 0 is the turned-in back rim
       const f = Math.max(0, r - 1) / (rows - 2);
@@ -450,7 +503,7 @@ function buildShrimpGeometry(lod) {
 
   /* abdominal plates */
   for (const [seg, x0, x1, yb, lf, lb, layer, round] of PLATES) {
-    const rows = pick(seg === 6 ? 10 : 8, 4, 3), cols = pick(21, 9, 7), v90 = 0.58;
+    const rows = pick(seg === 6 ? 10 : 8, 4, 3, seg === 6 ? 8 : 6), cols = pick(21, 9, 7, 17), v90 = 0.58;
     b.grid(rows + 1, cols, (r, c) => {
       const lip = r === rows, u = Math.min(1, r / (rows - 1));
       const v = c / (cols - 1) * 2 - 1, av = Math.abs(v), sg = v < 0 ? -1 : 1;
@@ -477,7 +530,7 @@ function buildShrimpGeometry(lod) {
 
   /* tail fan: telson in the middle, two blades on each side */
   {
-    const rows = pick(10, 4, 3), cols = pick(5, 3, 2);
+    const rows = pick(10, 4, 3, 7), cols = pick(5, 3, 2);
     const blade = (len, wid, x0, y0, z0, yaw, order) => b.grid(rows, cols, (r, c) => {
       const t = r / (rows - 1), q = c / (cols - 1) * 2 - 1;
       const w = yaw === 0 ? wid * (1 - 0.62 * Math.pow(t, 1.1)) * (t > 0.95 ? 0.6 : 1) : wid * Math.pow(Math.sin(Math.PI * clamp(0.10 + 0.835 * t, 0, 1)), 0.6);
@@ -493,8 +546,8 @@ function buildShrimpGeometry(lod) {
 
   /* eyes on short stalks */
   for (const side of [-1, 1]) {
-    if (lod < 2) b.ellipsoid(EYE[0] - 0.012, EYE[1] - 0.004, side * (EYE[2] - 0.014), 0.012, 0.0115, 0.016, pick(8, 4, 0), pick(10, 5, 0), [8, 0, 0.0, 0.7]);
-    b.ellipsoid(EYE[0], EYE[1], side * EYE[2], 0.0178, 0.0182, 0.0178, pick(10, 5, 4), pick(14, 7, 6), [6, side, 0, 0]);
+    if (lod < 2) b.ellipsoid(EYE[0] - 0.012, EYE[1] - 0.004, side * (EYE[2] - 0.014), 0.012, 0.0115, 0.016, pick(8, 4, 0, 5), pick(10, 5, 0, 7), [8, 0, 0.0, 0.7]);
+    b.ellipsoid(EYE[0], EYE[1], side * EYE[2], 0.0178, 0.0182, 0.0178, pick(10, 5, 4, 8), pick(14, 7, 6, 11), [6, side, 0, 0]);
   }
 
   /* antennae: camera-facing ribbons along a curve in the shader */
@@ -897,7 +950,7 @@ const SHRIMP_FRAG = /* glsl */`
   }
   // an empty shell: colourless film, visible by its rims and highlights
   if (ghost > 0.5) {
-    if (part == 1 || part == 7) discard;
+    if (part == 1 || part == 7) AQ_GONE
     float rim = pow(1.0 - nv0, 1.6), e = part == 0 ? smoothstep(0.4, 1.0, vPart.z) : 0.25;
     diffuseColor.rgb = vec3(0.84, 0.76, 0.66) * (part == 6 ? 0.7 : 1.0);
     A = clamp(0.10 + 0.50 * rim + 0.30 * e, 0.0, 0.8) * (part == 2 || part == 3 ? vFine * 0.7 : 1.0);
@@ -905,13 +958,13 @@ const SHRIMP_FRAG = /* glsl */`
   }
   gThinColor = diffuseColor.rgb * exp(-absorb * D * 0.25) * 1.1;
   diffuseColor.a = A;
-  if (diffuseColor.a < 0.02) discard;
+  if (diffuseColor.a < 0.02) AQ_GONE
 }
 `;
 
 function shrimpMaterial(lod, shared) {
   return creatureMaterial({
-    name: 'shrimp' + lod, uniforms: shared, defines: { LOD: lod }, transparent: true, bump: lod === 0,
+    name: 'shrimp' + lod, uniforms: shared, defines: lod > 1 ? { LOD: lod, AQ_VL: 3, AQ_BODY: 1, AQ_CORNER: 'aqBody(vAqW, normalize(vNormal), normalize(vViewPosition), gl_Position);' } : { LOD: lod }, transparent: true, bump: lod === 0,
     vertPars: SHRIMP_VERT_PARS, vert: SHRIMP_VERT, fragPars: SHRIMP_FRAG_PARS, frag: SHRIMP_FRAG,
   });
 }
@@ -994,9 +1047,9 @@ class ShrimpDrawer {
     this.shared = shared;
     this.names = ['iA', 'iB', 'iC', 'iD'];
     this.materials = [0, 1, 2, 3].map((l) => shrimpMaterial(l, shared));
-    this.lods = [0, 1, 2, 3].map((l) => new InstanceBatch(parent, buildShrimpGeometry(l), this.materials[l], this.names, [8, 32, 64, 64][l], 2));
+    this.lods = [0, 1, 2, 3, 0].map((l, i) => new InstanceBatch(parent, buildShrimpGeometry(l, i === 4), this.materials[l], this.names, [8, 32, 64, 64, 8][i], 2));
     this.eggs = [0, 1].map((l) => new InstanceBatch(parent, buildEggGeometry(l === 0), this.materials[l], this.names, [4, 16][l], 1));
-    for (const b of [this.lods[0], this.lods[3], this.eggs[0]]) b.mesh.userData.noMirror = true; // macro and tiny models are not worth a reflection
+    for (const b of [this.lods[0], this.lods[3], this.lods[4], this.eggs[0]]) b.mesh.userData.noMirror = true; // macro and tiny models are not worth a reflection
     this.maxNear = quality === 'low' ? 2 : 5; this.maxMid = quality === 'low' ? 8 : 16; this.maxLow = quality === 'low' ? 30 : 46;
     this.nearPx = quality === 'low' ? 260 : 170; this.farPx = quality === 'low' ? 70 : 54;
     this.list = []; this.v = new THREE.Vector3(); this.frustum = new THREE.Frustum(); this.pm = new THREE.Matrix4(); this.sphere = new THREE.Sphere();
@@ -1021,13 +1074,13 @@ class ShrimpDrawer {
     let near = 0, mid = 0, low = 0; for (const it of list) if (it.close) near++;
     for (let i = list.length - 1; i >= 0; i--) {
       const it = list[i];
-      it._lod = it.close ? 0 : it._size > this.nearPx && near < this.maxNear ? (near++, 0) : it._size > this.farPx && mid < this.maxMid ? (mid++, 1) : it._size > 24 && it.len > 0.85 && (low < this.maxLow || it._size > 90) ? (low++, 2) : 3;
+      it._lod = it.close ? 0 : it._size > this.nearPx && near < this.maxNear ? (near++, it._size > 380 ? 0 : 4) : it._size > this.farPx && mid < this.maxMid ? (mid++, 1) : it._size > 24 && it.len > 0.85 && (low < this.maxLow || it._size > 90) ? (low++, 2) : 3;
     }
     for (const b of this.lods) b.begin(list.length);
     for (const b of this.eggs) b.begin(list.length);
     for (const it of list) {
       this.write(this.lods[it._lod], it);
-      if (it.berried > 0 && !it.ghost && it._lod < 2) this.write(this.eggs[it._lod], it);
+      if (it.berried > 0 && !it.ghost && it._lod !== 2 && it._lod !== 3) this.write(this.eggs[it._lod % 4], it);
     }
     for (const b of this.lods) b.end();
     for (const b of this.eggs) b.end();
@@ -3146,9 +3199,10 @@ const FUR_FRAG = /* glsl */`
   #ifdef LOCKS // a lock: a few hairs side by side, closed at the root, each tapering to its own point
     float v = vRest.y, u = vRest.x * 0.5 + 0.5 + 0.22 * sin(vRest.z * 40.0) * v * v, cell = floor(u * 7.0), f = abs(fract(u * 7.0) - 0.5), rnd = fract(sin(cell * 12.99 + vRest.z * 78.2) * 4375.5);
     float reach = (0.62 + 0.38 * rnd) * (1.0 - 0.25 * abs(vRest.x)), thick = 0.66 * (1.0 - smoothstep(0.28, 1.0, v / reach)), soft = clamp(fwidth(u) * 7.0, 0.06, 0.5);
-    A = smoothstep(thick + soft * 0.5, thick - soft, f) * smoothstep(0.0, 0.22, v) * smoothstep(1.0, 0.8, abs(vRest.x)); if (A < 0.25) discard;
+    A = smoothstep(thick + soft * 0.5, thick - soft, f) * smoothstep(0.0, 0.22, v) * smoothstep(1.0, 0.8, abs(vRest.x)); if (A < 0.25) AQ_GONE
     strand = 0.35 + 0.5 * rnd; clump = 0.35 + 0.3 * vRest.z; h = 0.78 + 0.22 * v;
   #endif
+  if (A < 0.05) AQ_GONE      // more than half of the points of the outer layers are gaps between the hairs: no colour for them
   int part = int(vFur.w + 0.5);
   #ifndef LOCKS
   if (part == 1) tint = mask(vRest - vComb0 * vFur.y * h * h * 0.6, strand * 0.6 + clump * 0.4);
@@ -3169,7 +3223,6 @@ const FUR_FRAG = /* glsl */`
   c *= mix(0.30, 1.0, vFur.z);
   float dark = smoothstep(0.10, 0.03, c.g); c += vec3(0.030, 0.023, 0.020) * dark * h * smoothstep(0.45, 0.9, strand) * vFur.z;   // brown tips keep black fur from looking like leather
   diffuseColor.rgb = c * uDim; diffuseColor.a = A; cRough = 0.62; gFilm = mix(0.16, 0.02, dark); gThin = 0.22 + 0.45 * h; gThinColor = c * 1.6 * uDim; cSpecOcc = 0.0;
-  if (A < 0.05) discard;
 }
 `;
 const FUR_LATE = /* glsl */`{
@@ -3221,7 +3274,7 @@ const FACE_FRAG = /* glsl */`
   } else if (part == 1) {
     vec3 q = vNormal; c = vec3(0.012, 0.0095, 0.010); cRough = 0.34; gFilm = 0.8; cBump = 0.02 * texture2D(uNoise, vTex * 3.0).g;
   } else { c = vec3(0.95, 0.93, 0.90); A = 0.80 * (1.0 - 0.75 * vPart.w) * vThin; gThin = 0.9; gFilm = 0.4; }
-  diffuseColor.rgb = c * uDim; diffuseColor.a = A; gThinColor = c; if (A < 0.01) discard;
+  diffuseColor.rgb = c * uDim; diffuseColor.a = A; gThinColor = c; if (A < 0.01) AQ_GONE
 }
 `;
 
@@ -3239,7 +3292,8 @@ class Cat {
         sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvWorldP = (modelMatrix * vec4(transformed, 1.0)).xyz;').replace('varying vec3 vWorld;\n', '');
         sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', FUR_LATE + '\n#include <opaque_fragment>'); }; return m;
     };
-    this.fur = furry('fur', { BREATH: 1 }); this.lockMat = furry('furlocks', { BREATH: 1, LOCKS: 1 }); // they write depth, or the focus blur of scene.js would smear them into the background
+    const COAT = { AQ_VL: 3, AQ_COAT: 1, AQ_CORNER: 'aqCoat(vAqW, normalize(vNormal), normalize(vViewPosition), vLayer, vLayer, vFur.z, uGlow, uGlowFrom, gl_Position);' };
+    this.fur = furry('fur', { BREATH: 1, ...COAT }); this.lockMat = furry('furlocks', { BREATH: 1, LOCKS: 1, ...COAT, AQ_CORNER: COAT.AQ_CORNER.replace('vLayer', '.78 + .22 * v') }); // they write depth, or the focus blur of scene.js would smear them into the background
     this.faceMat = creatureMaterial({ name: 'catface', uniforms: u, transparent: true, bump: false, vertPars: FACE_VERT_PARS, vert: FACE_VERT, fragPars: FACE_FRAG_PARS, frag: FACE_FRAG });
     this.v = new THREE.Vector3(); this.e = new THREE.Euler(); this.q = new THREE.Quaternion(); this.s = new THREE.Vector3(1, 1, 1);
   }
