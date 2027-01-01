@@ -2177,14 +2177,14 @@ class DepthBlur {
 }
 const halfTarget = (depth, samples = 0) => new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, generateMipmaps: false, samples, depthBuffer: depth, depthTexture: depth ? new THREE.DepthTexture(4, 4, THREE.UnsignedIntType) : null });
 
-// the sharp picture of the lens: 4 + 2 bytes a sample where the device can do it (11-bit floats and a short depth), half of the usual. rich: the bank has a dozen sheets of haze one over another, and on a chip that cuts each would take its half a step, so there full floats stay
+// the sharp picture of the lens: 4 + 2 bytes a sample where the device can do it (11-bit floats and a short depth), half of the usual. rich: the bank has a dozen clear sheets one over another (glass, haze, water), and each takes its bit, so the lift is larger there
 function lensTarget(renderer, samples, rich) {
   const gl = renderer.getContext(), can = gl.getExtension('EXT_color_buffer_float') && (!samples || [...(gl.getInternalformatParameter(gl.RENDERBUFFER, gl.R11F_G11F_B10F, gl.SAMPLES) || [])].some((n) => n >= samples)), t = halfTarget(true, samples);
   let cuts = false; if (can) {
     // does the chip cut the rest off or round it? Cutting takes half a step from every point, and again with each clear layer (glass, haze) laid over it. The grain that hides the steps (AQ_FINE) is lifted by as much
     try { const q = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, format: THREE.RGBFormat, internalFormat: 'R11F_G11F_B10F', depthBuffer: false, generateMipmaps: false }), sc = new THREE.Scene(), m = new THREE.Mesh(fullTri(), new THREE.ShaderMaterial({ depthTest: false, uniforms: { v: { value: 1 + 0.75 / 64 } }, vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: 'uniform float v; void main(){ gl_FragColor = vec4(v); }' })), px = new Float32Array(4); m.frustumCulled = false; sc.add(m);
       renderer.setRenderTarget(q); renderer.render(sc, new THREE.Camera()); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, px); renderer.setRenderTarget(null); cuts = !(px[0] > 1.01); q.dispose(); m.geometry.dispose(); m.material.dispose(); } catch { cuts = true; }
-  } if (can && !(rich && cuts)) { t.texture.format = THREE.RGBFormat; t.texture.internalFormat = 'R11F_G11F_B10F'; t.half = cuts ? 0.4 : 0.625; } else t.half = 0.625; t.depthTexture.type = THREE.UnsignedShortType; return t;
+  } if (can) { t.texture.format = THREE.RGBFormat; t.texture.internalFormat = 'R11F_G11F_B10F'; t.half = !cuts ? 0.625 : rich ? 0.3 : 0.4; } else t.half = 0.625; t.depthTexture.type = THREE.UnsignedShortType; return t;
 }
 
 // the room is drawn small, blurred and used as a backdrop
