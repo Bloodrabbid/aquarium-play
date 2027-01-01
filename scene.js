@@ -1858,7 +1858,7 @@ class Solids {
 }
 function capsule(a, b, ra, rb = ra) {                       // tapering rod
   const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, l2 = dx * dx + dy * dy + dz * dz || 1e-6;
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2, r: Math.sqrt(l2) / 2 + Math.max(ra, rb), f(x, y, z, g) { const t = clamp(((x - a.x) * dx + (y - a.y) * dy + (z - a.z) * dz) / l2), px = x - a.x - dx * t, py = y - a.y - dy * t, pz = z - a.z - dz * t; if (g) { g[0] = px; g[1] = py; g[2] = pz; } return Math.sqrt(px * px + py * py + pz * pz) - ra - (rb - ra) * t; } };
+  return { rod: true, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2, r: Math.sqrt(l2) / 2 + Math.max(ra, rb), f(x, y, z, g) { const t = clamp(((x - a.x) * dx + (y - a.y) * dy + (z - a.z) * dz) / l2), px = x - a.x - dx * t, py = y - a.y - dy * t, pz = z - a.z - dz * t; if (g) { g[0] = px; g[1] = py; g[2] = pz; } return Math.sqrt(px * px + py * py + pz * pz) - ra - (rb - ra) * t; } };
 }
 function numericNormal(f, x, y, z, g) { const e = 0.04; g[0] = f(x + e, y, z) - f(x - e, y, z); g[1] = f(x, y + e, z) - f(x, y - e, z); g[2] = f(x, y, z + e) - f(x, y, z - e); }
 function roundBox(cx, cy, cz, hx, hy, hz, rad = 0.4) {
@@ -1926,7 +1926,7 @@ class SoftField {
   }
   dist(x, y, z, out) {
     const C = this.C, i = Math.floor(x / C), j = Math.floor(y / C), k = Math.floor(z / C), L = this.cells.get(((i + 64) << 16) | ((j + 64) << 8) | (k + 64)) || this.cell(i, j, k); let best = 5, hit = null;
-    for (let n = 0; n < L.length; n++) { const d = L[n].f(x, y, z, null); if (d < best) { best = d; hit = L[n]; } }
+    for (let n = 0; n < L.length; n++) { const s = L[n]; if (s.rod) { const bx = x - s.x, by = y - s.y, bz = z - s.z, q = best + s.r; if (q < 0 || bx * bx + by * by + bz * bz > q * q) continue; } const d = s.f(x, y, z, null); if (d < best) { best = d; hit = s; } }
     if (out) { if (hit) { hit.f(x, y, z, this.g); out.set(this.g[0], this.g[1], this.g[2]); const l = out.length(); l > 1e-6 ? out.multiplyScalar(1 / l) : out.set(1, 0, 0); } else out.set(0, 1, 0); }
     return best;
   }
@@ -2629,20 +2629,22 @@ function leanCommands(renderer) {
     return src.call(gl, sh, t);
   };
   // the numbers of a pass: camera and lamps behind those of the water. mark changes when any of them did
-  const N = AQ.length, last = new Float32Array(N).fill(NaN), v = new THREE.Vector3(), w = new THREE.Vector3(), lights = new WeakMap(); let stale = true, mark = 0;
+  const N = AQ.length, last = new Float32Array(N).fill(NaN), v = new THREE.Vector3(), w = new THREE.Vector3(), lights = new WeakMap(), rowMark = new Int32Array(43); let stale = true, mark = 0;
   const put = (o, q, c, k) => { AQ[o] = q.x; AQ[o + 1] = q.y; AQ[o + 2] = q.z; if (c) { AQ[o + 4] = c.r * k; AQ[o + 5] = c.g * k; AQ[o + 6] = c.b * k; } };
   const fill = (scene, camera) => {
     stale = false; AQ.set(camera.matrixWorldInverse.elements, 108); AQ.set(camera.projectionMatrix.elements, 124); const e = camera.matrixWorld.elements; AQ[140] = e[12]; AQ[141] = e[13]; AQ[142] = e[14];
     let l = lights.get(scene); if (!l) { l = []; scene.traverse((o) => { if (o.isLight) l.push(o); }); lights.set(scene, l); }
     let n = 0; mask = 0; for (let j = 0; j < l.length; j++) { const o = l[j]; if (!o.visible || !o.layers.test(camera.layers)) continue; mask |= 1 << j; v.setFromMatrixPosition(o.matrixWorld); if (o.isDirectionalLight) { if (n < 2) put(144 + 8 * n++, v.sub(w.setFromMatrixPosition(o.target.matrixWorld)).transformDirection(camera.matrixWorldInverse), o.color, o.intensity); } else if (o.isHemisphereLight) { put(160, v.transformDirection(camera.matrixWorldInverse), o.color, o.intensity); const g = o.groundColor, k = o.intensity; AQ[168] = g.r * k; AQ[169] = g.g * k; AQ[170] = g.b * k; } }
-    let i = 0; while (i < N && AQ[i] === last[i]) i++; if (i < N) { last.set(AQ); mark++; }
+    let any = false; for (let i = 0; i < N; i++) if (AQ[i] !== last[i]) { last[i] = AQ[i]; rowMark[i >> 2] = mark + 1; any = true; } if (any) mark++;
   };
 
   // a texture keeps its hook: the one that waited longest is given away when a new texture comes. Hook 15 is where three.js itself works on textures
   const top = Math.min(32, gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS)), hooks = []; for (let i = 0; i < top; i++) if (i !== 15) hooks.push({ i, t: null, u: 0 }); const hookOf = new WeakMap(), none = {}, done = new WeakSet(); let clock = 0, slot = 0, relay = null, seen = 0, newest = null;
   const hook = (t) => { let h = hookOf.get(t); if (!h || h.t !== t) { h = hooks[0]; for (const q of hooks) if (q.u < h.u) h = q; h.t = t; hookOf.set(t, h); } h.u = ++clock; return h.i; };
   const SAMPLERS = new Set([0x8b5e, 0x8b5f, 0x8b60, 0x8b62, 0x8dc1, 0x8dc4, 0x8dc5, 0x8dca, 0x8dcb, 0x8dcc, 0x8dcf, 0x8dd2, 0x8dd3, 0x8dd4, 0x8dd7]);
-  const settle = () => { const P = renderer.info.programs; if (P.length === seen && P[P.length - 1] === newest) return; seen = P.length; newest = P[seen - 1]; for (const p of P) { if (done.has(p)) continue; done.add(p); for (const u of p.getUniforms().seq) { if (u.id === 'uAq') { let seen = -1; u.setValue = (g) => { if (seen !== mark) { seen = mark; g.uniform4fv(u.addr, AQ); } }; continue; } if (!SAMPLERS.has(u.type)) continue; const set = u.setValue, empty = (none[u.type] ||= {}); u.setValue = (g, t, textures) => { relay ||= { ...textures, allocateTextureUnit: () => slot }; slot = hook(t || empty); set.call(u, g, t, relay); }; } } };
+  const settle = () => { const P = renderer.info.programs; if (P.length === seen && P[P.length - 1] === newest) return; seen = P.length; newest = P[seen - 1]; for (const p of P) { if (done.has(p)) continue; done.add(p); for (const u of p.getUniforms().seq) { if (u.id === 'uAq') {      // only the rows that changed since this program saw them: those of the water, then those of camera and lamps
+      let seen = -1; const at = [u.addr], send = (g, lo, hi) => { while (lo <= hi && rowMark[lo] <= seen) lo++; while (hi >= lo && rowMark[hi] <= seen) hi--; if (lo <= hi) g.uniform4fv(at[lo] ||= g.getUniformLocation(p.program, 'uAq[' + lo + ']'), AQ, lo * 4, (hi - lo + 1) * 4); };
+      u.setValue = (g) => { if (seen === mark) return; if (seen < 0) g.uniform4fv(u.addr, AQ); else { send(g, 0, 26); send(g, 27, 42); } seen = mark; }; continue; } if (!SAMPLERS.has(u.type)) continue; const set = u.setValue, empty = (none[u.type] ||= {}); u.setValue = (g, t, textures) => { relay ||= { ...textures, allocateTextureUnit: () => slot }; slot = hook(t || empty); set.call(u, g, t, relay); }; } } };
 
   // ---- a short way to draw
   // For each object three.js looks up its program, goes through forty questions whether anything about it changed, and then gives the commands. Almost
