@@ -2597,10 +2597,54 @@ const DEFAULT_STATE = { land: null,
   shrimp: [], snails: [], fish: [], exuvia: 0, food: 0, stress: 0, cat: 'none', mating: { on: false, female: null }, hunted: [], siphon: { on: false }, vial: { on: false, fill: 0, colour: '#dfe8e6', drops: 0, shake: false }, bucket: { visible: false, litres: 0, cloudy: 0, steam: false }, bag: { visible: false, stage: null, level: 0.7, shrimp: 9, rate: 3, floating: true, dripping: false },
 };
 
+// ---- fewer commands for the chip
+// three.js tells every program the camera, the lamp and the 27 numbers of the water again each time it takes that program up, and hangs the same few
+// textures on other hooks for each of them: some 450 commands a frame that say nothing new. Here the numbers of a pass lie in one block that all programs
+// read, written once per pass, and a texture keeps its hook. Every command costs a phone time twice, in the page and in the browser's drawing process.
+const FRAME_U = 'layout(std140) uniform AqFrame { vec4 uAq[27]; mat4 viewMatrix; mat4 projectionMatrix; vec4 aqCam; vec4 aqLit[7]; };\n#define cameraPosition aqCam.xyz\n';
+function leanCommands(renderer) {
+  const gl = renderer.getContext(); if (globalThis.AQ_PLAIN || !gl.getActiveUniforms) return;
+  const src = gl.shaderSource, par = gl.getProgramParameter, act = gl.getActiveUniform, own = new WeakMap();
+  gl.shaderSource = function (sh, t) {
+    if (/^uniform mat4 viewMatrix;$/m.test(t)) {
+      let first = true; t = t.replace(/^uniform (?:mat4 viewMatrix|mat4 projectionMatrix|vec3 cameraPosition);$/gm, () => { const r = first ? FRAME_U : ''; first = false; return r; }).replace(/uniform vec4 uAq\[27\];/g, '');
+      const a = t; if (!/#define viewMatrix/.test(t)) t = t.replace(/uniform DirectionalLight directionalLights\[\s*\d+\s*\];/g, 'DirectionalLight aqDir(int i){ return DirectionalLight(aqLit[i * 2].xyz, aqLit[i * 2 + 1].xyz); }'); if (t !== a) t = t.replace(/\bdirectionalLights\s*\[\s*(\w+)\s*\]/g, 'aqDir($1)');
+      const b = t; if (!/#define viewMatrix/.test(t)) t = t.replace(/uniform HemisphereLight hemisphereLights\[\s*\d+\s*\];/g, 'HemisphereLight aqHemi(int i){ return HemisphereLight(aqLit[4].xyz, aqLit[5].xyz, aqLit[6].xyz); }'); if (t !== b) t = t.replace(/\bhemisphereLights\s*\[\s*(\w+)\s*\]/g, 'aqHemi($1)');
+    }
+    return src.call(gl, sh, t);
+  };
+  // three.js asks for the list of numbers a program wants: those of the block are not its business any more
+  const list = (p) => { let l = own.get(p); if (!l) { l = Array.from({ length: par.call(gl, p, gl.ACTIVE_UNIFORMS) }, (_, k) => k); if (l.length) { const q = gl.getActiveUniforms(p, l, gl.UNIFORM_BLOCK_INDEX); if (q) l = l.filter((k) => q[k] < 0); } own.set(p, l); } return l; };
+  gl.getProgramParameter = (p, k) => (k === gl.ACTIVE_UNIFORMS ? list(p).length : par.call(gl, p, k)); gl.getActiveUniform = (p, i) => act.call(gl, p, list(p)[i]);
+
+  // the block of a pass. Written into the next of 24 small buffers, so that the chip never has to wait for one it still reads
+  const N = 108 + 16 + 16 + 4 + 28, D = new Float32Array(N), last = new Float32Array(N), v = new THREE.Vector3(), w = new THREE.Vector3(), lights = new WeakMap(); let ring = null, at = 0, stale = true;
+  const setup = () => { ring = Array.from({ length: 24 }, () => { const b = gl.createBuffer(); gl.bindBuffer(gl.UNIFORM_BUFFER, b); gl.bufferData(gl.UNIFORM_BUFFER, N * 4, gl.DYNAMIC_DRAW); return b; }); last.fill(NaN); }; setup(); renderer.domElement.addEventListener('webglcontextrestored', () => { ring = null; });
+  const put = (o, q, c, k) => { D[o] = q.x; D[o + 1] = q.y; D[o + 2] = q.z; if (c) { D[o + 4] = c.r * k; D[o + 5] = c.g * k; D[o + 6] = c.b * k; } };
+  const fill = (scene, camera) => {
+    stale = false; if (!ring) setup(); D.set(AQ, 0); D.set(camera.matrixWorldInverse.elements, 108); D.set(camera.projectionMatrix.elements, 124); const e = camera.matrixWorld.elements; D[140] = e[12]; D[141] = e[13]; D[142] = e[14];
+    let l = lights.get(scene); if (!l) { l = []; scene.traverse((o) => { if (o.isLight) l.push(o); }); lights.set(scene, l); }
+    let n = 0; for (const o of l) { if (!o.visible || !o.layers.test(camera.layers)) continue; v.setFromMatrixPosition(o.matrixWorld); if (o.isDirectionalLight) { if (n < 2) put(144 + 8 * n++, v.sub(w.setFromMatrixPosition(o.target.matrixWorld)).transformDirection(camera.matrixWorldInverse), o.color, o.intensity); } else if (o.isHemisphereLight) { put(160, v.transformDirection(camera.matrixWorldInverse), o.color, o.intensity); const g = o.groundColor, k = o.intensity; D[168] = g.r * k; D[169] = g.g * k; D[170] = g.b * k; } }
+    let i = 0; while (i < N && D[i] === last[i]) i++; if (i === N) return;
+    last.set(D); at = (at + 1) % ring.length; gl.bindBuffer(gl.UNIFORM_BUFFER, ring[at]); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, D); gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, ring[at]);
+  };
+
+  // a texture keeps its hook: the one that waited longest is given away when a new texture comes. Hook 15 is where three.js itself works on textures
+  const top = Math.min(32, gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS)), hooks = []; for (let i = 0; i < top; i++) if (i !== 15) hooks.push({ i, t: null, u: 0 }); const hookOf = new WeakMap(), none = {}, done = new WeakSet(); let clock = 0, slot = 0, relay = null, seen = 0, newest = null;
+  const hook = (t) => { let h = hookOf.get(t); if (!h || h.t !== t) { h = hooks[0]; for (const q of hooks) if (q.u < h.u) h = q; h.t = t; hookOf.set(t, h); } h.u = ++clock; return h.i; };
+  const SAMPLERS = new Set([0x8b5e, 0x8b5f, 0x8b60, 0x8b62, 0x8dc1, 0x8dc4, 0x8dc5, 0x8dca, 0x8dcb, 0x8dcc, 0x8dcf, 0x8dd2, 0x8dd3, 0x8dd4, 0x8dd7]);
+  const settle = () => { const P = renderer.info.programs; if (P.length === seen && P[P.length - 1] === newest) return; seen = P.length; newest = P[seen - 1]; for (const p of P) { if (done.has(p)) continue; done.add(p); for (const u of p.getUniforms().seq) { if (!SAMPLERS.has(u.type)) continue; const set = u.setValue, empty = (none[u.type] ||= {}); u.setValue = (g, t, textures) => { relay ||= { ...textures, allocateTextureUnit: () => slot }; slot = hook(t || empty); set.call(u, g, t, relay); }; } } };
+
+  const render = renderer.render, direct = renderer.renderBufferDirect;
+  renderer.render = function (scene, camera) { stale = true; if (hooks.length > 20) settle(); render.call(renderer, scene, camera); stale = true; };
+  renderer.renderBufferDirect = function (camera, scene, geometry, material, object, group) { if (stale) fill(scene, camera); direct.call(renderer, camera, scene, geometry, material, object, group); };
+}
+
 export function createScene(canvas, opts = {}) {
   const high = opts.quality !== 'low', calm = !!opts.reducedMotion, seed = opts.seed || 7;
   patchChunks();
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, depth: false, powerPreference: 'high-performance', alpha: false });
+  leanCommands(renderer);
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;  // aqGrade writes display values itself
   renderer.toneMapping = THREE.NoToneMapping; renderer.info.autoReset = false; renderer.sortObjects = true;
   // Plants and gravel have cut-out points, and such a thing makes the chip finish the colour of whatever lies under it. So they go first, and wood, stones and
