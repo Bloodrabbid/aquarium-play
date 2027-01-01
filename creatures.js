@@ -1004,8 +1004,8 @@ class InstanceBatch {
   end() {
     this.mesh.count = this.n; this.mesh.visible = this.n > 0;
     if (!this.n) return;
-    const part = globalThis.AQ_PART && this.n < this.capacity * 0.7, send = (at, w) => { at.clearUpdateRanges(); if (part) at.addUpdateRange(0, this.n * w); at.needsUpdate = true; };
-    send(this.mesh.instanceMatrix, 16); for (const at of this.arrays) send(at, 4);
+    this.mesh.instanceMatrix.needsUpdate = true;
+    for (const at of this.arrays) at.needsUpdate = true;
   }
   dispose() { this.mesh.removeFromParent(); this.mesh.dispose(); this.geometry.dispose(); }
 }
