@@ -1101,9 +1101,12 @@ uvec4 node(int g, int l){ return texelFetch(tNode, ivec3(nP.x, nP.y + uNh * g, l
 // there and heights above the node. Block 1: ends of the longer pieces that mirrors use; middle at rest, share of light from all sides that a sideways leaf
 // gets. Block 2, in halves: the whole light of an upright leaf (D, L, A, S, G of aqFull), light passed by water, inside, light scattered by water, openness,
 // lamp, open to the lamp, sun, shade, shade on four sides of the whorl
-const OUT4 = [0, 1, 2, 3].map((i) => `layout(location = ${i}) out highp uvec4 o${i};\n`).join('');
+const OUT4 = [0, 1, 2, 3].map((i) => `layout(location = ${i}) out highp uvec4 o${i};\n`).join('') + `uniform highp usampler2DArray tOld; uniform int uTurn;
+// light changes slowly: each time one half of the rows is worked out, the other half is copied from the sheets of the frame before. Places change every time
+bool rest(){ if (uTurn < 0 || ((int(gl_FragCoord.y) >> 2) & 1) == uTurn) return false; ivec2 q = ivec2(gl_FragCoord.xy); o0 = texelFetch(tOld, ivec3(q, 0), 0); o1 = texelFetch(tOld, ivec3(q, 1), 0); o2 = texelFetch(tOld, ivec3(q, 2), 0); o3 = texelFetch(tOld, ivec3(q, 3), 0); return true; }\n`;
+const TURN = { tOld: { value: null }, uTurn: { value: -1 } };
 function buildNodeMat(high) {
-  return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, uPu: PUSH.u.uPu, tStem: NODES.u.tStem, uNh: NODES.u.uNh, uW: { value: 0 }, uHalf: { value: high ? 1 : 4 }, ...NODES.lit, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } },
+  return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, ...TURN, uPu: PUSH.u.uPu, tStem: NODES.u.tStem, uNh: NODES.u.uNh, uW: { value: 0 }, uHalf: { value: high ? 1 : 4 }, ...NODES.lit, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } },
     vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
     fragmentShader: OUT4 + 'uniform int uNh; uniform float uW, uHalf; uniform highp sampler2D tStem;\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n' + AQ_LIGHT + 'vec4 aS0, aS1, aS2;\n' + PLANT_V + PART_V + PUSH_V(high) + STEM_FN + LIGHT_U + 'uniform float envMapIntensity; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;\n#define viewMatrix mat4(1.)\n' + FULL_FN + /* glsl */`
 float STP, THICK, sH, sN, keepS;
@@ -1131,7 +1134,7 @@ void main(){
     o0 = uvec4(floatBitsToUint(st), h2(sL * aqPart(st), 0.) & 65535u | uint(sC * 511. + .5) << 16 | uint(near * smoothstep(.3, 5., sN) * 127. + .5) << 25); o1 = tip(s0, young(s0)); o2 = tip(s1, young(s1));
     vec3 a = way(s0), b = way(s1); o3 = uvec4(h2(a.x, a.y), h2(a.z, s0 - sN), h2(b.x, b.y), h2(b.z, s1 - sN)); return;
   }
-  if (uAq[11].w < -.5) return;
+  if (uAq[11].w < -.5 || rest()) return;
   float in_ = aqInside(st), la = aqLampAt(st), R = sL * .75; vec2 gr = aqGrid(st); vec3 N = vec3(0., 1., 0.), D, S, L, G, A, T, Z, sun = aqSunBeam(st); aqFull(st, N, normalize(uAq[8].xyz - st), .6, .04, in_, gr, la, W ? sun : vec3(0.), D, S, L, G, A);
   if (!W) D -= directionalLights[1].color * mix(1., .12 * gr.y, in_) * max(directionalLights[1].direction.y, 0.) * .31830989;
   aqWaterTS(st, T, Z); vec4 e = vec4(1.); if (W) e = vec4(aqShade(st + vec3(R, R * .15, 0.)), aqShade(st + vec3(-R, R * .15, 0.)), aqShade(st + vec3(0., R * .15, R)), aqShade(st + vec3(0., R * .15, -R)));
@@ -1156,13 +1159,13 @@ function setSites(list) {                                   // list: { p, n, a, 
   const rows = Math.max(1, Math.ceil(list.length / 128)), D = new Float32Array(640 * rows * 4); list.forEach((o, i) => { D.set([o.p.x, o.p.y, o.p.z, o.v[0], o.n.x, o.n.y, o.n.z, o.v[1], ...o.a, o.g, ...o.b, 0, ...o.c, 0], (i >> 7) * 2560 + (i & 127) * 20); });
   SITES.data?.dispose(); const t = SITES.data = new THREE.DataTexture(D, 640, rows, THREE.RGBAFormat, THREE.FloatType); t.needsUpdate = true; SITES.n = list.length; SITES.rows = rows; NODES.cut = true;
   if (!SITES.mat) {
-    SITES.mat = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, tSite: { value: null }, uSy: SITES.u.uSy, uSh: SITES.u.uSh, uVP: { value: new THREE.Matrix4() }, ...NODES.lit, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } },
+    SITES.mat = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, toneMapped: false, uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, ...TURN, tSite: { value: null }, uSy: SITES.u.uSy, uSh: SITES.u.uSh, uVP: { value: new THREE.Matrix4() }, ...NODES.lit, tEnvC: { value: ENVC.tex }, tEnvI: { value: ENVC.soft } },
       vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
       fragmentShader: OUT4 + 'uniform int uSy, uSh; uniform mat4 uVP; uniform highp sampler2D tSite;\n#undef texture2D\n#define texture2D(s, u) textureLod(s, u, 0.)\n' + AQ_DECL + '#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n#define vLa vec4(aqInside(p), aqGrid(p), 1.)\n' + AQ_LIGHT + PLANT_F + LIGHT_U + 'uniform float envMapIntensity; uniform mat3 envMapRotation; uniform samplerCube tEnvC, tEnvI;\n#define viewMatrix mat4(1.)\n' + FULL_FN + GROW_V + /* glsl */`
 uint h2(float a, float b){ return packHalf2x16(vec2(a, b)); }
 void main(){
   ivec2 q = ivec2(gl_FragCoord.xy); q.y -= uSy; int g = q.y / uSh; ivec2 t = ivec2(q.x * 5, q.y - g * uSh); vec4 s0 = texelFetch(tSite, t, 0), s1 = texelFetch(tSite, t + ivec2(1, 0), 0), s2 = texelFetch(tSite, t + ivec2(2, 0), 0); vec3 p = s0.xyz; o0 = o1 = o2 = o3 = uvec4(0u);
-  if (dot(s1.xyz, s1.xyz) < .5 || s2.w > uAq[12].x + .04) return; vec2 gr = aqGrid(p); float la = aqLampAt(p); vec3 sun = aqSunBeam(p);
+  if (dot(s1.xyz, s1.xyz) < .5 || s2.w > uAq[12].x + .04 || rest()) return; vec2 gr = aqGrid(p); float la = aqLampAt(p); vec3 sun = aqSunBeam(p);
   if (g == 1) {
     vec4 c = uVP * vec4(p, 1.); o0.xy = uvec2(h2(la, gr.x), h2(uAq[14].w < .01 ? 0. : dot(sun, vec3(1.)) / max(dot(uAq[14].rgb, vec3(1.)), 1e-4), aqExpo((c.xy / max(c.w, 1e-3) * .5 + .5) * uAq[11].xy)));
     mat3 M = mat3(s2.xyz, texelFetch(tSite, t + ivec2(3, 0), 0).xyz, texelFetch(tSite, t + ivec2(4, 0), 0).xyz); uint h[8];
@@ -1187,7 +1190,7 @@ function makeSheets(renderer, h) {
 function paintNodes(renderer, camera, now, stems, moss) {
   const a = renderer.autoClear, Hn = NODES.data ? NODES.rows * NODE_K : 0, Hs = SITES.data ? SITES.rows * SITE_K : 0, H = Hn + Hs; if (!H) return;
   if (!NODES.two || NODES.two[0].h !== H || !NODES.two[0].alive()) { for (const q of NODES.two || []) q.dispose(); NODES.two = [makeSheets(renderer, H), makeSheets(renderer, H)]; NODES.cut = true; }
-  const { two } = NODES, now_ = now || NODES.cut; two.reverse(); renderer.autoClear = false; const part = (y, h, scene) => { two[0].rt.viewport.set(0, y, 128, h); renderer.setRenderTarget(two[0].rt); renderer.render(scene, NODES.cam); };
+  const { two } = NODES, now_ = now || NODES.cut; two.reverse(); TURN.tOld.value = two[1].tex; TURN.uTurn.value = now_ ? -1 : TURN.uTurn.value === 1 ? 0 : 1; renderer.autoClear = false; const part = (y, h, scene) => { two[0].rt.viewport.set(0, y, 128, h); renderer.setRenderTarget(two[0].rt); renderer.render(scene, NODES.cam); };
   if (Hn && stems) part(0, Hn, NODES.scene); if (Hs && moss) { SITES.u.uSy.value = Hn; SITES.u.uSh.value = SITES.rows; SITES.mat.uniforms.uVP.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); part(Hn, Hs, SITES.scene); }
   renderer.autoClear = a; NODES.u.tNode.value = two[now_ ? 0 : 1].tex; NODES.cut = false;
 }
@@ -2148,6 +2151,8 @@ function printerParts(G, cx, cz, y) {                       // open-frame deskto
 // Directions of a golden-angle spiral, ready numbers instead of a sine and a cosine for every look-up. Loops over it go outwards and stop where the
 // remaining rings can add nothing: the result is the same to the last bit, and sharp places cost a few look-ups instead of fifty.
 const SPIRAL = `const vec2 SPI[56] = vec2[56](${Array.from({ length: 56 }, (_, i) => `vec2(${Math.cos(i * 2.39996).toFixed(6)}, ${Math.sin(i * 2.39996).toFixed(6)})`).join(', ')});\n`;
+// the same spiral with the radii of the two gathers of the macro lens
+const DISC = `const vec4 DSC[56] = vec4[56](${Array.from({ length: 56 }, (_, i) => `vec4(${Math.cos(i * 2.39996).toFixed(6)}, ${Math.sin(i * 2.39996).toFixed(6)}, ${Math.sqrt(Math.max(i - 0.5, 0) / 55).toFixed(6)}, ${(Math.sqrt(i / 48) * 0.95).toFixed(6)})`).join(', ')});\n`;
 const COC = /* glsl */`uniform sampler2D tC, tD; uniform vec4 uR, uN;
   float dist(vec2 u){ float z = texture2D(tD, u).r; return uN.x * uN.y / (uN.y - z * (uN.y - uN.x)); }
   float cocAt(float d){ return clamp(max(abs(d - uR.z) - uN.z, 0.) / d * uR.w * 4.2, uN.w, uR.w); }
@@ -2219,13 +2224,13 @@ class MacroLens {
     this.rich = rich; this.blur = blur; this.hdr = lensTarget(renderer, samples, rich); this.half = this.hdr.half || 0; this.pre = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, generateMipmaps: false, depthBuffer: false, count: 2 }); this.pre.textures[1].minFilter = this.pre.textures[1].magFilter = THREE.NearestFilter; this.low = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, generateMipmaps: false, depthBuffer: false, count: 3 }); [, this.nearT, this.backT] = this.low.textures;      // a pass costs a phone about a millisecond however small it is, so three pictures are made in one
     const uR = { value: new THREE.Vector4() }, uN = { value: new THREE.Vector4() }, vertexShader = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }', pass = (uniforms, fragmentShader) => new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms, vertexShader, fragmentShader: 'varying vec2 vUv;\n' + fragmentShader });
     this.u = { tC: { value: this.hdr.texture }, tD: { value: this.hdr.depthTexture }, uR, uN }; this.uP = { value: new THREE.Vector2() };
-    this.shrink = pass({ ...this.u, uP: this.uP }, `layout(location = 0) out highp vec4 oC; layout(location = 1) out highp vec4 oD; ${COC} uniform vec2 uP; void main(){ oD = vec4(dist(vUv), 0., 0., 1.); vec3 s = vec3(0.); float w = 0., cs = 0.; for (int i = 0; i < 16; i++) { vec2 u = vUv + (vec2(float(i % 4), float(i / 4)) - 1.5) * .25 * uP; vec3 q = min(texture2D(tC, u).rgb, 2.6); float c = coc(u), k = (.06 + c) / (1. + 1.2 * dot(q, vec3(.2126, .7152, .0722))); s += q * k; cs += c * k; w += k; } oC = vec4(s / w, cs / w); }`); this.shrink.glslVersion = THREE.GLSL3;      // beside the small picture goes a small map of distances: fifty look-ups in it are far cheaper than in the full one
+    this.shrink = pass({ ...this.u, uP: this.uP }, `layout(location = 0) out highp vec4 oC; layout(location = 1) out highp vec4 oD; ${COC} uniform vec2 uP; void main(){ float d = dist(vUv), e = cocAt(d) * .95, n = step(d, uR.z - uN.z); oD = vec4(n * smoothstep(.2, 1.3, e), e, n, 1.); vec3 s = vec3(0.); float w = 0., cs = 0.; for (int i = 0; i < 16; i++) { vec2 u = vUv + (vec2(float(i % 4), float(i / 4)) - 1.5) * .25 * uP; vec3 q = min(texture2D(tC, u).rgb, 2.6); float c = coc(u), k = (.06 + c) / (1. + 1.2 * dot(q, vec3(.2126, .7152, .0722))); s += q * k; cs += c * k; w += k; } oC = vec4(s / w, cs / w); }`); this.shrink.glslVersion = THREE.GLSL3;      // beside the small picture goes a small map: is the place in front of the focus, and how wide it spreads. Fifty look-ups in it are far cheaper than in the full one
     // low: everything blurred. Things in front of the focus spill over what is sharp behind them. near: their own blur and how much of the disc they
     // cover; back: what is seen around them, for the inside of the edge
-    this.gather = pass({ ...this.u, tP: { value: this.pre.texture }, tPd: { value: this.pre.textures[1] } }, `layout(location = 0) out highp vec4 oLow; layout(location = 1) out highp vec4 oNear; layout(location = 2) out highp vec4 oBack; uniform sampler2D tP; uniform highp sampler2D tPd; ${SPIRAL}${COC} void main(){
-      { vec4 o = texture2D(tP, vUv); vec3 s = o.rgb; float w = 1.; for (int i = 1; i < 56; i++) { float r = sqrt((float(i) - .5) / 55.) * uR.w; if (r - 1.5 >= o.a + 2.) break; vec4 q = texture2D(tP, vUv + SPI[i] * r * uR.xy); float k = smoothstep(r - 1.5, r + 1.5, min(q.a, o.a + 2.)); s += q.rgb * k; w += k; } oLow = vec4(s / w, 1.); }
-      vec3 s = vec3(0.), s2 = vec3(0.); float w = 0., cw = 0., w2 = 0.; for (int i = 0; i < 49; i++) { float r = sqrt(float(i) / 48.) * uR.w * .95; vec2 u = vUv + SPI[i] * r * uR.xy; float d = textureLod(tPd, u, 0.).r, c = cocAt(d) * .95, n = step(d, uR.z - uN.z); vec4 q = texture2D(tP, u);
-      float k2 = (1. - n) * (1. - .7 * r / max(uR.w, .01)) + 1e-4 * n; s2 += q.rgb * k2; w2 += k2; float k = n * smoothstep(.2, 1.3, c) * smoothstep(r - 1.2, r + 1.2, c); s += q.rgb * k; w += k; cw += c * k; }
+    this.gather = pass({ ...this.u, tP: { value: this.pre.texture }, tPd: { value: this.pre.textures[1] } }, `layout(location = 0) out highp vec4 oLow; layout(location = 1) out highp vec4 oNear; layout(location = 2) out highp vec4 oBack; uniform sampler2D tP; uniform highp sampler2D tPd; ${DISC}uniform vec4 uR, uN; void main(){
+      { vec4 o = texture2D(tP, vUv); vec3 s = o.rgb; float w = 1.; for (int i = 1; i < 56; i++) { vec4 e = DSC[i]; float r = e.z * uR.w; if (r - 1.5 >= o.a + 2.) break; vec4 q = textureLod(tP, vUv + e.xy * r * uR.xy, 0.); float k = smoothstep(r - 1.5, r + 1.5, min(q.a, o.a + 2.)); s += q.rgb * k; w += k; } oLow = vec4(s / w, 1.); }
+      vec3 s = vec3(0.), s2 = vec3(0.); float w = 0., cw = 0., w2 = 0.; for (int i = 0; i < 49; i++) { vec4 e = DSC[i]; float r = e.w * uR.w; vec2 u = vUv + e.xy * r * uR.xy; vec3 h = textureLod(tPd, u, 0.).rgb; float c = h.y, n = h.z; vec4 q = textureLod(tP, u, 0.);
+      float k2 = (1. - n) * (1. - .7 * r / max(uR.w, .01)) + 1e-4 * n; s2 += q.rgb * k2; w2 += k2; float k = h.x * smoothstep(r - 1.2, r + 1.2, c); s += q.rgb * k; w += k; cw += c * k; }
       oBack = vec4(s2 / w2, 1.); float c = cw / max(w, 1e-4), n = max(1., 49. * pow(min(c / max(uR.w * .95, .01), 1.), 2.)); oNear = vec4(s / max(w, 1e-4), clamp(w / n, 0., 1.)); }`); this.gather.glslVersion = THREE.GLSL3;
     this.mat = aqShader({ depthTest: false, depthWrite: false, uniforms: { ...this.u, tB: { value: this.low.texture }, tNr: { value: this.nearT }, tBk: { value: this.backT } }, vs: 'void main(){ vUv = uv; vW = vec3(0.); gl_Position = vec4(position.xy, 0., 1.); }',
       fs: `uniform sampler2D tB, tNr, tBk; ${COC} void main(){ float d = dist(vUv), c = cocAt(d), nr = step(d, uR.z - uN.z), t = smoothstep(.22, 1.4, c); vec3 s = min(texture2D(tC, vUv).rgb, 12.), b = vec3(0.);
