@@ -358,7 +358,7 @@ const VL_VERT = VL_IO + '\n#define AQ_NOISE dot(p, vec3(7.131, 3.917, 5.373))\n'
 void aqVertexLight(vec3 p){                                 // fronds of moss: everything was found once for the frond, see SITES
   if (uAq[11].w < -.5) { vLa = vLb = vLt = vec4(0.); vLs = vec3(0.); return; } uvec4 h_ = site(0, 3); vec4 a = halves(h_.xy), b = halves(h_.zw), c = halves(site(1, 0).xy); if (uAq[11].w < .5) { vec3 T, S; aqWaterTS(p, T, S); a.rgb = T; b.rgb = S; }
   vLa = vec4(a.w, c.y, b.w, c.x); vLt = vec4(a.rgb, c.z); vLs = b.rgb; vLb = vec4(1.);
-#if AQ_VL == 2                                              // close up every corner looks for itself
+#ifdef AQ_SITE_NEAR                                         // close up every corner looks for itself
   if (a.w > .01) vLb = vec4(aqCaustic(p), aqShade(p));
 #else
   if (a.w > .01) {                                          // caustics and shade: two columns by four rows of places on the frond
@@ -1052,9 +1052,9 @@ function buildMoss(ctx) {
   const when = (u) => (u < 0.36 ? 0.02 + u * 0.70 : u < 0.88 ? 0.27 + (u - 0.36) * 1.27 : 0.93 + (u - 0.88) * 3.4);
   all.sort((p, q) => p.v[0] - q.v[0]).forEach((o, j) => { o.v[0] = o.tip.g = when(j / all.length); inst.setMatrixAt(j, o.m); aI.setXYZW(j, ...o.v); }); geo.setAttribute('aI', aI);
   { const id = instAttr(N, 1), sites = all.map((o, j) => { id.setX(j, j); const e = o.m.elements, X = V3(e[0], e[1], e[2]), Y = V3(e[4], e[5], e[6]), Z = V3(e[8], e[9], e[10]), n = Y.clone().multiplyScalar(0.25 / Y.lengthSq()).addScaledVector(Z, 1 / Z.lengthSq()).normalize().lerp(up, 0.42).normalize(); return { p: V3(e[12], e[13], e[14]).addScaledVector(Y, 0.5).addScaledVector(Z, 0.105), n, a: X, b: Y, c: Z, g: o.v[0], v: [o.v[1], o.v[2]] }; }); geo.setAttribute('aId', id); setSites(sites); }
-  const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, mat = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide, alphaToCoverage: high }), 'moss' + near + high, { vl: near ? 2 : 3, uniforms: near ? { ...SITES.u, ...N1 } : SITES.u,
-    vk: 'aqSiteFull(smoothstep(.05, 1., vM.x));',
-    vp: '#define AQ_SITE\n' + SITE_V + (near ? NEAR_V + 'attribute vec3 aO; attribute vec3 aK; varying vec3 vK;' : '') + 'attribute float aT; attribute vec2 aU; attribute vec4 aI; varying vec4 vM; varying vec3 vMu;' + PLANT_V + PART_V, vn: near ? 'vNm = nearM((instanceMatrix * vec4(0., .5, 0., 1.)).xyz);' : '', vt: UPN(near ? 'mix(.42, .16, aK.z * vNm)' : '.42'),
+  const N1 = { uNear: { value: new THREE.Vector4(1, 1e6, 2e6, 0) }, uBand: { value: new THREE.Vector4(0, 1, 0, 0) } }, mat = (near) => patch(new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide, alphaToCoverage: high }), 'moss' + near + high, { vl: 3, uniforms: near ? { ...SITES.u, ...N1 } : SITES.u,
+    vk: near ? 'aqVertexFull(vAqW, normalize(vNormal), normalize(vViewPosition), vec3(1.), .20 * vNm * vK.z, gl_Position);' : 'aqSiteFull(smoothstep(.05, 1., vM.x));',      // a leaflet has one slope, so its light comes from the corners even close up
+    vp: '#define AQ_SITE\n' + SITE_V + (near ? '#define AQ_SITE_NEAR\n' + NEAR_V + 'attribute vec3 aO; attribute vec3 aK; varying vec3 vK;' : '') + 'attribute float aT; attribute vec2 aU; attribute vec4 aI; varying vec4 vM; varying vec3 vMu;' + PLANT_V + PART_V, vn: near ? 'vNm = nearM((instanceMatrix * vec4(0., .5, 0., 1.)).xyz);' : '', vt: UPN(near ? 'mix(.42, .16, aK.z * vNm)' : '.42'),
     vb: 'sQ = vec2(clamp(position.x * 2. + .5, 0., 1.), position.y);' + (near ? 'vK = aK; transformed += aO * vNm;' : '') + /* glsl */`float mg = uAq[12].x, ms = smoothstep(aI.x - .03, aI.x + .14, mg) * (.73 + .37 * min(mg, 1.5)) * step(aI.y, .12 + uAq[13].x * 1.4); ms *= min(aqPart(instanceMatrix[3].xyz), aqPart((instanceMatrix * vec4(0., .7, 0., 1.)).xyz)); transformed *= ms;
       vM = vec4(aT, aI.y, aI.z, 0.); vMu = vec3(aU, length(position.xy - vec2(0., .5)));`,
     vw: 'w += aqSway(w, uAq[1].y + aI.w * .25) * aT * .55;',
@@ -1062,7 +1062,6 @@ function buildMoss(ctx) {
     // close up every strand is a row of overlapping leaflets, from afar just a thin strand
     fc: (near ? /* glsl */`if (vK.z > .5) {                        // a leaflet: a smooth pointed outline, hollow, thin enough to let the light through
         float f = vK.x * vK.x - vK.y; diffuseColor.a = 1. - smoothstep(-1.1 * fwidth(f), 0., f); if (diffuseColor.a < ${high ? '.04' : '.5'}) discard; float x = abs(vMu.x), y = vMu.y; diffuseColor.rgb = vec3((.70 + .52 * y) * (1. - .16 * (1. - smoothstep(0., .18, x)) + .10 * x)); } else ` : '') + '{ float q = abs(vMu.x) / max(1. - vMu.y, .02), v = vMu.y * 8., far = smoothstep(.10, .40, fwidth(v)), f = fract(v - q * 1.05); float ed = mix(.20 + .80 * sqrt(max(1. - f, 0.)) * smoothstep(-.02, .12, f), .92, far); diffuseColor.a = 1. - smoothstep(ed - min(1.2 * fwidth(q), .3), ed + .001, q); if (diffuseColor.a < ' + (high ? '.04' : '.5') + ') discard; diffuseColor.rgb = vec3(mix(.62 + .55 * f * (1. - q * .3), 1., far)); } ' + (near ? `diffuseColor.rgb *= aqLeaf(${MOSS_C('vM')}, smoothstep(.05, 1., vM.x), vM.y); if (vK.z < .5) diffuseColor.rgb *= mix(vec3(1.), vec3(.92, .74, .60), vNm);` + GROW_FC : ''),
-    fn: 'normal = normalize(vNormal);', fe: near ? 'totalEmissiveRadiance += diffuseColor.rgb * uAq[10].rgb * uAq[1].x * aqLampAt(vAqW) * aqGrid(vAqW).r * .20 * vNm * vK.z;' : '',
   });
   inst.material = mat(''); if (high) { const rn = makeRng(23); inst.userData.near = { geo: mossNear(geo, geo.userData.strands, () => rn()), mat: mat('N'), u: N1, lo: 55, hi: 110, cap: 420 }; }
   inst.frustumCulled = false; inst.renderOrder = 100; Object.assign(inst.userData, { type: 'plant', id: 'moss' });
