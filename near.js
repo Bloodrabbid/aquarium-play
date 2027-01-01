@@ -31,7 +31,7 @@ class Flock {
       g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e4); m.frustumCulled = false; m.raycast = () => {}; m.userData = { type: 'lod' }; m.renderOrder = src.renderOrder; src.add(m); m.layers.set(0); m.visible = false; return { mesh: m, g, pairs };
     };
     const own = src.layers.mask & 1, seen = src.layers.mask & 2, shape = near?.flat || g0; this.spec = near;
-    if (own) { this.far = twin(shape, near?.farMat || src.material, this.n0); this.near = near && twin(near.geo || g0, near.mat || src.material, Math.min(near.cap || 1e9, this.n0)); src.layers.disable(0); }
+    if (own) { this.far = twin(shape, near?.farMat || src.material, this.n0); this.near = near && twin(near.geo || g0, near.mat || src.material, Math.min(near.cap || 1e9, this.n0)); this.mid = near?.midPx ? twin(shape, src.material, this.n0) : null; src.layers.disable(0); }
     // the whole mesh stays for the surface seen from below (TOP); each side pane has a list of its own
     this.mir = seen ? [0, 1].map((k) => { const t = twin(shape, near?.farMat || src.material, this.n0); t.mesh.layers.set(PANE + k); return t; }) : []; if (seen) { src.layers.disable(1); src.layers.enable(TOP); } this.pairs = (this.far || this.mir[0]).pairs; this.ver = -1; this.count = -1; this.stamp = -1;
     // middle and radius of every instance, read once and again only when the instances themselves change
@@ -73,10 +73,10 @@ class Flock {
     for (let i = 0; i < n; i++) if (D[i] < reach && Math.abs(D[i] - fd) < w) A[a++] = to[i]; else B[b++] = to[i];
     S.u.uNear.value.set(K, S.lo, S.hi, 0); S.u.uBand.value.set(fd, w, 0, 0); this.fill(N, A, a); this.fill(this.far, B, b); this.fine = a;
   }
-  // the other case: the source shape is the good one, small things on the screen get a simple one
+  // the other case: the source shape is the good one, small things on the screen get a simple one. midPx: up to this size the simple shape, but with the good paint
   sizes(to, n, Z, K) {
-    const { P, spec: S } = this; if (Flock.a.length < n) { Flock.a = new Uint32Array(n + 1024); Flock.b = new Uint32Array(n + 1024); } const A = Flock.a, B = Flock.b; let a = 0, b = 0;
-    for (let i = 0; i < n; i++) { const j = to[i] * 4, d = Z[0] * P[j] + Z[1] * P[j + 1] + Z[2] * P[j + 2] + Z[3]; if ((P[j + 3] - 1) * 2 * K > S.px * d) A[a++] = to[i]; else B[b++] = to[i]; } this.fill(this.near, A, a); this.fill(this.far, B, b); this.fine = a;
+    const { P, spec: S } = this; if (Flock.a.length < n) { Flock.a = new Uint32Array(n + 1024); Flock.b = new Uint32Array(n + 1024); } const A = Flock.a, B = Flock.b, M = this.mid ? (this.midTo ||= new Uint32Array(this.n0)) : A; let a = 0, b = 0, c = 0;
+    for (let i = 0; i < n; i++) { const j = to[i] * 4, d = Z[0] * P[j] + Z[1] * P[j + 1] + Z[2] * P[j + 2] + Z[3], s = (P[j + 3] - 1) * 2 * K; if (s <= S.px * d) B[b++] = to[i]; else if (this.mid && s <= S.midPx * d) M[c++] = to[i]; else A[a++] = to[i]; } if (this.mid) this.fill(this.mid, M, c); this.fill(this.near, A, a); this.fill(this.far, B, b); this.fine = a;
   }
   fill({ mesh, g, pairs }, to, n) {
     if (n) for (const [a, b] of pairs) {
@@ -84,7 +84,7 @@ class Flock {
       b.clearUpdateRanges(); b.addUpdateRange(0, n * w); b.needsUpdate = true; }
     if (this.inst) mesh.count = n; else g.instanceCount = n; mesh.visible = n > 0;
   }
-  dispose() { for (const q of [this.far, this.near, ...this.mir]) if (q) { q.g.dispose(); if (this.inst) q.mesh.dispose(); } }
+  dispose() { for (const q of [this.far, this.near, this.mid, ...this.mir]) if (q) { q.g.dispose(); if (this.inst) q.mesh.dispose(); } }
 }
 Flock.cnt = new Uint32Array(BINS); Flock.to = new Uint32Array(8192); Flock.a = new Uint32Array(8192); Flock.b = new Uint32Array(8192); Flock.d = new Float32Array(8192);
 
