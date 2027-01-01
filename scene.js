@@ -509,6 +509,9 @@ varying vec3 vVl, vVa, vVg;
 #ifdef AQ_COAT
 varying vec3 vVg;
 #endif
+#ifdef AQ_BODY
+varying vec3 vBt, vBs, vBe;
+#endif
 #define AQ_NOISE dot(gl_FragCoord.xy, vec2(.06711056, .00583715))
 #ifdef AQ_SHARP
 ` + cut('float aqInside(') + `#else
@@ -546,7 +549,7 @@ function patchChunks() {
     if ( roughness >= 1. ) return vec4( textureLod( tEnvI, sampleDir, 0. ).rgb, 1. );      // light from all sides: so smooth that a tiny cube holds it
   #endif`);
   C.fog_fragment = '';
-  C.alphahash_fragment += '\n#ifdef USE_FOG\n if (uAq[11].w < -.5) { gl_FragColor = vec4(1. - gl_FragCoord.z, 0., 0., 1.); return; }\n#if defined(AQ_SOFT) && AQ_SOFT == 2\n if (AQ_BLURRED) { gl_FragColor = vec4(aqSoft(), clamp(diffuseColor.a, 0., 1.)); return; }\n#endif\n#if defined(AQ_VL) && AQ_VL > 2\n { vec3 D = vVd, S = vVe;\n#if AQ_VL > 3\n { float sh = aqShade(vAqW); vec3 q = aqCaustic(vAqW) * sh; D += vVl * q + vVa * sh; S += vVg * q; }\n#endif\n#ifdef AQ_COAT\n S += vVg * gFilm;\n#endif\n vec3 c = min(diffuseColor.rgb * D + S, vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqFilmic(max(c, 0.), gl_FragCoord.xy) : AQ_LENS ? aqLensOut(c) : c, clamp(diffuseColor.a, 0., 1.)); return; }\n#endif\n#endif\n';   // the lamp's shade picture needs only the outline
+  C.alphahash_fragment += '\n#ifdef USE_FOG\n if (uAq[11].w < -.5) { gl_FragColor = vec4(1. - gl_FragCoord.z, 0., 0., 1.); return; }\n#if defined(AQ_SOFT) && AQ_SOFT == 2\n if (AQ_BLURRED) { gl_FragColor = vec4(aqSoft(), clamp(diffuseColor.a, 0., 1.)); return; }\n#endif\n#if defined(AQ_VL) && AQ_VL > 2\n { vec3 D = vVd, S = vVe;\n#if AQ_VL > 3\n { float sh = aqShade(vAqW);\n#ifdef AQ_DRY\n vec3 q = vec3(sh);\n#else\n vec3 q = aqCaustic(vAqW) * sh;\n#endif\n D += vVl * q + vVa * sh; S += vVg * q; }\n#endif\n#ifdef AQ_COAT\n S += vVg * gFilm;\n#endif\n#ifdef AQ_BODY\n S += gThinColor * vBt * gThin + (vBs + vBe * cSpecOcc) * gFilm;\n#endif\n vec3 c = min(diffuseColor.rgb * D + S, vec3(8.)); gl_FragColor = vec4(AQ_SCREEN ? aqFilmic(max(c, 0.), gl_FragCoord.xy) : AQ_LENS ? aqLensOut(c) : c, clamp(diffuseColor.a, 0., 1.)); return; }\n#endif\n#endif\n';   // the lamp's shade picture needs only the outline
   C.tonemapping_fragment = /* glsl */`
 #ifdef USE_FOG
   gl_FragColor.rgb = aqWater(gl_FragColor.rgb, vAqW);
@@ -618,10 +621,14 @@ function layEnv(renderer, tex) {
 }
 // adds code to a built-in material. Keys: vp vn vt vb vw (vertex: declarations, normal, view normal, position, world position w)
 // fp fc fr fn fe (fragment: declarations, colour, roughness, normal, emission)
+// "discard" only marks a point as gone, and the chip goes on with its colour; only "return" ends the work. The condition is always true: without it the
+// translator of the browser would drop what stands after discard
+const GONE = '{ if (uAq[0].x > 0.) discard; gl_FragColor = vec4(0.); return; }', gone = (f) => f.replace(/\bdiscard;/g, GONE);
 const cutTail = (f, at) => { const a = at ? f.indexOf(at) : -1; return a < 0 ? f : f.slice(0, a) + '}\n'; };
 const RESTS = /^(kit|soil|wood|stone|cave|decor|landsoil|landwall)/;      // what never moves by itself and has no cut-out edges
 function patch(mat, key, s) {
   const vl = s.vl ?? 1; if (vl) mat.defines = { ...mat.defines, AQ_VL: vl }; const fast = s.fast ?? (vl && vl < 3 ? 1 : 0); if (fast) mat.defines = { ...mat.defines, AQ_FAST: fast };
+  if (s.dry) mat.defines = { ...mat.defines, AQ_DRY: '' };      // above the water: no caustics
   if (!mat.transparent) mat.defines = { ...mat.defines, AQ_SOFT: /discard/.test(s.fc || '') ? 2 : 1 };      // 2: the outline is cut out first
   if (RESTS.test(key)) { mat.defines = { ...mat.defines, AQ_STILL: '' }; mat.userData.still = true; }
   mat.customProgramCacheKey = () => key;
@@ -636,7 +643,7 @@ function patch(mat, key, s) {
     if (s.vw) V('#include <project_vertex>', 'vec4 mvPosition = vec4(transformed, 1.);\n#ifdef USE_INSTANCING\n mvPosition = instanceMatrix * mvPosition;\n#endif\n{ vec3 w = mvPosition.xyz;\n' + s.vw + '\n mvPosition.xyz = w; }\nmvPosition = modelViewMatrix * mvPosition; gl_Position = projectionMatrix * mvPosition;');
     if (s.keepNear) V('#include <fog_vertex>', '#include <fog_vertex>\n' + KEEP_NEAR);
     if (s.fp) F('#include <lights_physical_pars_fragment>', '#include <lights_physical_pars_fragment>\n' + s.fp);
-    if (s.fc) F('#include <color_fragment>', '#include <color_fragment>\n' + s.fc);
+    if (s.fc) F('#include <color_fragment>', '#include <color_fragment>\n' + gone(s.fc));
     if (s.fr) F('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + s.fr);
     if (s.fn) F('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + s.fn);
     if (s.fe) F('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + s.fe);
@@ -668,7 +675,7 @@ function kitMaterial(extra = {}) {
 function aqShader({ vs, fs, uniforms = {}, vl = 0, ...opt }) {
   if (vl) { opt.defines = { ...opt.defines, AQ_VL: 1 }; const e = vs.lastIndexOf('}'); vs = VL_VERT + vs.slice(0, e) + ' aqVertexLight(vW); }'; }
   if (!opt.transparent && opt.depthTest !== false && !/discard/.test(fs)) { fs = SOFT_GL + fs.replace(/void main\(\)\s*\{/, (m) => m + ' if (AQ_BLURRED) { gl_FragColor = vec4(aqSoft(), 1.); return; }'); uniforms = { ...uniforms, ...SOFT.u }; }      // see SoftLayer
-  return new THREE.ShaderMaterial({
+  fs = gone(fs); return new THREE.ShaderMaterial({
     uniforms: { uAq: { value: AQ }, tAqL: { value: LG.tex }, tAqC: { value: texCaustic }, tAqN: { value: texNoise }, tAqD: { value: texSlope }, tAqS: { value: SHADE.tex }, ...uniforms },
     vertexShader: AQ_DECL + '\nvarying vec3 vW; varying vec2 vUv;\n' + vs,
     fragmentShader: AQ_DECL + '\nvarying vec3 vW; varying vec2 vUv;\n' + (vl ? VL_FRAG : AQ_FUNCS) + fs + '\n', ...opt,

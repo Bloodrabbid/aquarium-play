@@ -181,6 +181,33 @@ class Builder {
 // Lighting used by every creature: wrapped diffuse, light leaking through thin tissue, a soft wet film.
 // The film also reflects a simple procedural surrounding (lamp strip above, window on the left, dark plants),
 // scaled by the light that really reaches the point, so there is no env map to load.
+const SURROUND = /* glsl */`vec3 surroundings(vec3 r, float rough) {
+  vec2 p = r.xz / max(r.y, 0.08);
+  float s = 0.18 + rough * 0.9;
+  float lamp = r.y > 0.0 ? (1.0 - smoothstep(1.5 - s, 1.5 + s, abs(p.x))) * (1.0 - smoothstep(0.34 - s * 0.5, 0.34 + s, abs(p.y))) : 0.0;
+  float window = smoothstep(0.55, 0.95, -r.x) * smoothstep(-0.3, 0.3, r.y) * (1.0 - smoothstep(0.5, 0.9, r.y));
+  float up = smoothstep(-0.4, 0.9, r.y);
+  return vec3(1.0, 0.97, 0.9) * lamp * 1.5 / (1.0 + rough * 2.5) + vec3(0.85, 0.92, 1.0) * window * 0.12 + mix(vec3(0.02, 0.03, 0.02), vec3(0.10, 0.13, 0.11), up);
+}
+`;
+// The same light for bodies of a few dozen points, found at the corners: their triangles are no larger than a few points. What depends on the tissue is kept
+// apart: light that passes through (vBt), shine of the wet film (vBs), reflections in it (vBe)
+const BODY_VERT = SURROUND + /* glsl */`varying vec3 vBt, vBs, vBe;
+void aqBody(vec3 p, vec3 N, vec3 V, vec4 clip) {
+  vVd = vVe = vBt = vBs = vBe = vec3(0.0); if (uAq[11].w < -.5) return; if (!(dot(N, N) > 0.5)) N = V;
+  float in_ = vLa.x, sh = in_ > 0.5 ? vLb.w : 1.0, nv = clamp(dot(N, V), 0.0, 1.0), ro = 0.32, al = ro * ro, F0 = 0.04 * mix(1.0, uAq[1].w, in_ * (1.0 - smoothstep(uAq[0].z - 0.05, uAq[0].z + 0.1, p.y))), w = 0.35, w2 = 1.0 / (1.35 * 1.35);
+  vec3 Nw = (vec4(N, 0.0) * viewMatrix).xyz, l0 = directionalLights[0].direction, l1 = directionalLights[1].direction;
+  vec3 L0 = directionalLights[0].color * uAq[10].rgb * (uAq[1].x * mix(0.10 * exp(-0.045 * length(p.xz * vec2(0.7, 1.0))), vLa.w * mix(vLa.y, 1.0, uAq[26].z * 0.45), in_)), L1 = directionalLights[1].color * mix(1.0, 0.12 * vLa.z, in_) + aqSunBeam(p) * (in_ * 3.0);
+  if (in_ > 0.5) L0 *= vLb.rgb * (sh * 1.75); float n0 = dot(N, l0), n1 = dot(N, l1), s0 = clamp(n0, 0.0, 1.0), s1 = clamp(n1, 0.0, 1.0);
+  vec3 dif = L0 * clamp((n0 + w) * w2, 0.0, 1.0) + L1 * clamp((n1 + w) * w2, 0.0, 1.0); vBs = L0 * (s0 * aqGgx(l0, V, N, al, s0, nv, F0)) + L1 * (s1 * aqGgx(l1, V, N, al, s1, nv, F0));
+  vBt = (L0 * (pow(clamp(-dot(V, normalize(l0 + N * 0.35)), 0.0, 1.0), 2.5) + clamp(0.25 - 0.75 * n0, 0.0, 1.0) * 0.5) + L1 * (pow(clamp(-dot(V, normalize(l1 + N * 0.35)), 0.0, 1.0), 2.5) + clamp(0.25 - 0.75 * n1, 0.0, 1.0) * 0.5)) * 0.31830989;
+  vec3 irr = ambientLightColor * (1.0 - in_) + mix(hemisphereLights[0].groundColor, hemisphereLights[0].skyColor, dot(N, hemisphereLights[0].direction) * 0.5 + 0.5) + aqAmbient(Nw, p) * (in_ * 3.14159 * mix(0.26, mix(1.12, 0.66, min(uAq[26].z * 1.2, 1.0)), sh));
+  vec3 ibl = textureLod(tEnvI, envMapRotation * Nw, 0.0).rgb * (envMapIntensity * mix(1.0, 0.12 * vLa.z, in_)), R = (vec4(reflect(-V, N), 0.0) * viewMatrix).xyz, Re = envMapRotation * mix(R, Nw, al), ra = textureLod(tEnvC, Re, 4.0 - ((0.4 - ro) / 0.095 + 2.0)).rgb * (envMapIntensity * mix(1.0, mix(0.25, 1.0, vLa.z), in_));
+  vec4 q = ro * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04); float a4 = min(q.x * q.x, exp2(-9.28 * nv)) * q.x + q.y; vec2 ab = vec2(-1.04, 1.04) * a4 + q.zw; float Em = 1.0 - ab.x - ab.y, ss = F0 * ab.x + ab.y, Fa = F0 + (1.0 - F0) * 0.047619, ms = ss * Fa / (1.0 - Em * Fa) * Em, fr = 1.0 - nv, f2 = fr * fr;
+  float x = 1.0; if (AQ_SCREEN) x = aqExpo((clip.xy / max(clip.w, 1e-3) * 0.5 + 0.5) * uAq[11].xy); vec3 T = vLt.rgb * x;
+  vVd = ((dif + irr) * 0.31830989 + ibl * (1.0 - ss - ms)) * T; vVe = (ra * ss + ibl * ms) * T + vLs * x; vBt *= T; vBs *= T; vBe = surroundings(R, 0.36) * (L0 + L1 + irr) * ((0.03 + 0.55 * f2 * f2 * fr) * 0.55) * T;
+}`;
+
 const LIGHT_PARS = /* glsl */`
 vec3 gLight = vec3(0.0);
 float gThin = 0.0;             // 0 solid .. 1 thin tissue
@@ -199,15 +226,7 @@ void RE_Direct_Creature(const in IncidentLight directLight, const in vec3 geomet
 }
 #undef RE_Direct
 #define RE_Direct RE_Direct_Creature
-vec3 surroundings(vec3 r, float rough) {
-  vec2 p = r.xz / max(r.y, 0.08);
-  float s = 0.18 + rough * 0.9;
-  float lamp = r.y > 0.0 ? (1.0 - smoothstep(1.5 - s, 1.5 + s, abs(p.x))) * (1.0 - smoothstep(0.34 - s * 0.5, 0.34 + s, abs(p.y))) : 0.0;
-  float window = smoothstep(0.55, 0.95, -r.x) * smoothstep(-0.3, 0.3, r.y) * (1.0 - smoothstep(0.5, 0.9, r.y));
-  float up = smoothstep(-0.4, 0.9, r.y);
-  return vec3(1.0, 0.97, 0.9) * lamp * 1.5 / (1.0 + rough * 2.5) + vec3(0.85, 0.92, 1.0) * window * 0.12 + mix(vec3(0.02, 0.03, 0.02), vec3(0.10, 0.13, 0.11), up);
-}
-#if defined(AQ_OWN) && defined(USE_FOG)
+${SURROUND}#if defined(AQ_OWN) && defined(USE_FOG) && AQ_VL < 3
 // The whole light of a body at once: what RE_Direct_Creature, the light from all sides, the reflections of the room and the wet film add up to, by the
 // same formulas as in three.js, but without metal, coloured shine and everything else a shrimp has not. About half of the work of the long way.
 // ro: roughness, widened where the slope changes within a dot; film: roughness of the film itself; occ: how open the place is
@@ -239,13 +258,13 @@ function creatureMaterial({ name, uniforms, vertPars = '', vert, fragPars = '', 
   m.defines = { ...m.defines, ...defines };
   if (side === THREE.DoubleSide) m.forceSinglePass = true;
   m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, uniforms);
+    Object.assign(sh.uniforms, uniforms); if (defines.AQ_BODY) sh.vertexShader = sh.vertexShader.replace('#include <fog_pars_vertex>', '#include <fog_pars_vertex>\n' + BODY_VERT);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\n' + vertPars)
       .replace('#include <beginnormal_vertex>', vert + '\nvec3 objectNormal = cNor;')
       .replace('#include <begin_vertex>', 'vec3 transformed = cPos;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + fragPars)
+      .replace('#include <common>', '#include <common>\n#define AQ_GONE { if (uAq[0].x > 0.) discard; gl_FragColor = vec4(0.); return; }\n' + fragPars)
       .replace('#include <lights_physical_pars_fragment>', '#include <lights_physical_pars_fragment>\n' + LIGHT_PARS)
       .replace('#include <color_fragment>', 'float cRough = 0.4; float cBump = 0.0; vec3 cEmit = vec3(0.0); float cSpecOcc = 1.0; float cGrey = 0.0;\n' + frag)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = cRough;')
@@ -279,7 +298,7 @@ function creatureMaterial({ name, uniforms, vertPars = '', vert, fragPars = '', 
       }
       #include <opaque_fragment>`);
     // the shader is finished half-way, see patch() in scene.js: what follows would only make the driver carry numbers that nobody reads
-    if (sh.fog) { const f = sh.fragmentShader, a = f.indexOf(defines.AQ_VL > 2 ? '#include <roughnessmap_fragment>' : '#include <lights_fragment_begin>'); if (a > 0) sh.fragmentShader = f.slice(0, a) + '}\n'; }
+    if (sh.fog) { const f = sh.fragmentShader, a = f.indexOf(defines.AQ_VL > 2 ? 'float roughnessFactor = cRough;' : '#include <lights_fragment_begin>'); if (a > 0) sh.fragmentShader = f.slice(0, a) + '}\n'; }
   };
   m.customProgramCacheKey = () => name + JSON.stringify(defines);
   return m;
@@ -930,7 +949,7 @@ const SHRIMP_FRAG = /* glsl */`
   }
   // an empty shell: colourless film, visible by its rims and highlights
   if (ghost > 0.5) {
-    if (part == 1 || part == 7) discard;
+    if (part == 1 || part == 7) AQ_GONE
     float rim = pow(1.0 - nv0, 1.6), e = part == 0 ? smoothstep(0.4, 1.0, vPart.z) : 0.25;
     diffuseColor.rgb = vec3(0.84, 0.76, 0.66) * (part == 6 ? 0.7 : 1.0);
     A = clamp(0.10 + 0.50 * rim + 0.30 * e, 0.0, 0.8) * (part == 2 || part == 3 ? vFine * 0.7 : 1.0);
@@ -938,13 +957,13 @@ const SHRIMP_FRAG = /* glsl */`
   }
   gThinColor = diffuseColor.rgb * exp(-absorb * D * 0.25) * 1.1;
   diffuseColor.a = A;
-  if (diffuseColor.a < 0.02) discard;
+  if (diffuseColor.a < 0.02) AQ_GONE
 }
 `;
 
 function shrimpMaterial(lod, shared) {
   return creatureMaterial({
-    name: 'shrimp' + lod, uniforms: shared, defines: { LOD: lod }, transparent: true, bump: lod === 0,
+    name: 'shrimp' + lod, uniforms: shared, defines: lod > 1 ? { LOD: lod, AQ_VL: 3, AQ_BODY: 1, AQ_CORNER: 'aqBody(vAqW, normalize(vNormal), normalize(vViewPosition), gl_Position);' } : { LOD: lod }, transparent: true, bump: lod === 0,
     vertPars: SHRIMP_VERT_PARS, vert: SHRIMP_VERT, fragPars: SHRIMP_FRAG_PARS, frag: SHRIMP_FRAG,
   });
 }
@@ -3179,10 +3198,10 @@ const FUR_FRAG = /* glsl */`
   #ifdef LOCKS // a lock: a few hairs side by side, closed at the root, each tapering to its own point
     float v = vRest.y, u = vRest.x * 0.5 + 0.5 + 0.22 * sin(vRest.z * 40.0) * v * v, cell = floor(u * 7.0), f = abs(fract(u * 7.0) - 0.5), rnd = fract(sin(cell * 12.99 + vRest.z * 78.2) * 4375.5);
     float reach = (0.62 + 0.38 * rnd) * (1.0 - 0.25 * abs(vRest.x)), thick = 0.66 * (1.0 - smoothstep(0.28, 1.0, v / reach)), soft = clamp(fwidth(u) * 7.0, 0.06, 0.5);
-    A = smoothstep(thick + soft * 0.5, thick - soft, f) * smoothstep(0.0, 0.22, v) * smoothstep(1.0, 0.8, abs(vRest.x)); if (A < 0.25) discard;
+    A = smoothstep(thick + soft * 0.5, thick - soft, f) * smoothstep(0.0, 0.22, v) * smoothstep(1.0, 0.8, abs(vRest.x)); if (A < 0.25) AQ_GONE
     strand = 0.35 + 0.5 * rnd; clump = 0.35 + 0.3 * vRest.z; h = 0.78 + 0.22 * v;
   #endif
-  if (A < 0.05) { discard; } if (A < 0.05) { gl_FragColor = vec4(0.0); return; }      // more than half of the points of the outer layers are gaps between the hairs: no colour for them
+  if (A < 0.05) AQ_GONE      // more than half of the points of the outer layers are gaps between the hairs: no colour for them
   int part = int(vFur.w + 0.5);
   #ifndef LOCKS
   if (part == 1) tint = mask(vRest - vComb0 * vFur.y * h * h * 0.6, strand * 0.6 + clump * 0.4);
@@ -3254,7 +3273,7 @@ const FACE_FRAG = /* glsl */`
   } else if (part == 1) {
     vec3 q = vNormal; c = vec3(0.012, 0.0095, 0.010); cRough = 0.34; gFilm = 0.8; cBump = 0.02 * texture2D(uNoise, vTex * 3.0).g;
   } else { c = vec3(0.95, 0.93, 0.90); A = 0.80 * (1.0 - 0.75 * vPart.w) * vThin; gThin = 0.9; gFilm = 0.4; }
-  diffuseColor.rgb = c * uDim; diffuseColor.a = A; gThinColor = c; if (A < 0.01) discard;
+  diffuseColor.rgb = c * uDim; diffuseColor.a = A; gThinColor = c; if (A < 0.01) AQ_GONE
 }
 `;
 

@@ -31,9 +31,9 @@ class Flock {
       g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e4); m.frustumCulled = false; m.raycast = () => {}; m.userData = { type: 'lod' }; m.renderOrder = src.renderOrder; src.add(m); m.layers.set(0); m.visible = false; return { mesh: m, g, pairs };
     };
     const own = src.layers.mask & 1, seen = src.layers.mask & 2, shape = near?.flat || g0; this.spec = near;
-    if (own) { this.far = twin(shape, src.material, this.n0); this.near = near && twin(near.geo || g0, near.mat || src.material, Math.min(near.cap || 1e9, this.n0)); src.layers.disable(0); }
+    if (own) { this.far = twin(shape, near?.farMat || src.material, this.n0); this.near = near && twin(near.geo || g0, near.mat || src.material, Math.min(near.cap || 1e9, this.n0)); src.layers.disable(0); }
     // the whole mesh stays for the surface seen from below (TOP); each side pane has a list of its own
-    this.mir = seen ? [0, 1].map((k) => { const t = twin(shape, src.material, this.n0); t.mesh.layers.set(PANE + k); return t; }) : []; if (seen) { src.layers.disable(1); src.layers.enable(TOP); } this.pairs = (this.far || this.mir[0]).pairs; this.ver = -1; this.count = -1; this.stamp = -1;
+    this.mir = seen ? [0, 1].map((k) => { const t = twin(shape, near?.farMat || src.material, this.n0); t.mesh.layers.set(PANE + k); return t; }) : []; if (seen) { src.layers.disable(1); src.layers.enable(TOP); } this.pairs = (this.far || this.mir[0]).pairs; this.ver = -1; this.count = -1; this.stamp = -1;
     // middle and radius of every instance, read once and again only when the instances themselves change
     this.P = new Float32Array(this.n0 * 4); this.idx = new Uint32Array(this.n0); this.bin = new Uint8Array(this.n0); this.read();
   }
