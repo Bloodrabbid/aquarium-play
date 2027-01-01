@@ -1,0 +1,9 @@
+// сколько треугольников и вершин в каждом проходе: node geo.cjs <порт> <сцена> [dpr]
+const {chromium}=require('playwright');const fs=require('fs');const [,,port='8805',ids='tank',dpr='1']=process.argv;
+(async()=>{const b=await chromium.launch({args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist']});const p=await b.newPage({viewport:{width:440,height:840}});p.setDefaultTimeout(0);p.on('pageerror',e=>console.log('PAGE',e.message));p.on('console',m=>{if(/THREE|ERROR/.test(m.text()))console.log('CON',m.text().slice(0,700))});
+await p.route('https://cdn.jsdelivr.net/npm/three@0.170.0/**',r=>r.fulfill({body:fs.readFileSync('/home/claude/dev/node_modules/three/'+r.request().url().split('three@0.170.0/')[1].split('?')[0],'utf8'),contentType:'text/javascript'}));
+await p.route('**/blank.html',r=>r.fulfill({contentType:'text/html',body:'<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>'}));
+await p.goto('http://localhost:'+port+'/blank.html');
+for(const id of ids.split(',')){const o=await p.evaluate(async([id,d])=>{const T=await import('/test/gpu.js');const v=window.v||=await T.make(location.origin+'/','x',440,840,d);await T.show(v,id);const R=T.record(v,24);return T.groups(v,R).map(g=>({k:g.k,tri:g.tri/24,n:g.at.length/24}))},[id,+dpr]);
+ const F={};for(const g of o){const k=g.k.split(' |')[0];F[k]=(F[k]||0)+g.tri}console.log('== '+id+' всего '+Math.round(o.reduce((a,g)=>a+g.tri,0)/1000)+'k');for(const k in F)console.log('  '+k+': '+(F[k]/1000).toFixed(1)+'k');for(const g of o.sort((a,b)=>b.tri-a.tri).slice(0,34))console.log('   '+(g.tri/1000).toFixed(1).padStart(6)+'k ×'+g.n.toFixed(2)+' '+g.k)}
+await b.close()})().catch(e=>{console.error(e.message);process.exit(1)});

@@ -1,0 +1,8 @@
+// те же сцены, что меряет Мак, картинкой: node mac.cjs порт сцена файл [w h d]
+const {chromium}=require('playwright');const fs=require('fs');const [,,port,id,out,w=440,h=840,d=2]=process.argv;
+(async()=>{const b=await chromium.launch({args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist','--disable-web-security']});const p=await (await b.newContext({viewport:{width:900,height:900},deviceScaleFactor:1})).newPage();p.setDefaultTimeout(0);p.on('pageerror',e=>console.log('PAGE',e.message));
+await p.route('https://cdn.jsdelivr.net/npm/three@0.170.0/**',r=>r.fulfill({body:fs.readFileSync('/home/claude/dev/node_modules/three/'+r.request().url().split('three@0.170.0/')[1].split('?')[0],'utf8'),contentType:'text/javascript'}));
+await p.route('**/blank.html',r=>r.fulfill({contentType:'text/html',body:'<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>'}));
+await p.goto('http://localhost:8805/blank.html');
+const u=await p.evaluate(async([port,id,w,h,d])=>{const T=await import('/test/gpu.js');const v=await T.make('http://localhost:'+port+'/','x',w,h,d);await T.show(v,id);T.as(v,sc=>sc.tick(0));const c=document.createElement('canvas');c.width=v.cv.width;c.height=v.cv.height;c.getContext('2d').drawImage(v.cv,0,0);return [c.toDataURL('image/png'),v.sc.three.renderer.info.render.triangles]},[+port,id,+w,+h,+d]);
+fs.writeFileSync(out,Buffer.from(u[0].split(',')[1],'base64'));console.log(id,u[1]);await b.close()})().catch(e=>{console.error(e.message);process.exit(1)});

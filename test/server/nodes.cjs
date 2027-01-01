@@ -1,0 +1,11 @@
+// ошибки шейдеров и WebGL: node err.cjs [порт]
+const {chromium}=require('playwright');const fs=require('fs');
+(async()=>{const b=await chromium.launch({args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist']});const p=await b.newPage({viewport:{width:440,height:840}});p.setDefaultTimeout(0);const seen=new Set();const say=(t)=>{t=t.slice(0,700);if(!seen.has(t)){seen.add(t);if(seen.size<12)console.log(t)}};p.on('pageerror',e=>say('PAGE '+e.message));p.on('console',m=>{if(['error','warning'].includes(m.type()))say(m.text())});
+await p.route('https://cdn.jsdelivr.net/npm/three@0.170.0/**',r=>r.fulfill({body:fs.readFileSync('/home/claude/dev/node_modules/three/'+r.request().url().split('three@0.170.0/')[1].split('?')[0],'utf8'),contentType:'text/javascript'}));
+await p.route('**/blank.html',r=>r.fulfill({contentType:'text/html',body:'<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>'}));
+await p.route('**/w/**',r=>{const f='/home/claude/work/'+r.request().url().split('/w/')[1].split('?')[0];r.fulfill({body:fs.readFileSync(f),contentType:f.endsWith('js')?'text/javascript':f.endsWith('webp')?'image/webp':'application/octet-stream'})});
+await p.goto('http://localhost:8805/blank.html');
+console.log(await p.evaluate(async()=>{const T=await import('/test/gpu.js');const v=await T.make(location.origin+'/w/','x',440,840,1);await T.show(v,'tank');const g=v.gl,o=[];
+const f=new DataView(new ArrayBuffer(4));const half=(h)=>{const s=h>>15?-1:1,e=(h>>10)&31,m=h&1023;return s*(e===0?m/1024*2**-14:e===31?(m?NaN:Infinity):(1+m/1024)*2**(e-15))};const N=v.sc.debug.NODES;const two=N.two,rows=N.rows;const P=v.sc.three.renderer.properties;
+g.bindFramebuffer(g.READ_FRAMEBUFFER,P.get(two[0].rt).__webglFramebuffer);for(const [name,y] of [['g0',3],['g2',rows*2+3],['s0',rows*3+2]])for(let l=0;l<4;l++){g.readBuffer(g.COLOR_ATTACHMENT0+l);const u=new Uint32Array(4);g.readPixels(20,y,1,1,g.RGBA_INTEGER,g.UNSIGNED_INT,u);o.push(name+' '+l+' '+[...u].map(x=>half(x&65535).toFixed(3)+' '+half(x>>>16).toFixed(3)).join(' | ')+'  float '+[...u].map(x=>{f.setUint32(0,x);return f.getFloat32(0).toFixed(2)}).join(' '))}
+return o.join('\n')}));await b.close()})();

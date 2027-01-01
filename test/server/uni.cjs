@@ -1,0 +1,9 @@
+const fs=require('fs');let s=fs.readFileSync('/home/claude/ab/cpu.cjs','utf8');const i=s.indexOf("for(const s of shots.split(','))"),j=s.indexOf('await b.close()');
+s=s.slice(0,i)+`for(const s of shots.split(',')){await p.evaluate((s)=>T.show(v,s),s);console.log('== '+s+'\\n'+await p.evaluate(()=>{__stub(true);for(let i=0;i<40;i++)v.sc.tick(1/60);const gl=v.gl,P=WebGL2RenderingContext.prototype,U={},undo=[];let prog=null,unit=0;const last=new Map(),names=new Map(),tn=new Map();const R=v.sc.three.renderer;for(const q of R.info.programs){const pr=q.program,n=gl.getProgramParameter(pr,gl.ACTIVE_UNIFORMS);}
+const wrap=(k,f)=>{const o=P[k];P[k]=function(...a){f.apply(this,a);return o.apply(this,a)};undo.push(()=>P[k]=o)};const o0=P.getUniformLocation;
+// имена мест: через объекты three
+const nm=new Map();for(const q of R.info.programs){const walk=(u,pre)=>{for(const x of u.seq){if(x.seq)walk(x,pre+x.id+'.');else nm.set(x.addr,pre+x.id)}};walk(q.getUniforms(),'')}
+for(const k of Object.getOwnPropertyNames(P)){if(!/^uniform/.test(k)||/Block|Matrix.*x/.test(k))continue;wrap(k,function(l,...a){const key=nm.get(l)||'?';const val=a.map(x=>x&&x.length?Array.from(x).join():x).join();const q=U[k+' '+key]||=[0,0];q[0]++;if(last.get(l)===val)q[1]++;last.set(l,val)})}
+const tex={};const bound={};wrap('activeTexture',(u)=>{unit=u});wrap('bindTexture',(t,x)=>{const k=unit;tex[k-gl.TEXTURE0]=(tex[k-gl.TEXTURE0]||0)+1;});
+for(let i=0;i<60;i++)v.sc.tick(1/60);for(const u of undo)u();__stub(false);return Object.entries(U).sort((a,b)=>b[1][0]-a[1][0]).slice(0,40).map(([k,[n,r]])=>(n/60).toFixed(1).padStart(6)+' повторов '+(r/60).toFixed(1).padStart(6)+'  '+k).join('\\n')+'\\nтекстуры по местам '+JSON.stringify(tex)}))}
+`+s.slice(j);fs.writeFileSync('/tmp/uni_run.cjs',s);require('/tmp/uni_run.cjs');

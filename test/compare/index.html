@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Аквариум до и после</title>
+<meta name="claude:search" content="Сравнение двух версий трёхмерного аквариума: до ускорения и после. Одна и та же сцена нарисована дважды, границу между версиями двигают пальцем. Кнопка замеряет время кадра обеих версий на этом устройстве и показывает его полосками. Тёмная вода во весь экран, снизу панель с выбором сцены.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600&family=Sofia+Sans+Condensed:wght@700;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#10201e);--ink:light-dark(#14231f,#e9f2ee);--mute:light-dark(#52635e,#a3b8b1);--line:light-dark(#d5dfdb,#2c443f);--soft:light-dark(#eef4f1,#1a302c);--red:light-dark(#b8102b,#d62843);--sea:light-dark(#0b6f6b,#5cc4bb);--was:light-dark(#9aaaa5,#6d837d);--head:'Sofia Sans Condensed','Arial Narrow',sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none}
+body{background:var(--bg);color:var(--ink);font:400 16px/1.42 'Golos Text',system-ui,sans-serif;display:grid;grid-template-rows:minmax(0,1fr) auto}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+:focus-visible{outline:3px solid var(--sea);outline-offset:2px}
+h1,h2{font:800 26px/1.05 var(--head);margin:0}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<script type="importmap">{"imports":{},"scopes":{"./old/":{"three":"./lib/three-old.js"},"./new/":{"three":"./lib/three-new.js"}}}</script>
+</head>
+<body>
+<style>
+#stage{position:relative;overflow:hidden;background:#1b1720;touch-action:none;cursor:ew-resize;user-select:none;-webkit-user-select:none}
+#stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+#b{clip-path:inset(0 0 0 var(--x,50%))}
+#bar{position:absolute;inset:0 auto 0 var(--x,50%);width:44px;margin-left:-22px;cursor:ew-resize;touch-action:none}
+#bar::before{content:'';position:absolute;inset:0 21px;background:#fff;box-shadow:0 0 6px #0008}
+#bar::after{content:'‹ ›';position:absolute;top:50%;left:50%;width:44px;height:44px;margin:-22px;border-radius:50%;background:#fff;color:#14231f;font:700 20px/42px var(--head);text-align:center;box-shadow:0 2px 10px #0007}
+.tag{position:absolute;bottom:12px;font:700 20px/1 var(--head);color:#fff;padding:7px 11px 6px;border-radius:9px;background:#10201ecc;pointer-events:none}
+.tag.l{left:12px}.tag.r{right:12px}
+#wait{position:absolute;inset:0;display:grid;place-content:center;gap:12px;text-align:center;padding:24px;background:#14231fd9;color:#fff;font-weight:500}
+#wait[hidden]{display:none}
+#wait i{display:block;width:min(260px,70vw);height:6px;border-radius:3px;background:#ffffff33;overflow:hidden}#wait i::after{content:'';display:block;height:100%;width:var(--w,5%);background:#5cc4bb;transition:width .3s}
+</style>
+<div id="stage">
+  <canvas id="a"></canvas><canvas id="b"></canvas>
+  <span class="tag l">до</span><span class="tag r">после</span>
+  <div id="bar" role="slider" tabindex="0" aria-label="Граница между версиями" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></div>
+  <div id="wait"><span id="waitT">Загружаю обе версии</span><i></i></div>
+</div>
+<style>
+#dock{padding:14px max(16px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 14px) max(16px,env(safe-area-inset-left,0px));display:grid;gap:12px;max-height:62dvh;overflow:auto}
+#chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:0 16px}
+#chips button{flex:none;min-height:44px;padding:0 14px;border-radius:11px;background:var(--soft);font-weight:500}
+#chips button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#go{min-height:52px;border-radius:14px;background:var(--red);color:#fff;font:700 21px/1 var(--head)}
+#split{min-height:48px;border-radius:14px;background:var(--soft);font:700 19px/1 var(--head)}
+#go:disabled,#split:disabled{opacity:.55}
+#logbox{display:grid;gap:12px}#logbox[hidden]{display:none}
+#log{margin:0;padding:12px;height:min(30dvh,240px);overflow:auto;border-radius:11px;background:var(--soft);font:400 13px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre;user-select:text;-webkit-user-select:text}
+#copy{min-height:52px;border-radius:14px;background:var(--sea);color:light-dark(#fff,#10201e);font:700 21px/1 var(--head)}
+#num{margin:0;color:var(--mute);font-size:15px;min-height:1.42em}
+#res{display:grid;gap:14px}#res[hidden]{display:none}
+.row{display:grid;gap:4px}.row b{font:700 19px/1.1 var(--head);display:flex;justify-content:space-between;gap:12px}.row b em{font-style:normal;color:var(--sea);white-space:nowrap}
+.q{display:grid;grid-template-columns:minmax(0,1fr) 112px;gap:10px;align-items:center;font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums}
+.q span{display:block;height:12px;border-radius:3px;background:var(--was);width:var(--w)}.q.n span{background:var(--sea)}.q.n{color:var(--ink)}.row small{font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums}
+@media (orientation:landscape) and (min-width:760px){body{grid-template:minmax(0,1fr)/minmax(0,1fr) clamp(300px,30vw,400px)}#dock{max-height:none;align-content:start;padding-top:22px}#chips{flex-wrap:wrap;overflow:visible}}
+</style>
+<div id="dock">
+  <h1 id="head">Проведи по картинке пальцем</h1>
+  <div id="chips"></div>
+  <p id="num"></p>
+  <div id="res" hidden></div>
+  <div id="logbox" hidden><pre id="log" tabindex="0" aria-label="Текст лога"></pre><button id="copy">Скопировать лог</button></div>
+  <button id="go" disabled>Замерить скорость здесь</button>
+  <button id="split" disabled>Собрать подробный лог</button>
+</div>
+<script type="module">
+{
+const $ = (s) => document.querySelector(s), stage = $('#stage'), nf = (v, d = 1) => v.toLocaleString('ru-RU', { minimumFractionDigits: d, maximumFractionDigits: d }), raf = () => new Promise((r) => requestAnimationFrame(r)), nap = (t) => new Promise((r) => setTimeout(r, t));
+const wait = (t, w) => { $('#wait').hidden = !t; if (t) { $('#waitT').textContent = t; $('#wait i').style.setProperty('--w', w + '%'); } };
+
+/* одинаковые случайные числа для обеих версий: звери ходят одинаково */
+const dice = (s) => () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const real = Math.random, A = { dir: 'old', cv: $('#a') }, B = { dir: 'new', cv: $('#b') }, both = [A, B];
+const as = (v, f) => { Math.random = v.rnd; try { return f(v.sc); } finally { Math.random = real; } };
+
+const grown = (st) => st.shrimp.filter((s) => s.mm > 19 && s.state === 'ok');
+const spot = (kind, n, w, pitch = 0.15) => (sc) => { const l = sc.perches().filter((q) => q.kind === kind); sc.debug.look(l[n % l.length].pos, w, pitch, 0); };
+const SHOTS = [
+  { id: 'tank', n: 'Аквариум', s: 'colony', go: (sc) => sc.setView('tank', true) },
+  { id: 'shrimp', n: 'Креветка', s: 'colony', go: (sc, st) => { sc.setView('close', true); sc.focus(grown(st)[0].id, 'shrimp'); } },
+  { id: 'moss', n: 'Мох', s: 'colony', go: spot('moss', 3, 5) },
+  { id: 'wood', n: 'Коряга', s: 'colony', go: spot('wood', 6, 4) },
+  { id: 'stems', n: 'Стебли', s: 'colony', go: (sc) => { let m = null; sc.three.scene.traverse((o) => { if (!m && o.userData.id === 'stems' && o.geometry.attributes.aS0) m = o; }); const a = m.geometry.attributes.aS0, i = 21; sc.debug.look(sc.three.camera.position.clone().set(a.getX(i), a.getY(i) + Math.min(9, a.getW(i) * 0.5), a.getZ(i)), 5, 0.15, 0); } },
+  { id: 'world', n: 'Большой мир', s: 'world', go: (sc) => sc.setView('tank', true) },
+  { id: 'crab', n: 'Крабы и мох', s: 'world', go: (sc) => { sc.setView('tank', true); sc.zoomBy(3, innerWidth * 0.35, stage.clientHeight * 0.55); } },
+];
+const states = {}; let now = null, busy = true, world = '';
+const load = async (k) => (states[k] ||= await (await fetch(`./data/${k}.json`)).json());
+let wide = false; const dims = () => (wide ? [innerWidth, innerHeight] : [stage.clientWidth, stage.clientHeight]), size = () => { const [w, h] = dims(); for (const v of both) if (v.sc) as(v, (sc) => sc.resize(w, h, Math.min(devicePixelRatio || 1, 2))); };
+
+async function show(shot, say = true) {
+  if (say) busy = true; now = shot; for (const b of $('#chips').children) b.setAttribute('aria-pressed', b.dataset.id === shot.id); const st = await load(shot.s);
+  if (world !== shot.s) { if (say) wait('Собираю аквариум', 40); await nap(40); for (const v of both) { v.rnd = dice(7); as(v, (sc) => { sc.focus(null); sc.update(st); for (let i = 0; i < 12; i++) sc.tick(0.05); }); await nap(20); } world = shot.s; size(); }
+  for (const v of both) { v.rnd = dice(99); as(v, (sc) => { sc.focus(null); sc.zoomReset?.(); sc.setView('tank', true); shot.go(sc, st); for (let i = 0; i < 45; i++) sc.tick(0.04); const r = sc.three.renderer.info.render; v.tri = r.triangles; }); await nap(5); }
+  if (say) { $('#num').textContent = `Треугольников в кадре: ${nf(A.tri / 1000, 0)} тыс. → ${nf(B.tri / 1000, 0)} тыс.`; wait(''); busy = false; }
+}
+
+let last = 0; const loop = (t) => { requestAnimationFrame(loop); const dt = Math.min(0.05, (t - last) / 1000 || 0.016); last = t; if (busy || document.hidden) return; for (const v of both) as(v, (sc) => sc.tick(dt)); };
+
+/* замер: кадры подряд без ожидания экрана, в конце чтение одной точки, чтобы видеокарта всё дорисовала */
+const px = new Uint8Array(4), done = (v) => { const gl = v.gl ||= v.cv.getContext('webgl2'); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); };
+async function run(v, ms) { let n = 0, sum = 0, cpu = 0; for (let i = 0; i < 6; i++) as(v, (sc) => sc.tick(1 / 60)); done(v); while (sum < ms) { const t = performance.now(); for (let i = 0; i < 6; i++) as(v, (sc) => sc.tick(1 / 60)); cpu += performance.now() - t; done(v); sum += performance.now() - t; n += 6; if (sum % 120 < 40) await raf(); } v.cpu = cpu / n; return sum / n; }
+const mid = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
+async function measure() {
+  $('#go').disabled = $('#split').disabled = true; $('#logbox').hidden = true; busy = true; const keep = now, out = []; let k = 0;
+  for (const s of SHOTS) { wait(`Замеряю: ${s.n.toLowerCase()}`, 4 + 96 * k++ / SHOTS.length); await show(s, false); await nap(60); const a = [], b = [], ca = [], cb = []; const one = async (v, l, c) => { l.push(await run(v, 420)); c.push(v.cpu); }; for (let r = 0; r < 4; r++) { if (r % 2) { await one(B, b, cb); await one(A, a, ca); } else { await one(A, a, ca); await one(B, b, cb); } } out.push({ n: s.n, a: mid(a), b: mid(b), ca: mid(ca), cb: mid(cb) }); }
+  const top = Math.max(...out.map((o) => Math.max(o.a, o.b))), tot = out.reduce((s, o) => s + o.a / o.b, 0) / out.length, times = (x) => (x >= 1.05 ? `быстрее в ${nf(x, 1)} раза` : x <= 0.95 ? `медленнее в ${nf(1 / x, 1)} раза` : 'одинаково');
+  $('#head').textContent = `В среднем ${times(tot)}`; $('#res').innerHTML = out.map((o) => `<div class="row"><b>${o.n}<em>${times(o.a / o.b)}</em></b><div class="q" style="--w:${o.a / top * 100}%"><span></span>${nf(o.a)} мс на кадр</div><div class="q n" style="--w:${o.b / top * 100}%"><span></span>${nf(o.b)} мс на кадр</div><small>процессор ${nf(o.ca)} → ${nf(o.cb)} мс</small></div>`).join(''); $('#res').hidden = false; $('#num').hidden = true;
+  window.__out = out; await show(keep); $('#go').disabled = $('#split').disabled = false; $('#go').textContent = 'Замерить ещё раз';
+}
+
+const seen = () => new Promise((ok) => { const f = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', f); ok(); } }; document.addEventListener('visibilitychange', f); f(); });
+let gap = false; document.addEventListener('visibilitychange', () => { gap = true; });
+async function probe(v, ms, dt) {   // ms per frame and the processor's share of it
+  for (;;) {
+    await seen(); gap = false; let n = 0, sum = 0, cpu = 0; for (let i = 0; i < 2; i++) as(v, (sc) => sc.tick(dt)); done(v);
+    while (sum < ms) { const t = performance.now(); for (let i = 0; i < 6; i++) as(v, (sc) => sc.tick(dt)); cpu += performance.now() - t; done(v); sum += performance.now() - t; n += 6; } await raf(); if (!gap) return { t: sum / n, c: cpu / n };
+  }
+}
+const tab = (rows) => { const w = rows[0].map((_, i) => Math.max(...rows.map((q) => String(q[i]).length))); return rows.map((q) => q.map((v, i) => (i ? String(v).padStart(w[i]) : String(v).padEnd(w[i]))).join('  ')).join('\n'); }, f2 = (v) => v.toFixed(2);
+/* только команды видеокарте: записываю несколько кадров и проигрываю их без расчётов игры */
+const SKIP = /^(get|is|check|finish|flush|readPixels|create|delete|fenceSync|clientWaitSync)/, copyOf = (a) => (ArrayBuffer.isView(a) && !(a instanceof DataView) || Array.isArray(a) ? a.slice() : a);
+function record(v, n = 8) {
+  const gl = v.gl, P = Object.getPrototypeOf(gl), own = [], L = []; let deep = 0;
+  for (const k of Object.getOwnPropertyNames(P)) { let f; try { f = gl[k]; } catch { continue; } if (typeof f !== 'function' || SKIP.test(k)) continue; own.push([k, Object.prototype.hasOwnProperty.call(gl, k) ? f : null]); gl[k] = function (...a) { if (!deep) L.push(f, a.map(copyOf)); deep++; try { return f.apply(gl, a); } finally { deep--; } }; }
+  v.sc.three.renderer.resetState(); for (let i = 0; i < n; i++) as(v, (sc) => sc.tick(1 / 60)); for (const [k, f] of own) { delete gl[k]; if (f) gl[k] = f; } v.sc.three.renderer.resetState(); return { L, n };
+}
+async function replay(v, R, ms) { const { L, n } = R, gl = v.gl; for (;;) { await seen(); gap = false; let k = 0, sum = 0; const go = () => { for (let i = 0; i < L.length; i += 2) L[i].apply(gl, L[i + 1]); done(v); }; go(); while (sum < ms) { const t = performance.now(); go(); sum += performance.now() - t; k += n; } v.sc.three.renderer.resetState(); await raf(); if (!gap) return sum / k; } }
+/* подробный лог: весь кадр, расчёты страницы и одна видеокарта для обеих версий. Размер картинки как в самой игре, во весь экран. Сцены идут туда и обратно: видно, не сбавил ли телефон скорость от нагрева */
+async function detail() {
+  $('#go').disabled = $('#split').disabled = true; $('#logbox').hidden = $('#res').hidden = true; busy = true; const keep = now, gl = B.sc.three.renderer.getContext(), L = [], T0 = performance.now(), dbg = gl.getExtension('WEBGL_debug_renderer_info'); let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch { /* not everywhere */ }
+  wide = true; size(); const dim = dims();
+  L.push(`Лог аквариума 2, ${new Date().toISOString().slice(0, 16)}Z`, navigator.userAgent, `видеокарта: ${dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '?'}, экран ${dim.join('x')}, точек на пиксель ${devicePixelRatio}, картинка ${gl.drawingBufferWidth}x${gl.drawingBufferHeight}, мест под текстуры ${gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS)}`);
+  let step = 0; const say = (t) => wait(t, 3 + 97 * step / (SHOTS.length * 2));
+  try {
+    say('Разогреваю видеокарту'); { const t = performance.now(); while (performance.now() - t < 2500) { await probe(A, 200, 1 / 60); await probe(B, 200, 1 / 60); } }
+    for (const [title, list] of [['ТУДА', SHOTS], ['ОБРАТНО', SHOTS.slice().reverse()]]) {
+      const rows = [['сцена', 'кадр до', 'после', 'стр.до', 'после', 'видео до', 'после', 'команд до', 'после', 'тыс.треуг.']]; let k = 0;
+      for (const s of list) {
+        say(`Замеряю: ${s.n.toLowerCase()}`); await show(s, false); for (const v of both) v.sc.debug.mirRate(1); const a = [], b = [], ga = [], gb = [];
+        for (let q = 0; q < 4; q++) { const one = async (v, l) => l.push(await probe(v, 180, 1 / 60)); if (q % 2) { await one(B, b); await one(A, a); } else { await one(A, a); await one(B, b); } }
+        const ra = record(A), rb = record(B); for (let q = 0; q < 4; q++) { if (q % 2) { gb.push(await replay(B, rb, 120)); ga.push(await replay(A, ra, 120)); } else { ga.push(await replay(A, ra, 120)); gb.push(await replay(B, rb, 120)); } }
+        const m = (l, x) => mid(l.map((y) => y[x])), at = m(a, 't'), bt = m(b, 't'), tri = (v) => (v.sc.three.renderer.info.render.triangles / 1000).toFixed(0); k += at / bt;
+        rows.push([s.id, f2(at), f2(bt), f2(m(a, 'c')), f2(m(b, 'c')), f2(mid(ga)), f2(mid(gb)), String(Math.round(ra.L.length / 2 / ra.n)), String(Math.round(rb.L.length / 2 / rb.n)), `${tri(A)}/${tri(B)}`]); step++;
+      }
+      L.push('', `${title}, мс на кадр, в среднем быстрее в ${f2(k / list.length)} раза`, tab(rows));
+    }
+    L.push('', `Лог собран за ${Math.round((performance.now() - T0) / 1000)} с`);
+  } catch (e) { L.push('', `Ошибка: ${e.message}`, String(e.stack || '').slice(0, 600)); console.error(e); }
+  finally { wide = false; size(); lock?.release?.(); }
+  $('#log').textContent = L.join('\n'); $('#head').textContent = 'Лог готов'; $('#num').hidden = true; await show(keep); $('#logbox').hidden = false; $('#copy').textContent = 'Скопировать лог'; $('#go').disabled = $('#split').disabled = false; $('#dock').scrollTop = 0;
+}
+$('#copy').onclick = async () => {
+  const t = $('#log').textContent, sel = getSelection(), g = document.createRange(); let ok = false; g.selectNodeContents($('#log')); sel.removeAllRanges(); sel.addRange(g);
+  try { await navigator.clipboard.writeText(t); ok = true; } catch { try { ok = document.execCommand('copy'); } catch { ok = false; } }
+  if (ok) sel.removeAllRanges(); $('#copy').textContent = ok ? 'Скопировано' : 'Текст выделен, скопируй его через меню';
+};
+
+/* граница */
+const put = (x) => { const p = Math.max(0, Math.min(100, x)); stage.style.setProperty('--x', p + '%'); $('#bar').setAttribute('aria-valuenow', Math.round(p)); };
+let held = false; const at = (e) => put((e.clientX - stage.getBoundingClientRect().left) / stage.clientWidth * 100);
+stage.addEventListener('pointerdown', (e) => { held = true; stage.setPointerCapture(e.pointerId); at(e); }); stage.addEventListener('pointermove', (e) => held && at(e)); for (const n of ['pointerup', 'pointercancel']) stage.addEventListener(n, () => { held = false; });
+$('#bar').addEventListener('keydown', (e) => { const d = { ArrowLeft: -4, ArrowRight: 4 }[e.key]; if (d) { put(+$('#bar').getAttribute('aria-valuenow') + d); e.preventDefault(); } });
+
+$('#chips').innerHTML = SHOTS.map((s) => `<button data-id="${s.id}" aria-pressed="false">${s.n}</button>`).join('');
+$('#chips').onclick = (e) => { const b = e.target.closest('button'); if (b && !busy) show(SHOTS.find((s) => s.id === b.dataset.id)).catch(fail); };
+$('#go').onclick = () => measure().catch(fail); $('#split').onclick = () => detail().catch(fail);
+const fail = (e) => { console.error(e); wait('Не получилось запустить обе версии на этом устройстве', 0); };
+(async () => {
+  let i = 0; for (const v of both) { wait(v === A ? 'Запускаю старую версию' : 'Запускаю новую версию', 10 + 30 * i++); await nap(30); v.rnd = dice(1); const m = await import(`./${v.dir}/scene.js`); await m.preload?.('quartz'); Math.random = v.rnd; try { v.sc = await m.createScene(v.cv, { quality: 'high', reducedMotion: false, seed: 7 }); } finally { Math.random = real; } as(v, (sc) => sc.setFrame({ top: 0, left: 0, right: 0, bottom: 0 })); }
+  size(); window.__cmp = { A, B, SHOTS, show, measure, detail, run, as }; await show(SHOTS[0]); new ResizeObserver(size).observe(stage); $('#go').disabled = $('#split').disabled = false; requestAnimationFrame(loop);
+})().catch(fail);
+}
+</script>
+</body>
+</html>
